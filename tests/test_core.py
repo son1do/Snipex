@@ -1,0 +1,189 @@
+from __future__ import annotations
+
+import datetime
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from snipex.config import ConfigManager
+from snipex.export_manager import compress_and_resize, generate_filename, save_image_auto
+from snipex.image_effects import apply_beautify_frame, apply_spotlight
+from snipex.ocr_engine import OcrLine, OcrResult, OcrWord, extract_table_rows, run_ocr, table_to_csv, table_to_markdown
+from snipex.privacy_redact import apply_blackout, apply_blur, apply_mosaic, detect_sensitive_boxes
+from snipex.scroll_capture import find_vertical_overlap, stitch_vertical_images
+from snipex.uia_snap import UIElementBox, UIElementSnapshot
+from snipex.win32_utils import Rect, parse_hotkey_string
+
+
+def test_generate_filename():
+    dt = datetime.datetime(2026, 12, 16, 1, 0, 0)
+    name = generate_filename("{date}_{time}_{app}", app_name="VRChat", ext="png", dt=dt)
+    assert name == "2026-12-16_010000_VRChat.png"
+
+    dirty = generate_filename("{date}_{time}_{app}", app_name='My:App/Test*?"<>|', ext=".webp", dt=dt)
+    assert dirty.endswith(".webp")
+    assert ":" not in dirty and "/" not in dirty and "*" not in dirty
+
+
+def test_compress_and_resize_and_auto_save(tmp_path: Path):
+    # Create noisy image so compression matters
+    rng = np.random.default_rng(42)
+    arr = rng.integers(0, 256, size=(1200, 2400, 3), dtype=np.uint8)
+    img = Image.fromarray(arr, mode="RGB")
+
+    data, resized, ext = compress_and_resize(img, max_edge=1920, fmt="webp", max_mb=0.35, quality=88)
+    assert ext == "webp"
+    assert max(resized.size) <= 1920
+    assert len(data) <= int(0.35 * 1024 * 1024)
+
+    out_path, saved_bytes = save_image_auto(
+        img,
+        save_dir=tmp_path,
+        pattern="{date}_{time}_{app}",
+        app_name="TestApp",
+        preset={"max_edge": 800, "format": "webp", "max_mb": 0.5, "quality": 80},
+    )
+    assert out_path.exists()
+    assert out_path.suffix == ".webp"
+    assert len(saved_bytes) == out_path.stat().st_size
+
+
+def test_scroll_stitching():
+    # Build a tall synthetic image with distinct horizontal bands
+    tall = Image.new("RGB", (300, 700), (245, 245, 245))
+    draw = ImageDraw.Draw(tall)
+    for y in range(0, 700, 25):
+        color = ((y * 37) % 200 + 20, (y * 71) % 200 + 20, (y * 19) % 200 + 20)
+        draw.rectangle((30, y, 260, y + 14), fill=color)
+        draw.rectangle((40 + (y % 90), y + 2, 90 + (y % 90), y + 12), fill=(255, 255, 255))
+
+    f1 = tall.crop((0, 0, 300, 300))
+    f2 = tall.crop((0, 180, 300, 480))
+    f3 = tall.crop((0, 360, 300, 660))
+
+    overlap = find_vertical_overlap(f1, f2)
+    assert 110 <= overlap <= 130  # expected ~120px overlap
+
+    stitched = stitch_vertical_images([f1, f2, f3])
+    assert stitched.width == 300
+    assert 640 <= stitched.height <= 680
+
+
+def test_privacy_detection_and_redaction():
+    ocr = OcrResult(
+        full_text="Contact alice@example.com from 192.168.1.50 using sk-1234567890abcdef123456 and 社内秘",
+        lines=[
+            OcrLine(
+                text="Contact alice@example.com from 192.168.1.50 using sk-1234567890abcdef123456 and 社内秘",
+                words=[
+                    OcrWord("Contact", 10, 10, 50, 20),
+                    OcrWord("alice@example.com", 70, 10, 140, 20),
+                    OcrWord("from", 220, 10, 30, 20),
+                    OcrWord("192.168.1.50", 260, 10, 90, 20),
+                    OcrWord("using", 360, 10, 40, 20),
+                    OcrWord("sk-1234567890abcdef123456", 410, 10, 180, 20),
+                    OcrWord("and", 600, 10, 25, 20),
+                    OcrWord("社内秘", 630, 10, 50, 20),
+                ],
+                x=10,
+                y=10,
+                w=670,
+                h=20,
+            )
+        ],
+    )
+    matches = detect_sensitive_boxes(ocr, ng_words=["社内秘"])
+    cats = {m.category for m in matches}
+    assert {"email", "ip", "api_key", "ng_word"}.issubset(cats)
+
+    img = Image.new("RGB", (200, 100), (200, 100, 50))
+    draw = ImageDraw.Draw(img)
+    draw.line((0, 0, 200, 100), fill=(255, 255, 255), width=5)
+
+    r = Rect(20, 20, 80, 40)
+    m_img = apply_mosaic(img, r)
+    b_img = apply_blur(img, r)
+    k_img = apply_blackout(img, r)
+    assert m_img.size == img.size
+    assert b_img.size == img.size
+    assert k_img.getpixel((50, 40)) == (15, 15, 18)
+
+
+def test_spotlight_and_beautify_frame():
+    img = Image.new("RGB", (200, 120), (240, 240, 240))
+    spot = apply_spotlight(img, [Rect(50, 30, 60, 40)], dim_alpha=180)
+    # Inside focus stays bright; outside is darkened
+    assert spot.getpixel((80, 50))[0] > 220
+    assert spot.getpixel((10, 10))[0] < 100
+
+    framed = apply_beautify_frame(img, preset_name="Ocean", padding=40, mac_titlebar=True)
+    assert framed.width == 200 + 80
+    assert framed.height == 120 + 34 + 80
+
+
+def test_table_extraction_markdown_and_csv():
+    ocr = OcrResult(
+        full_text="Name Score\nAlice 95\nBob 88",
+        lines=[
+            OcrLine(
+                text="Name Score",
+                words=[OcrWord("Name", 10, 10, 40, 16), OcrWord("Score", 150, 10, 45, 16)],
+            ),
+            OcrLine(
+                text="Alice 95",
+                words=[OcrWord("Alice", 10, 40, 40, 16), OcrWord("95", 150, 40, 20, 16)],
+            ),
+            OcrLine(
+                text="Bob 88",
+                words=[OcrWord("Bob", 10, 70, 30, 16), OcrWord("88", 150, 70, 20, 16)],
+            ),
+        ],
+    )
+    rows = extract_table_rows(ocr)
+    assert rows == [["Name", "Score"], ["Alice", "95"], ["Bob", "88"]]
+    md = table_to_markdown(rows)
+    assert "| Name | Score |" in md
+    assert "| Alice | 95 |" in md
+    csv_out = table_to_csv(rows)
+    assert "Name,Score" in csv_out
+    assert "Bob,88" in csv_out
+
+
+def test_windows_ocr_smoke():
+    # Render clear English text on white background and run Windows.Media.Ocr
+    img = Image.new("RGB", (420, 100), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    from snipex.ui.editor import _load_pil_font
+
+    font = _load_pil_font(36, bold=True)
+    draw.text((24, 24), "SNIPEX 2026", fill=(0, 0, 0), font=font)
+    res = run_ocr(img)
+    assert res.error == ""
+    assert "2026" in res.full_text or "SNIPEX" in res.full_text.upper()
+
+
+def test_uia_snapshot_and_hotkey_parser():
+    snap = UIElementSnapshot(
+        [
+            UIElementBox(Rect(0, 0, 1000, 800), "MainWindow", "Window", 0),
+            UIElementBox(Rect(50, 50, 200, 60), "Submit", "Button", 2),
+        ]
+    )
+    best = snap.find_best_at(100, 70, level=0)
+    assert best is not None and best.name == "Submit"
+    parent = snap.find_best_at(100, 70, level=1)
+    assert parent is not None and parent.name == "MainWindow"
+
+    parsed = parse_hotkey_string("Ctrl+Shift+R")
+    assert parsed is not None
+    assert parsed[1] == ord("R")
+
+
+def test_config_persistence(tmp_path: Path):
+    cfg_path = tmp_path / "config.json"
+    cm = ConfigManager(cfg_path)
+    cm.set("last_region", {"x": 10, "y": 20, "w": 300, "h": 200})
+
+    cm2 = ConfigManager(cfg_path)
+    assert cm2.get("last_region") == {"x": 10, "y": 20, "w": 300, "h": 200}
