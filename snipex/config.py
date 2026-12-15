@@ -1,0 +1,167 @@
+from __future__ import annotations
+
+import copy
+import json
+import os
+from pathlib import Path
+from typing import Any
+
+
+def get_config_dir() -> Path:
+    appdata = os.environ.get("APPDATA")
+    if appdata:
+        base = Path(appdata) / "Snipex"
+    else:
+        base = Path.home() / ".snipex"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def get_default_save_dir() -> str:
+    pictures = Path.home() / "Pictures" / "Snipex"
+    return str(pictures)
+
+
+DEFAULT_CONFIG: dict[str, Any] = {
+    "save_dir": get_default_save_dir(),
+    "filename_pattern": "{date}_{time}_{app}",
+    "default_format": "png",
+    "last_region": None,  # {"x": int, "y": int, "w": int, "h": int}
+    "delay_seconds": 3,
+    "scroll_max_pages": 25,
+    "scroll_delay_ms": 280,
+    "scroll_wheel_clicks": -5,
+    "ng_words": ["password", "secret", "token", "社内秘", "社外秘"],
+    "redact_mode": "mosaic",  # "mosaic" | "blur" | "black"
+    "redact_patterns": {
+        "email": True,
+        "ip": True,
+        "api_key": True,
+        "phone": False,
+        "ng_words": True,
+    },
+    "active_export_preset": "discord_8mb",
+    "export_presets": {
+        "discord_8mb": {
+            "label": "Discord 最適化 (長辺1920px / WebP / 8MB以下)",
+            "max_edge": 1920,
+            "format": "webp",
+            "max_mb": 8.0,
+            "quality": 88,
+        },
+        "web_1920": {
+            "label": "Web用 (長辺1920px / WebP / 2MB以下)",
+            "max_edge": 1920,
+            "format": "webp",
+            "max_mb": 2.0,
+            "quality": 85,
+        },
+        "compact_1mb": {
+            "label": "軽量シェア (長辺1280px / JPG / 1MB以下)",
+            "max_edge": 1280,
+            "format": "jpg",
+            "max_mb": 1.0,
+            "quality": 82,
+        },
+        "lossless_png": {
+            "label": "高品質 PNG (原寸・無圧縮)",
+            "max_edge": 0,
+            "format": "png",
+            "max_mb": 0.0,
+            "quality": 95,
+        },
+    },
+    "annotation_presets": [
+        {
+            "key": "1",
+            "name": "赤枠＋太字テキスト",
+            "tool": "rect_text",
+            "color": "#FF3B30",
+            "width": 3,
+            "font_size": 18,
+            "bold": True,
+        },
+        {
+            "key": "2",
+            "name": "強調赤矢印",
+            "tool": "arrow",
+            "color": "#FF3B30",
+            "width": 4,
+            "font_size": 16,
+            "bold": True,
+        },
+        {
+            "key": "3",
+            "name": "注目イエロー枠",
+            "tool": "rect",
+            "color": "#FFCC00",
+            "width": 3,
+            "font_size": 16,
+            "bold": True,
+        },
+        {
+            "key": "4",
+            "name": "解説ブルーテキスト",
+            "tool": "text",
+            "color": "#0A84FF",
+            "width": 2,
+            "font_size": 18,
+            "bold": True,
+        },
+        {
+            "key": "5",
+            "name": "OKグリーン矢印",
+            "tool": "arrow",
+            "color": "#34C759",
+            "width": 4,
+            "font_size": 16,
+            "bold": True,
+        },
+    ],
+    "hotkeys": {
+        "capture": "Ctrl+Shift+S",
+        "repeat_last": "Ctrl+Shift+R",
+        "scroll_capture": "Ctrl+Shift+L",
+        "ocr_capture": "Ctrl+Shift+O",
+        "qr_capture": "Ctrl+Shift+Q",
+    },
+}
+
+
+class ConfigManager:
+    def __init__(self, config_path: Path | None = None) -> None:
+        self.path = config_path or (get_config_dir() / "config.json")
+        self.data: dict[str, Any] = copy.deepcopy(DEFAULT_CONFIG)
+        self.load()
+
+    def load(self) -> None:
+        if not self.path.exists():
+            return
+        try:
+            with self.path.open("r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                self._deep_merge(self.data, loaded)
+        except Exception:
+            pass
+
+    def save(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("w", encoding="utf-8") as f:
+            json.dump(self.data, f, ensure_ascii=False, indent=2)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.data.get(key, default)
+
+    def set(self, key: str, value: Any, auto_save: bool = True) -> None:
+        self.data[key] = value
+        if auto_save:
+            self.save()
+
+    @staticmethod
+    def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> None:
+        for k, v in override.items():
+            if isinstance(v, dict) and isinstance(base.get(k), dict):
+                ConfigManager._deep_merge(base[k], v)
+            else:
+                base[k] = v
