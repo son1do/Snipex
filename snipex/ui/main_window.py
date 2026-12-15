@@ -506,7 +506,15 @@ class LauncherWindow(QMainWindow):
 
     def _open_editor(self, img: Image.Image, app_name: str) -> None:
         ed = EditorWindow(img, self.config, app_name=app_name)
+        ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._editors.append(ed)
+        ed.destroyed.connect(lambda _obj=None, w=ed: self._remove_editor(w))
         ed.show()
         ed.raise_()
         ed.activateWindow()
+
+    def _remove_editor(self, ed: EditorWindow) -> None:
+        try:
+            self._editors.remove(ed)
+        except ValueError:
+            pass

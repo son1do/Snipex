@@ -2,14 +2,16 @@ from __future__ import annotations
 
 import math
 import tempfile
+import time
 import webbrowser
 from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 from PySide6.QtCore import QMimeData, QPoint, QRect, Qt, QUrl
-from PySide6.QtGui import QAction, QColor, QKeySequence, QMouseEvent, QPainter, QPen, QShortcut
+from PySide6.QtGui import QAction, QColor, QKeyEvent, QKeySequence, QMouseEvent, QPainter, QPen, QShortcut
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QCheckBox,
     QColorDialog,
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -27,6 +30,7 @@ from PySide6.QtWidgets import (
     QSpinBox,
     QStatusBar,
     QTabWidget,
+    QTextEdit,
     QToolBar,
     QVBoxLayout,
     QWidget,
@@ -432,10 +436,22 @@ class EditorWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+-"), self, lambda: self.canvas.set_zoom(self.canvas.zoom / 1.15))
         QShortcut(QKeySequence("Ctrl+0"), self, lambda: self.canvas.set_zoom(1.0))
 
+        self._preset_by_key: dict[str, dict] = {}
         for preset in self.config.get("annotation_presets", []):
             key = str(preset.get("key", ""))
             if key:
-                QShortcut(QKeySequence(key), self, lambda p=preset: self.apply_annotation_preset(p))
+                self._preset_by_key[key] = preset
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        focused = QApplication.focusWidget()
+        if not isinstance(focused, (QAbstractSpinBox, QLineEdit, QTextEdit, QPlainTextEdit)):
+            if event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
+                preset = self._preset_by_key.get(event.text())
+                if preset is not None:
+                    self.apply_annotation_preset(preset)
+                    event.accept()
+                    return
+        super().keyPressEvent(event)
 
     def apply_annotation_preset(self, preset: dict) -> None:
         self.stroke_color = str(preset.get("color", "#FF3B30"))
@@ -633,8 +649,19 @@ class EditorWindow(QMainWindow):
         # Put both compressed file URL (for WebP/JPG upload to Discord etc.) and bitmap on clipboard
         tmp_dir = Path(tempfile.gettempdir()) / "SnipexClipboard"
         tmp_dir.mkdir(parents=True, exist_ok=True)
-        tmp_path = tmp_dir / f"snipex_clip.{ext}"
+        tmp_path = tmp_dir / f"snipex_clip_{int(time.time() * 1000)}.{ext}"
         tmp_path.write_bytes(data)
+
+        # Clean up older temporary clipboard files safely
+        try:
+            old_files = sorted(tmp_dir.glob("snipex_clip_*.*"), key=lambda p: p.stat().st_mtime, reverse=True)
+            for old in old_files[5:]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
 
         mime = QMimeData()
         mime.setUrls([QUrl.fromLocalFile(str(tmp_path))])

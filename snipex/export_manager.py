@@ -122,10 +122,10 @@ def save_image_auto(
 
     fname = generate_filename(pattern=pattern, app_name=app_name, ext=ext)
     out_path = out_dir / fname
+    base_stem = out_path.stem
     counter = 1
     while out_path.exists():
-        stem = out_path.stem
-        out_path = out_dir / f"{stem}_{counter}.{ext}"
+        out_path = out_dir / f"{base_stem}_{counter}.{ext}"
         counter += 1
 
     out_path.write_bytes(data)

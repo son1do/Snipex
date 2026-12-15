@@ -226,3 +226,26 @@ def test_scroll_worker_finishes_on_main_thread(monkeypatch):
     assert received.get("err") == ""
     assert received.get("app_name") == "TestApp"
     assert received.get("img") is dummy_img
+
+
+def test_save_image_auto_duplicate_numbering(tmp_path: Path):
+    img = Image.new("RGB", (32, 32), (10, 20, 30))
+    p0, _ = save_image_auto(img, save_dir=tmp_path, pattern="fixed_name", app_name="App")
+    p1, _ = save_image_auto(img, save_dir=tmp_path, pattern="fixed_name", app_name="App")
+    p2, _ = save_image_auto(img, save_dir=tmp_path, pattern="fixed_name", app_name="App")
+    assert p0.name == "fixed_name.png"
+    assert p1.name == "fixed_name_1.png"
+    assert p2.name == "fixed_name_2.png"
+
+
+def test_mixed_dpi_monitor_matching():
+    from snipex.ui.overlay import match_screen_to_physical_rect
+    from snipex.win32_utils import MonitorInfo
+
+    monitors = [
+        MonitorInfo(Rect(0, 0, 1920, 1080), 96, 96, 1.0, True),
+        MonitorInfo(Rect(1920, 0, 2560, 1440), 144, 144, 1.5, False),
+    ]
+    # Sub-monitor reported in logical size (1707x960 @ dpr=1.5)
+    matched = match_screen_to_physical_rect(1920, 0, 1707, 960, 1.5, monitors)
+    assert matched == Rect(1920, 0, 2560, 1440)
