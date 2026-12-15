@@ -9,7 +9,7 @@ import numpy as np
 from PIL import Image
 
 from .capture_engine import capture_region
-from .win32_utils import Rect, send_mouse_wheel
+from .win32_utils import Rect, focus_window_at_point, send_mouse_wheel
 
 
 def _pil_to_gray(img: Image.Image) -> np.ndarray:
@@ -119,6 +119,7 @@ def run_scroll_capture(
     stop_event: threading.Event | None = None,
     progress_cb: Callable[[int, int], None] | None = None,
     initial_delay_ms: int = 150,
+    auto_focus: bool = True,
 ) -> Image.Image:
     """Automatically scroll inside `region` and stitch frames into a tall image."""
     if initial_delay_ms > 0:
@@ -127,6 +128,10 @@ def run_scroll_capture(
     frames: list[Image.Image] = []
     cx = region.x + region.w // 2
     cy = region.y + region.h // 2
+
+    if auto_focus:
+        focus_window_at_point(cx, cy)
+        time.sleep(0.06)
 
     first = capture_region(region)
     frames.append(first)

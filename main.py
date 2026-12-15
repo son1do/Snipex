@@ -10,8 +10,10 @@ import traceback
 from pathlib import Path
 
 # Must be called before creating QApplication for exact multi-monitor DPI scaling
-from snipex.config import get_config_dir
+from snipex.config import ConfigManager, get_config_dir
 from snipex.win32_utils import enable_dpi_awareness
+
+SINGLE_INSTANCE_KEY = "SnipexSingleInstanceServer_v1"
 
 
 def cleanup_clipboard_temp_files(max_age_seconds: int = 86400, keep_recent: int = 5) -> int:
@@ -78,6 +80,42 @@ def install_crash_handler() -> None:
     threading.excepthook = _thread_hook
 
 
+def notify_existing_instance(server_name: str = SINGLE_INSTANCE_KEY) -> bool:
+    """Return True if another Snipex instance is already running and was signaled to show."""
+    from PySide6.QtNetwork import QLocalSocket
+
+    sock = QLocalSocket()
+    sock.connectToServer(server_name)
+    if sock.waitForConnected(200):
+        sock.write(b"SHOW")
+        sock.flush()
+        sock.waitForBytesWritten(200)
+        sock.disconnectFromServer()
+        return True
+    return False
+
+
+def start_single_instance_server(on_activate, server_name: str = SINGLE_INSTANCE_KEY):
+    """Start a QLocalServer that brings the existing launcher window to front on re-launch."""
+    from PySide6.QtNetwork import QLocalServer
+
+    QLocalServer.removeServer(server_name)
+    server = QLocalServer()
+
+    def _on_conn():
+        client = server.nextPendingConnection()
+        if client is not None:
+            client.waitForReadyRead(100)
+            client.readAll()
+            client.close()
+            client.deleteLater()
+        on_activate()
+
+    server.newConnection.connect(_on_conn)
+    server.listen(server_name)
+    return server
+
+
 def main() -> int:
     enable_dpi_awareness()
     install_crash_handler()
@@ -87,9 +125,8 @@ def main() -> int:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    from snipex.config import ConfigManager
     from snipex.ui.main_window import LauncherWindow
-    from snipex.ui.theme import CLEAR_GLASS_QSS
+    from snipex.ui.theme import build_clear_qss
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -97,13 +134,20 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setStyleSheet(CLEAR_GLASS_QSS)
+
+    # Single-instance guard: bring existing launcher to front instead of spawning duplicate
+    if notify_existing_instance():
+        return 0
 
     config = ConfigManager()
+    app.setStyleSheet(build_clear_qss(str(config.get("ui_tone", "clear_dark"))))
+
     win = LauncherWindow(config)
+    server = start_single_instance_server(win.show_and_raise)
     win.show()
 
     exit_code = app.exec()
+    server.close()
     cleanup_clipboard_temp_files(max_age_seconds=86400, keep_recent=3)
     return exit_code
 

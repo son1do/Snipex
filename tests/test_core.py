@@ -312,3 +312,74 @@ def test_clipboard_temp_cleanup(tmp_path: Path, monkeypatch):
     assert removed == 1
     assert not old_file.exists()
     assert new_file.exists()
+
+
+def test_annotation_style_resize_zorder_duplicate_and_text_bounds():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (400, 300), (240, 240, 240))
+    doc = AnnotationDocument(base)
+
+    i0 = doc.add_item(AnnotationItem(kind="rect", x0=10, y0=10, x1=90, y1=70, color="#FF3B30", width=3))
+    i1 = doc.add_item(AnnotationItem(kind="mosaic", x0=40, y0=40, x1=140, y1=110, intensity=10))
+    i2 = doc.add_item(AnnotationItem(kind="text", x0=100, y0=150, x1=100, y1=150, text="日本語テスト"))
+
+    # Exact text bbox measurement should yield sensible positive dimensions
+    tb = doc.items[i2].bounds()
+    assert tb.w > 60 and tb.h > 20
+
+    # Live style & intensity update
+    assert doc.update_item_style(i0, color="#0A84FF", width=6) is True
+    assert doc.items[i0].color == "#0A84FF" and doc.items[i0].width == 6
+    assert doc.update_item_style(i1, intensity=22) is True
+    assert doc.items[i1].intensity == 22
+
+    # Resize & duplicate & z-order
+    doc.resize_item(i0, 15, 20, 130, 100)
+    assert doc.items[i0].x1 == 130 and doc.items[i0].y1 == 100
+
+    dup_idx = doc.duplicate_item(i0, offset=10)
+    assert dup_idx == 3 and doc.items[dup_idx].x0 == 25
+
+    front_idx = doc.bring_to_front(0)
+    assert front_idx == len(doc.items) - 1
+    back_idx = doc.send_to_back(front_idx)
+    assert back_idx == 0
+
+
+def test_annotation_crop_and_auto_trim():
+    from snipex.annotations import AnnotationDocument
+
+    # White border around a central colored box
+    img = Image.new("RGB", (200, 160), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 30, 159, 129), fill=(40, 120, 220))
+
+    doc = AnnotationDocument(img)
+    assert doc.auto_trim_margins(tolerance=10) is True
+    trimmed = doc.render()
+    assert trimmed.size == (120, 100)
+
+    # Non-destructive undo restores full image
+    assert doc.undo() is True
+    assert doc.render().size == (200, 160)
+
+
+def test_save_animation_webp_and_gif(tmp_path: Path):
+    from snipex.screen_recorder import save_animation
+
+    f1 = Image.new("RGB", (160, 100), (30, 60, 90))
+    f2 = Image.new("RGB", (160, 100), (90, 120, 180))
+
+    webp_path = save_animation([f1, f2], save_dir=tmp_path, pattern="rec_test", app_name="App", fmt="webp", fps=10)
+    gif_path = save_animation([f1, f2], save_dir=tmp_path, pattern="rec_test", app_name="App", fmt="gif", fps=10)
+    assert webp_path.exists() and webp_path.suffix == ".webp"
+    assert gif_path.exists() and gif_path.suffix == ".gif"
+
+
+def test_multi_tone_clear_qss():
+    from snipex.ui.theme import UI_TONE_LABELS, build_clear_qss
+
+    for tone in UI_TONE_LABELS:
+        qss = build_clear_qss(tone)
+        assert "QMainWindow" in qss and "QPushButton" in qss

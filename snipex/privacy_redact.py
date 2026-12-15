@@ -87,12 +87,12 @@ def apply_blackout(img: Image.Image, rect: Rect, color: tuple[int, int, int] = (
     return out
 
 
-def apply_redaction(img: Image.Image, rect: Rect, mode: str = "mosaic") -> Image.Image:
+def apply_redaction(img: Image.Image, rect: Rect, mode: str = "mosaic", intensity: int = 12) -> Image.Image:
     if mode == "blur":
-        return apply_blur(img, rect)
+        return apply_blur(img, rect, radius=max(2, int(intensity)))
     if mode == "black":
         return apply_blackout(img, rect)
-    return apply_mosaic(img, rect)
+    return apply_mosaic(img, rect, block_size=max(4, int(intensity)))
 
 
 def detect_sensitive_boxes(

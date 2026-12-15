@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from PySide6.QtCore import QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QCursor,
@@ -105,12 +105,12 @@ class _MonitorOverlayWindow(QWidget):
         # Dim mask
         painter.fillRect(self.rect(), QColor(0, 0, 0, 105))
 
-        # Active selection or UIA snap highlight
+        # Active selection or smoothly interpolated UIA snap highlight
         active_rect = self.session.current_selection_rect()
         is_snap = False
         snap_label = ""
         if active_rect is None and self.session.snap_box is not None:
-            active_rect = self.session.snap_box.rect
+            active_rect = self.session.interpolated_snap_rect() or self.session.snap_box.rect
             is_snap = True
             snap_label = self.session.snap_box.control_type
             if self.session.snap_box.name:
@@ -216,7 +216,7 @@ class _MonitorOverlayWindow(QWidget):
         painter.setBrush(QColor(15, 23, 42, 135))
         painter.drawRoundedRect(QRect(box_x, box_y, loupe_w, loupe_h), 12, 12)
 
-        # Draw zoomed pixel patch (15x11 pixels magnified)
+        # Draw zoomed pixel patch (15x11 pixels magnified) with 1px pixel grid
         patch_r = 7
         sx0 = max(0, ix - patch_r)
         sy0 = max(0, iy - patch_r)
@@ -227,12 +227,27 @@ class _MonitorOverlayWindow(QWidget):
         preview_rect = QRect(box_x + 6, box_y + 6, loupe_w - 12, 92)
         painter.drawPixmap(preview_rect, patch_pm)
 
-        # Center pixel reticle
-        rcx = preview_rect.center().x()
-        rcy = preview_rect.center().y()
-        painter.setPen(QPen(QColor("#38bdf8"), 1.5))
+        # Subtle 1px pixel grid lines inside loupe
+        cols = max(1, sx1 - sx0)
+        rows = max(1, sy1 - sy0)
+        cell_w = preview_rect.width() / float(cols)
+        cell_h = preview_rect.height() / float(rows)
+        painter.setPen(QPen(QColor(255, 255, 255, 28), 0.7))
+        for c in range(1, cols):
+            gx = preview_rect.left() + c * cell_w
+            painter.drawLine(QPointF(gx, preview_rect.top()), QPointF(gx, preview_rect.bottom()))
+        for rr in range(1, rows):
+            gy = preview_rect.top() + rr * cell_h
+            painter.drawLine(QPointF(preview_rect.left(), gy), QPointF(preview_rect.right(), gy))
+
+        # Auto-contrast center pixel reticle based on center pixel luminance
+        luma = 0.299 * r + 0.587 * g + 0.114 * b
+        reticle_color = QColor("#0f172a") if luma >= 145 else QColor("#f8fafc")
+        rcx = preview_rect.left() + (ix - sx0) * cell_w
+        rcy = preview_rect.top() + (iy - sy0) * cell_h
+        painter.setPen(QPen(reticle_color, 1.8))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRect(QRect(rcx - 5, rcy - 5, 10, 10))
+        painter.drawRect(QRectF(rcx, rcy, cell_w, cell_h))
 
         # Color swatch + HEX / RGB info
         info_y = box_y + 104
@@ -318,6 +333,7 @@ class CaptureOverlaySession(QObject):
         self.snap_enabled = True
         self.snap_level = 0
         self.snap_box: UIElementBox | None = None
+        self._anim_snap: list[float] | None = None  # [x, y, w, h] for smooth easing
         self.last_color_hex = "#000000"
         self.last_color_rgb = "rgb(0, 0, 0)"
         self.toast_text = ""
@@ -365,8 +381,41 @@ class CaptureOverlaySession(QObject):
 
     def _poll_cursor(self) -> None:
         px, py = get_cursor_pos()
-        if (px, py) != self.cursor_phys:
+        moved = (px, py) != self.cursor_phys
+        if moved:
             self.on_mouse_move(px, py)
+        if self._step_snap_animation():
+            self._repaint_all()
+
+    def _step_snap_animation(self) -> bool:
+        if self.snap_box is None or self.dragging:
+            self._anim_snap = None
+            return False
+        t = self.snap_box.rect
+        target = [float(t.x), float(t.y), float(t.w), float(t.h)]
+        if self._anim_snap is None:
+            self._anim_snap = target
+            return False
+        alpha = 0.34
+        changed = False
+        for i in range(4):
+            diff = target[i] - self._anim_snap[i]
+            if abs(diff) > 0.6:
+                self._anim_snap[i] += diff * alpha
+                changed = True
+            else:
+                self._anim_snap[i] = target[i]
+        return changed
+
+    def interpolated_snap_rect(self) -> Rect | None:
+        if self._anim_snap is None:
+            return None
+        return Rect(
+            int(round(self._anim_snap[0])),
+            int(round(self._anim_snap[1])),
+            max(1, int(round(self._anim_snap[2]))),
+            max(1, int(round(self._anim_snap[3]))),
+        )
 
     def current_selection_rect(self) -> Rect | None:
         if not self.dragging or self.drag_start is None or self.drag_end is None:

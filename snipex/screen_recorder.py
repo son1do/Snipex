@@ -1,0 +1,101 @@
+from __future__ import annotations
+
+import threading
+import time
+from pathlib import Path
+from typing import Callable
+
+from PIL import Image
+
+from .capture_engine import capture_region
+from .export_manager import generate_filename, resize_long_edge
+from .win32_utils import Rect
+
+
+def record_region_frames(
+    region: Rect,
+    max_duration_sec: float = 8.0,
+    fps: int = 10,
+    stop_event: threading.Event | None = None,
+    progress_cb: Callable[[float, float, int], None] | None = None,
+) -> list[Image.Image]:
+    """Capture sequential frames of `region` for up to `max_duration_sec` seconds."""
+    safe_fps = max(2, min(20, int(fps)))
+    interval = 1.0 / float(safe_fps)
+    max_dur = max(1.0, min(30.0, float(max_duration_sec)))
+
+    frames: list[Image.Image] = []
+    start = time.perf_counter()
+
+    while True:
+        if stop_event and stop_event.is_set():
+            break
+        elapsed = time.perf_counter() - start
+        if elapsed >= max_dur:
+            break
+
+        frame_t0 = time.perf_counter()
+        frames.append(capture_region(region))
+        elapsed = time.perf_counter() - start
+        if progress_cb:
+            progress_cb(elapsed, max_dur, len(frames))
+
+        sleep_for = interval - (time.perf_counter() - frame_t0)
+        if sleep_for > 0:
+            time.sleep(sleep_for)
+
+    return frames
+
+
+def save_animation(
+    frames: list[Image.Image],
+    save_dir: str | Path,
+    pattern: str = "{date}_{time}_{app}",
+    app_name: str = "Desktop",
+    fmt: str = "webp",
+    fps: int = 10,
+    max_edge: int = 1280,
+) -> Path:
+    """Encode captured frames into an animated WebP or GIF file with auto-naming."""
+    if not frames:
+        raise ValueError("録画フレームがありません。")
+
+    out_dir = Path(save_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    ext = "gif" if fmt.lower() == "gif" else "webp"
+    fname = generate_filename(pattern=pattern, app_name=app_name, ext=ext)
+    out_path = out_dir / fname
+    base_stem = out_path.stem
+    counter = 1
+    while out_path.exists():
+        out_path = out_dir / f"{base_stem}_{counter}.{ext}"
+        counter += 1
+
+    processed = [resize_long_edge(f.convert("RGB"), max_edge) for f in frames]
+    duration_ms = max(40, int(round(1000.0 / max(2, int(fps)))))
+
+    if ext == "gif":
+        paletted = [f.quantize(colors=128, method=Image.Quantize.MEDIANCUT) for f in processed]
+        paletted[0].save(
+            out_path,
+            format="GIF",
+            save_all=True,
+            append_images=paletted[1:],
+            duration=duration_ms,
+            loop=0,
+            optimize=True,
+        )
+    else:
+        processed[0].save(
+            out_path,
+            format="WEBP",
+            save_all=True,
+            append_images=processed[1:],
+            duration=duration_ms,
+            loop=0,
+            quality=80,
+            method=4,
+        )
+
+    return out_path

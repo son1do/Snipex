@@ -31,6 +31,16 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "scroll_max_pages": 25,
     "scroll_delay_ms": 280,
     "scroll_wheel_clicks": -5,
+    "scroll_auto_focus": True,
+    "record_duration_sec": 8,
+    "record_fps": 10,
+    "record_format": "webp",  # "webp" | "gif"
+    "ui_tone": "clear_dark",  # "clear_dark" | "frost_light" | "crystal_blue"
+    "launcher_dock_mode": False,
+    "confirm_unsaved_close": True,
+    "ocr_language": "auto",  # "auto" | "ja-JP" | "en-US"
+    "editor_inspector_open": True,
+    "window_geometries": {},
     "ng_words": ["password", "secret", "token", "社内秘", "社外秘"],
     "redact_mode": "mosaic",  # "mosaic" | "blur" | "black"
     "redact_patterns": {

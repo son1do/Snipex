@@ -87,6 +87,16 @@ _SVG_PATHS: dict[str, str] = {
     "panel": '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M14.5 4.5v15"/>',
     "zoom_in": '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.3-4.3M11 8v6M8 11h6"/>',
     "zoom_out": '<circle cx="11" cy="11" r="6.5"/><path d="M20 20l-4.3-4.3M8 11h6"/>',
+    "crop": '<path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/>',
+    "trim": '<path d="M4 9h16M4 15h16M9 4v16M15 4v16"/>',
+    "record": '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3.5" fill="currentColor"/>',
+    "layers_up": '<path d="M12 4l8 5-8 5-8-5z"/><path d="M4 14l8 5 8-5"/>',
+    "layers_down": '<path d="M4 10l8 5 8-5"/><path d="M12 19l-8-5m8 5l8-5"/>',
+    "duplicate": '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M4 16V6a2 2 0 0 1 2-2h10"/>',
+    "dock": '<rect x="3" y="8" width="18" height="8" rx="4"/><circle cx="8" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="16" cy="12" r="1"/>',
+    "minimize": '<path d="M5 12h14"/>',
+    "maximize": '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+    "clipboard_in": '<path d="M12 3v12m0 0l-4-4m4 4l4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/>',
 }
 
 _ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}

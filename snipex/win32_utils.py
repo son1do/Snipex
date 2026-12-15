@@ -336,6 +336,18 @@ def get_foreground_window_info() -> tuple[str, str]:
     return _get_hwnd_title(hwnd), _get_hwnd_process_name(hwnd)
 
 
+def focus_window_at_point(x: int, y: int) -> None:
+    """Bring the top-level window under physical point (x, y) to foreground without clicking."""
+    try:
+        pt = wintypes.POINT(int(x), int(y))
+        hwnd = user32.WindowFromPoint(pt)
+        if hwnd:
+            root = user32.GetAncestor(hwnd, GA_ROOT) or hwnd
+            user32.SetForegroundWindow(root)
+    except Exception:
+        pass
+
+
 def send_mouse_wheel(x: int, y: int, clicks: int = -5) -> None:
     """Move cursor to (x, y) and send a vertical mouse wheel scroll."""
     set_cursor_pos(x, y)

@@ -1,43 +1,73 @@
 from __future__ import annotations
 
+import copy
+import re
+
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
+    QTabWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ..config import ConfigManager
 from ..export_manager import generate_filename
-from .theme import enable_clear_window
+from .theme import UI_TONE_LABELS, apply_app_tone, enable_clear_window
 
 
 class SettingsDialog(QDialog):
     def __init__(self, config: ConfigManager, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.config = config
+        self._presets: dict[str, dict] = copy.deepcopy(config.get("export_presets", {}))
+        self._initial_tone = str(config.get("ui_tone", "clear_dark"))
         self.setWindowTitle("Snipex 設定")
-        self.resize(560, 620)
+        self.resize(600, 620)
         self._build_ui()
         enable_clear_window(self, mode="acrylic")
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
+        tabs = QTabWidget()
 
-        # 1. File naming & save folder
+        # Tab 1: General, Appearance, Save Naming
+        tab_general = QWidget()
+        vgen = QVBoxLayout(tab_general)
+
+        grp_ui = QGroupBox("外観・動作")
+        form_ui = QFormLayout(grp_ui)
+        self.tone_combo = QComboBox()
+        for key, label in UI_TONE_LABELS.items():
+            self.tone_combo.addItem(label, key)
+        tidx = self.tone_combo.findData(self._initial_tone)
+        if tidx >= 0:
+            self.tone_combo.setCurrentIndex(tidx)
+        self.tone_combo.currentIndexChanged.connect(
+            lambda: apply_app_tone(str(self.tone_combo.currentData()))
+        )
+        form_ui.addRow("クリアデザイントーン:", self.tone_combo)
+
+        self.chk_unsaved = QCheckBox("未保存・未コピーの編集があるときに確認ダイアログを表示")
+        self.chk_unsaved.setChecked(bool(self.config.get("confirm_unsaved_close", True)))
+        form_ui.addRow("", self.chk_unsaved)
+        vgen.addWidget(grp_ui)
+
         grp_save = QGroupBox("自動保存・ファイル命名ルール")
         form_save = QFormLayout(grp_save)
-
         dir_row = QHBoxLayout()
         self.save_dir_edit = QLineEdit(str(self.config.get("save_dir", "")))
         btn_browse = QPushButton("参照...")
@@ -48,25 +78,43 @@ class SettingsDialog(QDialog):
 
         self.pattern_edit = QLineEdit(str(self.config.get("filename_pattern", "{date}_{time}_{app}")))
         self.pattern_preview = QLabel()
-        self.pattern_preview.setStyleSheet("color: #93c5fd; font-size: 12px;")
+        self.pattern_preview.setStyleSheet("color: #7dd3fc; font-size: 12px;")
         self.pattern_edit.textChanged.connect(self._update_preview)
         self._update_preview()
         form_save.addRow("命名ルール:", self.pattern_edit)
         form_save.addRow("プレビュー:", self.pattern_preview)
-        layout.addWidget(grp_save)
+        vgen.addWidget(grp_save)
 
-        # 2. Privacy auto-redaction
+        grp_hk = QGroupBox("グローバルホットキー")
+        form_hk = QFormLayout(grp_hk)
+        hks = self.config.get("hotkeys", {})
+        self.hk_capture = QLineEdit(str(hks.get("capture", "Ctrl+Shift+S")))
+        self.hk_repeat = QLineEdit(str(hks.get("repeat_last", "Ctrl+Shift+R")))
+        self.hk_scroll = QLineEdit(str(hks.get("scroll_capture", "Ctrl+Shift+L")))
+        self.hk_ocr = QLineEdit(str(hks.get("ocr_capture", "Ctrl+Shift+O")))
+        self.hk_qr = QLineEdit(str(hks.get("qr_capture", "Ctrl+Shift+Q")))
+        form_hk.addRow("通常キャプチャ:", self.hk_capture)
+        form_hk.addRow("前回と同じ範囲を再撮影:", self.hk_repeat)
+        form_hk.addRow("スクロールキャプチャ:", self.hk_scroll)
+        form_hk.addRow("即OCR文字抽出:", self.hk_ocr)
+        form_hk.addRow("即QRコード読取:", self.hk_qr)
+        vgen.addWidget(grp_hk)
+        vgen.addStretch()
+        tabs.addTab(tab_general, "一般・外観")
+
+        # Tab 2: Privacy, Scroll & Short Recording
+        tab_cap = QWidget()
+        vcap = QVBoxLayout(tab_cap)
+
         grp_priv = QGroupBox("自動プライバシー保護 (OCR連動マスク)")
         vpriv = QVBoxLayout(grp_priv)
-
         mode_row = QHBoxLayout()
         mode_row.addWidget(QLabel("マスク方式:"))
         self.redact_mode_combo = QComboBox()
         self.redact_mode_combo.addItem("ピクセルモザイク", "mosaic")
         self.redact_mode_combo.addItem("ガウスぼかし", "blur")
         self.redact_mode_combo.addItem("黒塗り", "black")
-        cur_mode = self.config.get("redact_mode", "mosaic")
-        idx = self.redact_mode_combo.findData(cur_mode)
+        idx = self.redact_mode_combo.findData(self.config.get("redact_mode", "mosaic"))
         if idx >= 0:
             self.redact_mode_combo.setCurrentIndex(idx)
         mode_row.addWidget(self.redact_mode_combo, 1)
@@ -88,11 +136,10 @@ class SettingsDialog(QDialog):
 
         vpriv.addWidget(QLabel("カスタムNGワード (1行につき1ワード):"))
         self.ng_words_edit = QPlainTextEdit("\n".join(self.config.get("ng_words", [])))
-        self.ng_words_edit.setFixedHeight(76)
+        self.ng_words_edit.setFixedHeight(74)
         vpriv.addWidget(self.ng_words_edit)
-        layout.addWidget(grp_priv)
+        vcap.addWidget(grp_priv)
 
-        # 3. Scroll capture settings
         grp_scroll = QGroupBox("スクロールキャプチャ設定")
         form_scroll = QFormLayout(grp_scroll)
         self.scroll_pages_spin = QSpinBox()
@@ -105,38 +152,135 @@ class SettingsDialog(QDialog):
         self.scroll_clicks_spin = QSpinBox()
         self.scroll_clicks_spin.setRange(-20, -1)
         self.scroll_clicks_spin.setValue(int(self.config.get("scroll_wheel_clicks", -5)))
+        self.chk_scroll_focus = QCheckBox("撮影開始時に対象ウィンドウを自動で前面フォーカス")
+        self.chk_scroll_focus.setChecked(bool(self.config.get("scroll_auto_focus", True)))
         form_scroll.addRow("最大ページ数:", self.scroll_pages_spin)
         form_scroll.addRow("スクロール待機時間:", self.scroll_delay_spin)
         form_scroll.addRow("ホイール回転量 (負数=下):", self.scroll_clicks_spin)
-        layout.addWidget(grp_scroll)
+        form_scroll.addRow("", self.chk_scroll_focus)
+        vcap.addWidget(grp_scroll)
 
-        # 4. Global hotkeys
-        grp_hk = QGroupBox("グローバルホットキー")
-        form_hk = QFormLayout(grp_hk)
-        hks = self.config.get("hotkeys", {})
-        self.hk_capture = QLineEdit(str(hks.get("capture", "Ctrl+Shift+S")))
-        self.hk_repeat = QLineEdit(str(hks.get("repeat_last", "Ctrl+Shift+R")))
-        self.hk_scroll = QLineEdit(str(hks.get("scroll_capture", "Ctrl+Shift+L")))
-        self.hk_ocr = QLineEdit(str(hks.get("ocr_capture", "Ctrl+Shift+O")))
-        self.hk_qr = QLineEdit(str(hks.get("qr_capture", "Ctrl+Shift+Q")))
-        form_hk.addRow("通常キャプチャ:", self.hk_capture)
-        form_hk.addRow("前回と同じ範囲を再撮影:", self.hk_repeat)
-        form_hk.addRow("スクロールキャプチャ:", self.hk_scroll)
-        form_hk.addRow("即OCR文字抽出:", self.hk_ocr)
-        form_hk.addRow("即QRコード読取:", self.hk_qr)
-        layout.addWidget(grp_hk)
+        grp_rec = QGroupBox("短尺画面録画 (GIF / WebP)")
+        form_rec = QFormLayout(grp_rec)
+        self.rec_dur_spin = QSpinBox()
+        self.rec_dur_spin.setRange(3, 15)
+        self.rec_dur_spin.setSuffix(" 秒")
+        self.rec_dur_spin.setValue(int(self.config.get("record_duration_sec", 8)))
+        self.rec_fps_spin = QSpinBox()
+        self.rec_fps_spin.setRange(5, 15)
+        self.rec_fps_spin.setSuffix(" fps")
+        self.rec_fps_spin.setValue(int(self.config.get("record_fps", 10)))
+        self.rec_fmt_combo = QComboBox()
+        self.rec_fmt_combo.addItem("アニメーション WebP (高画質・軽量)", "webp")
+        self.rec_fmt_combo.addItem("GIF アニメーション (汎用)", "gif")
+        ridx = self.rec_fmt_combo.findData(self.config.get("record_format", "webp"))
+        if ridx >= 0:
+            self.rec_fmt_combo.setCurrentIndex(ridx)
+        form_rec.addRow("最大録画時間:", self.rec_dur_spin)
+        form_rec.addRow("フレームレート:", self.rec_fps_spin)
+        form_rec.addRow("出力形式:", self.rec_fmt_combo)
+        vcap.addWidget(grp_rec)
+        vcap.addStretch()
+        tabs.addTab(tab_cap, "保護・スクロール・録画")
+
+        # Tab 3: Custom Export Presets
+        tab_presets = QWidget()
+        vpre = QVBoxLayout(tab_presets)
+        self.preset_list = QListWidget()
+        self._reload_preset_list()
+        vpre.addWidget(self.preset_list, 1)
+
+        grp_add = QGroupBox("カスタム圧縮プリセット追加")
+        fadd = QFormLayout(grp_add)
+        self.p_label_edit = QLineEdit()
+        self.p_label_edit.setPlaceholderText("例: X投稿用 (長辺1600px / WebP / 3MB)")
+        self.p_edge_spin = QSpinBox()
+        self.p_edge_spin.setRange(0, 8000)
+        self.p_edge_spin.setSpecialValueText("リサイズなし (0)")
+        self.p_edge_spin.setValue(1600)
+        self.p_fmt_combo = QComboBox()
+        for f in ("webp", "png", "jpg"):
+            self.p_fmt_combo.addItem(f.upper(), f)
+        self.p_mb_spin = QDoubleSpinBox()
+        self.p_mb_spin.setRange(0.0, 50.0)
+        self.p_mb_spin.setSingleStep(0.5)
+        self.p_mb_spin.setSuffix(" MB")
+        self.p_mb_spin.setValue(3.0)
+        self.p_qual_spin = QSpinBox()
+        self.p_qual_spin.setRange(30, 100)
+        self.p_qual_spin.setValue(85)
+
+        fadd.addRow("プリセット名:", self.p_label_edit)
+        fadd.addRow("長辺上限 (px):", self.p_edge_spin)
+        fadd.addRow("形式:", self.p_fmt_combo)
+        fadd.addRow("最大サイズ (0=無制限):", self.p_mb_spin)
+        fadd.addRow("品質:", self.p_qual_spin)
+
+        pre_btns = QHBoxLayout()
+        btn_add_pre = QPushButton("プリセットを追加")
+        btn_add_pre.setObjectName("primaryBtn")
+        btn_add_pre.clicked.connect(self._add_preset)
+        btn_del_pre = QPushButton("選択中を削除")
+        btn_del_pre.setObjectName("dangerBtn")
+        btn_del_pre.clicked.connect(self._delete_preset)
+        pre_btns.addWidget(btn_add_pre)
+        pre_btns.addWidget(btn_del_pre)
+        fadd.addRow("", pre_btns)
+        vpre.addWidget(grp_add)
+        tabs.addTab(tab_presets, "圧縮プリセット")
+
+        layout.addWidget(tabs, 1)
 
         # Save / Cancel
         btn_row = QHBoxLayout()
         btn_row.addStretch()
         btn_cancel = QPushButton("キャンセル")
-        btn_cancel.clicked.connect(self.reject)
+        btn_cancel.clicked.connect(self._cancel)
         btn_save = QPushButton("保存")
         btn_save.setObjectName("primaryBtn")
         btn_save.clicked.connect(self._save)
         btn_row.addWidget(btn_cancel)
         btn_row.addWidget(btn_save)
         layout.addLayout(btn_row)
+
+    def _reload_preset_list(self) -> None:
+        self.preset_list.clear()
+        for key, info in self._presets.items():
+            text = f"{info.get('label', key)}  [{str(info.get('format', 'png')).upper()} / edge:{info.get('max_edge', 0)} / max:{info.get('max_mb', 0)}MB]"
+            item = QListWidgetItem(text)
+            item.setData(256, key)
+            self.preset_list.addItem(item)
+
+    def _add_preset(self) -> None:
+        label = self.p_label_edit.text().strip()
+        if not label:
+            return
+        slug = re.sub(r"[^a-zA-Z0-9_]+", "_", label).strip("_").lower() or "custom"
+        key = slug
+        i = 1
+        while key in self._presets:
+            key = f"{slug}_{i}"
+            i += 1
+        self._presets[key] = {
+            "label": label,
+            "max_edge": self.p_edge_spin.value(),
+            "format": self.p_fmt_combo.currentData(),
+            "max_mb": round(self.p_mb_spin.value(), 2),
+            "quality": self.p_qual_spin.value(),
+        }
+        self.p_label_edit.clear()
+        self._reload_preset_list()
+
+    def _delete_preset(self) -> None:
+        if len(self._presets) <= 1:
+            return
+        cur = self.preset_list.currentItem()
+        if cur is None:
+            return
+        key = cur.data(256)
+        if key in self._presets:
+            del self._presets[key]
+            self._reload_preset_list()
 
     def _browse_dir(self) -> None:
         chosen = QFileDialog.getExistingDirectory(self, "保存先フォルダを選択", self.save_dir_edit.text())
@@ -150,7 +294,14 @@ class SettingsDialog(QDialog):
         except Exception:
             self.pattern_preview.setText("プレースホルダの書式を確認してください: {date}, {time}, {app}")
 
+    def _cancel(self) -> None:
+        apply_app_tone(self._initial_tone)
+        self.reject()
+
     def _save(self) -> None:
+        tone = str(self.tone_combo.currentData())
+        self.config.set("ui_tone", tone, auto_save=False)
+        self.config.set("confirm_unsaved_close", self.chk_unsaved.isChecked(), auto_save=False)
         self.config.set("save_dir", self.save_dir_edit.text().strip(), auto_save=False)
         self.config.set("filename_pattern", self.pattern_edit.text().strip() or "{date}_{time}_{app}", auto_save=False)
         self.config.set("redact_mode", self.redact_mode_combo.currentData(), auto_save=False)
@@ -170,6 +321,11 @@ class SettingsDialog(QDialog):
         self.config.set("scroll_max_pages", self.scroll_pages_spin.value(), auto_save=False)
         self.config.set("scroll_delay_ms", self.scroll_delay_spin.value(), auto_save=False)
         self.config.set("scroll_wheel_clicks", self.scroll_clicks_spin.value(), auto_save=False)
+        self.config.set("scroll_auto_focus", self.chk_scroll_focus.isChecked(), auto_save=False)
+        self.config.set("record_duration_sec", self.rec_dur_spin.value(), auto_save=False)
+        self.config.set("record_fps", self.rec_fps_spin.value(), auto_save=False)
+        self.config.set("record_format", self.rec_fmt_combo.currentData(), auto_save=False)
+        self.config.set("export_presets", self._presets, auto_save=False)
         self.config.set(
             "hotkeys",
             {
@@ -182,4 +338,5 @@ class SettingsDialog(QDialog):
             auto_save=False,
         )
         self.config.save()
+        apply_app_tone(tone)
         self.accept()
