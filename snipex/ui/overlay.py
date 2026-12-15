@@ -304,6 +304,10 @@ class _MonitorOverlayWindow(QWidget):
             self.session.cycle_snap_level(1)
         elif key == Qt.Key.Key_Space:
             self.session.toggle_snap_enabled()
+        elif key == Qt.Key.Key_F:
+            self.session.capture_current_monitor()
+        elif key == Qt.Key.Key_W:
+            self.session.capture_window_under_cursor()
 
 
 class CaptureOverlaySession(QObject):
@@ -486,6 +490,26 @@ class CaptureOverlaySession(QObject):
         self.snap_enabled = not self.snap_enabled
         self._update_snap()
         self._repaint_all()
+
+    def capture_current_monitor(self) -> None:
+        """Immediately capture the full monitor containing the cursor (F key)."""
+        px, py = self.cursor_phys
+        for win in self.windows:
+            if win.phys_rect.contains(px, py):
+                self._finish(win.phys_rect)
+                return
+        self._finish(self.vcap.virtual_rect)
+
+    def capture_window_under_cursor(self) -> None:
+        """Immediately capture the top-level window under the cursor (W key)."""
+        hits = self.uia_snapshot.find_all_at(*self.cursor_phys)
+        if not hits:
+            self.capture_current_monitor()
+            return
+        # Prefer top-level Window box (largest matching window)
+        win_hits = [h for h in hits if h.control_type == "Window"]
+        chosen = win_hits[-1] if win_hits else hits[-1]
+        self._finish(chosen.rect)
 
     def copy_color(self, use_rgb: bool = False) -> None:
         text = self.last_color_rgb if use_rgb else self.last_color_hex

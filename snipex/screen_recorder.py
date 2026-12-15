@@ -16,10 +16,11 @@ def record_region_frames(
     region: Rect,
     max_duration_sec: float = 8.0,
     fps: int = 10,
+    max_edge: int = 1280,
     stop_event: threading.Event | None = None,
     progress_cb: Callable[[float, float, int], None] | None = None,
 ) -> list[Image.Image]:
-    """Capture sequential frames of `region` for up to `max_duration_sec` seconds."""
+    """Capture sequential frames of `region` with on-the-fly downscaling to keep RAM usage low."""
     safe_fps = max(2, min(20, int(fps)))
     interval = 1.0 / float(safe_fps)
     max_dur = max(1.0, min(30.0, float(max_duration_sec)))
@@ -35,7 +36,8 @@ def record_region_frames(
             break
 
         frame_t0 = time.perf_counter()
-        frames.append(capture_region(region))
+        raw = capture_region(region)
+        frames.append(resize_long_edge(raw, max_edge) if max_edge > 0 else raw)
         elapsed = time.perf_counter() - start
         if progress_cb:
             progress_cb(elapsed, max_dur, len(frames))
