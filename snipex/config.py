@@ -40,6 +40,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "confirm_unsaved_close": True,
     "ocr_language": "auto",  # "auto" | "ja-JP" | "en-US"
     "editor_inspector_open": True,
+    "editor_default_color": "#FF3B30",
+    "editor_default_width": 4,
+    "editor_default_intensity": 12,
     "window_geometries": {},
     "ng_words": ["password", "secret", "token", "社内秘", "社外秘"],
     "redact_mode": "mosaic",  # "mosaic" | "blur" | "black"

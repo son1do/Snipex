@@ -80,7 +80,7 @@ from ..qr_decoder import decode_qr_codes
 from ..win32_utils import Rect
 from .icons import svg_icon
 from .theme import enable_clear_window, pil_to_qpixmap
-from .widgets import GlassTitleBar, GlassToast
+from .widgets import GlassTitleBar, GlassToast, handle_frameless_resize_native_event
 
 # Backward-compatible alias used by tests
 _load_pil_font = load_pil_font
@@ -561,15 +561,16 @@ class EditorWindow(QMainWindow):
         self._dirty_since_export = False
 
         self.active_tool = "arrow"
-        self.stroke_color = "#FF3B30"
-        self.stroke_width = 4
+        self.stroke_color = str(config.get("editor_default_color", "#FF3B30"))
+        self.stroke_width = int(config.get("editor_default_width", 4))
         self.font_size = 18
         self.font_bold = True
-        self.redact_intensity = 12
+        self.redact_intensity = int(config.get("editor_default_intensity", 12))
 
         self._ocr_thread: QThread | None = None
         self._ocr_worker: _OcrWorker | None = None
         self._child_editors: list["EditorWindow"] = []
+        self._themed_icon_buttons: list[tuple[QPushButton, str]] = []
 
         self.setWindowTitle(f"Snipex Editor - {app_name}")
         self._restore_window_geometry(image)
@@ -679,6 +680,7 @@ class EditorWindow(QMainWindow):
             btn.clicked.connect(lambda _c=False, t=tid: self.select_tool(t))
             tb.addWidget(btn)
             self._tool_buttons[tid] = btn
+            self._themed_icon_buttons.append((btn, icon_name))
 
         tb.addSeparator()
 
@@ -688,6 +690,7 @@ class EditorWindow(QMainWindow):
         self.btn_dup.setEnabled(False)
         self.btn_dup.clicked.connect(self.duplicate_selected_annotation)
         tb.addWidget(self.btn_dup)
+        self._themed_icon_buttons.append((self.btn_dup, "duplicate"))
 
         self.btn_front = QPushButton("")
         self.btn_front.setIcon(svg_icon("layers_up"))
@@ -695,6 +698,7 @@ class EditorWindow(QMainWindow):
         self.btn_front.setEnabled(False)
         self.btn_front.clicked.connect(self.bring_selected_front)
         tb.addWidget(self.btn_front)
+        self._themed_icon_buttons.append((self.btn_front, "layers_up"))
 
         self.btn_back = QPushButton("")
         self.btn_back.setIcon(svg_icon("layers_down"))
@@ -702,6 +706,7 @@ class EditorWindow(QMainWindow):
         self.btn_back.setEnabled(False)
         self.btn_back.clicked.connect(self.send_selected_back)
         tb.addWidget(self.btn_back)
+        self._themed_icon_buttons.append((self.btn_back, "layers_down"))
 
         self.btn_delete_sel = QPushButton("")
         self.btn_delete_sel.setIcon(svg_icon("trash"))
@@ -709,6 +714,7 @@ class EditorWindow(QMainWindow):
         self.btn_delete_sel.setEnabled(False)
         self.btn_delete_sel.clicked.connect(self.delete_selected_annotation)
         tb.addWidget(self.btn_delete_sel)
+        self._themed_icon_buttons.append((self.btn_delete_sel, "trash"))
 
         tb.addSeparator()
 
@@ -717,12 +723,14 @@ class EditorWindow(QMainWindow):
         btn_undo.setToolTip("元に戻す (Ctrl+Z)")
         btn_undo.clicked.connect(self.undo)
         tb.addWidget(btn_undo)
+        self._themed_icon_buttons.append((btn_undo, "undo"))
 
         btn_redo = QPushButton("")
         btn_redo.setIcon(svg_icon("redo"))
         btn_redo.setToolTip("やり直し (Ctrl+Y)")
         btn_redo.clicked.connect(self.redo)
         tb.addWidget(btn_redo)
+        self._themed_icon_buttons.append((btn_redo, "redo"))
 
         tb.addSeparator()
 
@@ -733,6 +741,7 @@ class EditorWindow(QMainWindow):
         self.btn_toggle_panel.setChecked(panel_open)
         self.btn_toggle_panel.clicked.connect(self._toggle_inspector)
         tb.addWidget(self.btn_toggle_panel)
+        self._themed_icon_buttons.append((self.btn_toggle_panel, "panel"))
 
         root_v.addWidget(tb)
 
@@ -984,16 +993,62 @@ class EditorWindow(QMainWindow):
 
     def _on_width_changed(self, val: int) -> None:
         self.stroke_width = val
+        self.config.set("editor_default_width", val)
         if self.selected_item_idx is not None:
             if self.doc.update_item_style(self.selected_item_idx, width=val):
                 self._refresh_canvas()
 
     def _on_intensity_changed(self, val: int) -> None:
         self.redact_intensity = val
+        self.config.set("editor_default_intensity", val)
         self.intensity_lbl.setText(f"モザイク/ぼかし強度: {val}")
         if self.selected_item_idx is not None:
             if self.doc.update_item_style(self.selected_item_idx, intensity=val):
                 self._refresh_canvas()
+
+    def nativeEvent(self, eventType, message):
+        handled, res = handle_frameless_resize_native_event(self, eventType, message)
+        if handled:
+            return True, res
+        return super().nativeEvent(eventType, message)
+
+    def reload_presets(self) -> None:
+        current_key = self.preset_combo.currentData() or self.config.get("active_export_preset", "discord_8mb")
+        self.preset_combo.blockSignals(True)
+        self.preset_combo.clear()
+        presets = self.config.get("export_presets", {})
+        for key, info in presets.items():
+            self.preset_combo.addItem(info.get("label", key), key)
+        idx = self.preset_combo.findData(current_key)
+        if idx >= 0:
+            self.preset_combo.setCurrentIndex(idx)
+        self.preset_combo.blockSignals(False)
+        for child in list(self._child_editors):
+            if shiboken6.isValid(child):
+                child.reload_presets()
+
+    def refresh_theme_icons(self) -> None:
+        self.title_bar.refresh_icons()
+        for btn, icon_name in self._themed_icon_buttons:
+            if shiboken6.isValid(btn):
+                btn.setIcon(svg_icon(icon_name))
+        for child in list(self._child_editors):
+            if shiboken6.isValid(child):
+                child.refresh_theme_icons()
+
+    def _spawn_child_editor(self, img: Image.Image, app_name: str) -> None:
+        ed = EditorWindow(img, self.config, app_name=app_name)
+        ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self._child_editors.append(ed)
+        ed.destroyed.connect(lambda _obj=None, w=ed: self._remove_child_editor(w))
+        ed.show()
+        ed.raise_()
+
+    def _remove_child_editor(self, ed: "EditorWindow") -> None:
+        try:
+            self._child_editors.remove(ed)
+        except ValueError:
+            pass
 
     def _bind_shortcuts(self) -> None:
         QShortcut(QKeySequence("Ctrl+Z"), self, self.undo)
@@ -1030,11 +1085,7 @@ class EditorWindow(QMainWindow):
             if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
                 try:
                     img = Image.open(p).convert("RGB")
-                    ed = EditorWindow(img, self.config, app_name=p.stem)
-                    ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-                    self._child_editors.append(ed)
-                    ed.show()
-                    ed.raise_()
+                    self._spawn_child_editor(img, p.stem)
                 except Exception as exc:
                     QMessageBox.warning(self, "画像読込エラー", str(exc))
 
@@ -1046,11 +1097,7 @@ class EditorWindow(QMainWindow):
         qimg = qimg.convertToFormat(qimg.Format.Format_RGBA8888)
         ptr = qimg.constBits()
         img = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(ptr)).convert("RGB")
-        ed = EditorWindow(img, self.config, app_name="Clipboard")
-        ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self._child_editors.append(ed)
-        ed.show()
-        ed.raise_()
+        self._spawn_child_editor(img, "Clipboard")
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         focused = QApplication.focusWidget()
@@ -1130,6 +1177,7 @@ class EditorWindow(QMainWindow):
         col = QColorDialog.getColor(QColor(self.stroke_color), self, "色を選択")
         if col.isValid():
             self.stroke_color = col.name().upper()
+            self.config.set("editor_default_color", self.stroke_color)
             self._refresh_color_btn()
             if self.selected_item_idx is not None:
                 if self.doc.update_item_style(self.selected_item_idx, color=self.stroke_color):

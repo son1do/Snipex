@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import os
+import subprocess
 import threading
 import webbrowser
 from pathlib import Path
 
 from PIL import Image
+import shiboken6
 from PySide6.QtCore import QObject, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
@@ -44,12 +47,12 @@ from ..screen_recorder import record_region_frames, save_animation
 from ..scroll_capture import run_scroll_capture
 from ..uia_snap import collect_ui_elements
 from ..win32_utils import Rect, create_global_hotkey_filter
-from .editor import EditorWindow, OcrResultDialog
-from .icons import svg_icon
+from .editor import EditorWindow, OcrResultDialog, _OcrWorker
+from .icons import get_default_icon_color, svg_icon
 from .overlay import CaptureOverlaySession
 from .settings_dialog import SettingsDialog
 from .theme import enable_clear_window
-from .widgets import GlassTitleBar, GlassToast
+from .widgets import GlassTitleBar, GlassToast, handle_frameless_resize_native_event
 
 
 def create_app_icon() -> QIcon:
@@ -278,6 +281,54 @@ class _CaptureFrameGuide(QWidget):
         painter.end()
 
 
+class _RecordDoneDialog(QDialog):
+    """Quick action dialog after saving a short GIF/WebP recording."""
+
+    def __init__(self, saved_path: Path, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.saved_path = saved_path
+        self.setWindowTitle("録画保存完了")
+        self.setFixedSize(440, 150)
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 14, 16, 14)
+        lay.setSpacing(10)
+
+        lbl = QLabel(f"録画を保存しました（パスをクリップボードにコピー済み）:\n{saved_path.name}")
+        lbl.setWordWrap(True)
+        lay.addWidget(lbl)
+
+        row = QHBoxLayout()
+        btn_play = QPushButton("再生して確認")
+        btn_play.setObjectName("primaryBtn")
+        btn_play.clicked.connect(self._open_file)
+
+        btn_folder = QPushButton("フォルダを開く")
+        btn_folder.clicked.connect(self._open_folder)
+
+        btn_close = QPushButton("閉じる")
+        btn_close.clicked.connect(self.accept)
+
+        row.addWidget(btn_play)
+        row.addWidget(btn_folder)
+        row.addStretch()
+        row.addWidget(btn_close)
+        lay.addLayout(row)
+        enable_clear_window(self, mode="acrylic")
+
+    def _open_file(self) -> None:
+        try:
+            os.startfile(str(self.saved_path))
+        except Exception:
+            pass
+
+    def _open_folder(self) -> None:
+        try:
+            subprocess.Popen(["explorer", "/select,", str(self.saved_path)])
+        except Exception:
+            pass
+
+
 class LauncherWindow(QMainWindow):
     def __init__(self, config: ConfigManager) -> None:
         super().__init__()
@@ -299,6 +350,10 @@ class LauncherWindow(QMainWindow):
         self._rec_worker: _RecordWorker | None = None
         self._rec_dialog: _ScrollProgressDialog | None = None
         self._rec_guide: _CaptureFrameGuide | None = None
+
+        self._ocr_thread: QThread | None = None
+        self._ocr_worker: _OcrWorker | None = None
+        self._themed_buttons: list[tuple[QPushButton, str, int, str | None]] = []
 
         self._countdown_banner: _CountdownBanner | None = None
         self._capture_frame_guide: _CaptureFrameGuide | None = None
@@ -322,17 +377,19 @@ class LauncherWindow(QMainWindow):
         outer.setSpacing(0)
 
         self.btn_dock_mode = QPushButton("")
-        self.btn_dock_mode.setIcon(svg_icon("dock", "#e2e8f0", 15))
+        self.btn_dock_mode.setIcon(svg_icon("dock", None, 15))
         self.btn_dock_mode.setFixedSize(28, 26)
         self.btn_dock_mode.setCheckable(True)
         self.btn_dock_mode.setToolTip("スリムドック表示 ⇔ カード表示")
         self.btn_dock_mode.clicked.connect(self.toggle_dock_mode)
+        self._themed_buttons.append((self.btn_dock_mode, "dock", 15, None))
 
         btn_settings_hdr = QPushButton("")
-        btn_settings_hdr.setIcon(svg_icon("settings", "#e2e8f0", 15))
+        btn_settings_hdr.setIcon(svg_icon("settings", None, 15))
         btn_settings_hdr.setFixedSize(28, 26)
         btn_settings_hdr.setToolTip("設定")
         btn_settings_hdr.clicked.connect(self.open_settings)
+        self._themed_buttons.append((btn_settings_hdr, "settings", 15, None))
 
         self.title_bar = GlassTitleBar(
             self,
@@ -367,9 +424,10 @@ class LauncherWindow(QMainWindow):
         top_row.addWidget(self.delay_combo, 1)
 
         btn_clip = QPushButton("クリップボードから編集")
-        btn_clip.setIcon(svg_icon("clipboard_in", "#e2e8f0", 15))
+        btn_clip.setIcon(svg_icon("clipboard_in", None, 15))
         btn_clip.setToolTip("クリップボード内の画像を直接エディタで開く (Ctrl+V)")
         btn_clip.clicked.connect(self.open_from_clipboard)
+        self._themed_buttons.append((btn_clip, "clipboard_in", 15, None))
         top_row.addWidget(btn_clip)
         root.addLayout(top_row)
 
@@ -386,10 +444,11 @@ class LauncherWindow(QMainWindow):
         grid.addWidget(btn_normal, 0, 0)
 
         btn_repeat = QPushButton("前回と同じ範囲を再撮影\n(Ctrl+Shift+R)")
-        btn_repeat.setIcon(svg_icon("repeat", "#e2e8f0", 19))
+        btn_repeat.setIcon(svg_icon("repeat", None, 19))
         btn_repeat.setIconSize(icon_sz)
         btn_repeat.setMinimumHeight(54)
         btn_repeat.clicked.connect(self.repeat_last_capture)
+        self._themed_buttons.append((btn_repeat, "repeat", 19, None))
         grid.addWidget(btn_repeat, 0, 1)
 
         btn_scroll = QPushButton("スクロールキャプチャ\n(縦長自動結合 / Ctrl+Shift+L)")
@@ -401,28 +460,31 @@ class LauncherWindow(QMainWindow):
         grid.addWidget(btn_scroll, 1, 0)
 
         btn_delay3 = QPushButton("3秒後に撮影\n(範囲指定→自動シャッター)")
-        btn_delay3.setIcon(svg_icon("timer", "#e2e8f0", 19))
+        btn_delay3.setIcon(svg_icon("timer", None, 19))
         btn_delay3.setIconSize(icon_sz)
         btn_delay3.setMinimumHeight(54)
         btn_delay3.clicked.connect(lambda: self.trigger_capture("normal", force_delay=3))
+        self._themed_buttons.append((btn_delay3, "timer", 19, None))
         grid.addWidget(btn_delay3, 1, 1)
 
         btn_ocr = QPushButton("範囲を即OCR文字抽出\n(表組みCSV/MD / Ctrl+Shift+O)")
-        btn_ocr.setIcon(svg_icon("ocr", "#e2e8f0", 19))
+        btn_ocr.setIcon(svg_icon("ocr", None, 19))
         btn_ocr.setIconSize(icon_sz)
         btn_ocr.setMinimumHeight(50)
         btn_ocr.clicked.connect(lambda: self.trigger_capture("ocr"))
+        self._themed_buttons.append((btn_ocr, "ocr", 19, None))
         grid.addWidget(btn_ocr, 2, 0)
 
         btn_qr = QPushButton("QRコード即時デコード\n(URL開く・コピー / Ctrl+Shift+Q)")
-        btn_qr.setIcon(svg_icon("qr", "#e2e8f0", 19))
+        btn_qr.setIcon(svg_icon("qr", None, 19))
         btn_qr.setIconSize(icon_sz)
         btn_qr.setMinimumHeight(50)
         btn_qr.clicked.connect(lambda: self.trigger_capture("qr"))
+        self._themed_buttons.append((btn_qr, "qr", 19, None))
         grid.addWidget(btn_qr, 2, 1)
 
         btn_rec = QPushButton("短尺画面録画 (WebP / GIF アニメーション)")
-        btn_rec.setIcon(svg_icon("record", "#fca5a5", 19))
+        btn_rec.setIcon(svg_icon("record", "#ef4444", 19))
         btn_rec.setIconSize(icon_sz)
         btn_rec.setMinimumHeight(42)
         btn_rec.clicked.connect(lambda: self.trigger_capture("record"))
@@ -453,13 +515,16 @@ class LauncherWindow(QMainWindow):
         ]
         for icon_name, tip, obj_name, slot in dock_items:
             b = QPushButton("")
-            b.setIcon(svg_icon(icon_name, "#fca5a5" if icon_name == "record" else "#f8fafc", 18))
+            fixed_col = "#ef4444" if icon_name == "record" else ("#ffffff" if obj_name else None)
+            b.setIcon(svg_icon(icon_name, fixed_col, 18))
             b.setIconSize(QSize(18, 18))
             b.setFixedSize(40, 36)
             b.setToolTip(tip)
             if obj_name:
                 b.setObjectName(obj_name)
             b.clicked.connect(slot)
+            if fixed_col is None:
+                self._themed_buttons.append((b, icon_name, 18, None))
             lay.addWidget(b)
         return page
 
@@ -600,10 +665,29 @@ class LauncherWindow(QMainWindow):
         self.tray.hide()
         QApplication.quit()
 
+    def nativeEvent(self, eventType, message):
+        handled, res = handle_frameless_resize_native_event(self, eventType, message)
+        if handled:
+            return True, res
+        return super().nativeEvent(eventType, message)
+
+    def refresh_theme_icons(self) -> None:
+        self.title_bar.refresh_icons()
+        for btn, icon_name, size, fixed_col in self._themed_buttons:
+            if shiboken6.isValid(btn):
+                btn.setIcon(svg_icon(icon_name, fixed_col, size))
+        for ed in list(self._editors):
+            if shiboken6.isValid(ed):
+                ed.refresh_theme_icons()
+
     def open_settings(self) -> None:
         dlg = SettingsDialog(self.config, self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._hotkey_filter.register_all(self.config.get("hotkeys", {}))
+            self.refresh_theme_icons()
+            for ed in list(self._editors):
+                if shiboken6.isValid(ed):
+                    ed.reload_presets()
             self.status_lbl.setText("設定を保存しました。")
             GlassToast(self, "設定を保存しました")
 
@@ -695,11 +779,11 @@ class LauncherWindow(QMainWindow):
         uia_snap = collect_ui_elements()
 
         hints = {
-            "normal": "ドラッグで範囲選択 / クリックでUI要素吸着 / Tab・ホイールで階層切替 / Cで色コピー / Escで中止",
+            "normal": "ドラッグで選択 / クリックでUI吸着 / F:画面全体 / W:ウィンドウ / Tab・ホイールで階層切替 / Cで色コピー / Escで中止",
             "scroll": "スクロール撮影したい領域をドラッグ（またはクリックでUI吸着）してください",
             "record": "短尺録画（GIF / WebP）する領域をドラッグ（またはクリック）してください",
-            "ocr": "文字起こし・表抽出したい範囲を囲んでください",
-            "qr": "読み取りたいQRコードを囲んでください",
+            "ocr": "文字起こし・表抽出したい範囲を囲んでください (F:画面全体 / W:ウィンドウ)",
+            "qr": "読み取りたいQRコードを囲んでください (F:画面全体 / W:ウィンドウ)",
         }
         hint = hints.get(self._pending_mode, hints["normal"])
         if self._pending_delay > 0:
@@ -747,17 +831,7 @@ class LauncherWindow(QMainWindow):
 
     def _handle_captured_image(self, img: Image.Image, app_name: str, mode: str) -> None:
         if mode == "ocr":
-            lang_val = str(self.config.get("ocr_language", "auto"))
-            res = run_ocr(img, lang_tag=None if lang_val == "auto" else lang_val)
-            if res.error:
-                QMessageBox.warning(self, "OCRエラー", res.error)
-                return
-            if not res.full_text.strip():
-                QMessageBox.information(self, "OCR", "テキストが検出されませんでした。")
-                return
-            QApplication.clipboard().setText(res.full_text)
-            dlg = OcrResultDialog(res, self)
-            dlg.exec()
+            self._start_async_quick_ocr(img)
             return
 
         if mode == "qr":
@@ -781,6 +855,41 @@ class LauncherWindow(QMainWindow):
             return
 
         self._open_editor(img, app_name)
+
+    def _start_async_quick_ocr(self, img: Image.Image) -> None:
+        if self._ocr_thread is not None and self._ocr_thread.isRunning():
+            return
+        lang_val = str(self.config.get("ocr_language", "auto"))
+        lang_tag = None if lang_val == "auto" else lang_val
+
+        self._ocr_thread = QThread(self)
+        self._ocr_worker = _OcrWorker(img, lang_tag=lang_tag, task_kind="quick")
+        self._ocr_worker.moveToThread(self._ocr_thread)
+        self._ocr_worker.finished.connect(self._on_quick_ocr_finished, Qt.ConnectionType.QueuedConnection)
+        self._ocr_thread.started.connect(self._ocr_worker.run)
+        self._ocr_thread.start()
+
+    def _on_quick_ocr_finished(self, res, _task_kind: str) -> None:
+        if self._ocr_thread is not None:
+            t = self._ocr_thread
+            self._ocr_thread = None
+            t.quit()
+            t.wait(3000)
+            t.deleteLater()
+        if self._ocr_worker is not None:
+            w = self._ocr_worker
+            self._ocr_worker = None
+            w.deleteLater()
+
+        if res.error:
+            QMessageBox.warning(self, "OCRエラー", res.error)
+            return
+        if not res.full_text.strip():
+            QMessageBox.information(self, "OCR", "テキストが検出されませんでした。")
+            return
+        QApplication.clipboard().setText(res.full_text)
+        dlg = OcrResultDialog(res, self)
+        dlg.exec()
 
     def repeat_last_capture(self) -> None:
         raw = self.config.get("last_region")
@@ -926,12 +1035,8 @@ class LauncherWindow(QMainWindow):
             return
         if saved_path:
             QApplication.clipboard().setText(saved_path)
-            self.tray.showMessage(
-                "録画保存完了",
-                f"保存しました（パスをコピー済み）:\n{saved_path}",
-                QSystemTrayIcon.MessageIcon.Information,
-                3500,
-            )
+            dlg = _RecordDoneDialog(Path(saved_path), self)
+            dlg.exec()
 
     def _open_editor(self, img: Image.Image, app_name: str) -> None:
         ed = EditorWindow(img, self.config, app_name=app_name)

@@ -378,8 +378,30 @@ def test_save_animation_webp_and_gif(tmp_path: Path):
 
 
 def test_multi_tone_clear_qss():
+    from snipex.ui.icons import get_default_icon_color, set_icon_tone
     from snipex.ui.theme import UI_TONE_LABELS, build_clear_qss
 
     for tone in UI_TONE_LABELS:
         qss = build_clear_qss(tone)
         assert "QMainWindow" in qss and "QPushButton" in qss
+
+    set_icon_tone("frost_light")
+    assert get_default_icon_color() == "#1e293b"
+    set_icon_tone("clear_dark")
+    assert get_default_icon_color() == "#e2e8f0"
+
+
+def test_recorder_downscales_frames_on_the_fly(monkeypatch):
+    import snipex.screen_recorder as sr
+
+    big = Image.new("RGB", (2560, 1440), (20, 40, 60))
+    monkeypatch.setattr(sr, "capture_region", lambda _r: big)
+    stop = __import__("threading").Event()
+
+    def _progress(_el, _mx, cnt):
+        if cnt >= 2:
+            stop.set()
+
+    frames = sr.record_region_frames(Rect(0, 0, 2560, 1440), max_duration_sec=5.0, fps=20, max_edge=640, stop_event=stop, progress_cb=_progress)
+    assert len(frames) == 2
+    assert max(frames[0].size) == 640
