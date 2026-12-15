@@ -64,28 +64,10 @@ def apply_beautify_frame(
     padding: int = 48,
     corner_radius: int = 14,
     shadow_blur: int = 24,
-    mac_titlebar: bool = True,
 ) -> Image.Image:
-    """Wrap image with rounded corners, Mac-style window titlebar, drop shadow, and gradient background."""
-    src = img.convert("RGBA")
-    bar_h = 34 if mac_titlebar else 0
-    win_w = src.width
-    win_h = src.height + bar_h
-
-    # Build window card (optional Mac titlebar + screenshot)
-    card = Image.new("RGBA", (win_w, win_h), (30, 32, 38, 255))
-    if mac_titlebar:
-        draw = ImageDraw.Draw(card)
-        draw.rectangle((0, 0, win_w, bar_h), fill=(36, 39, 46, 255))
-        draw.line((0, bar_h - 1, win_w, bar_h - 1), fill=(58, 62, 72, 255), width=1)
-        # Traffic lights (red, yellow, green)
-        cy = bar_h // 2
-        r = 6
-        for idx, col in enumerate(((255, 95, 86, 255), (255, 189, 46, 255), (39, 201, 63, 255))):
-            cx = 18 + idx * 20
-            draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=col)
-
-    card.paste(src, (0, bar_h))
+    """Wrap image with rounded corners, drop shadow, and gradient background."""
+    card = img.convert("RGBA")
+    win_w, win_h = card.size
 
     # Rounded corner mask
     radius = max(0, min(corner_radius, min(win_w, win_h) // 4))

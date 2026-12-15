@@ -117,9 +117,9 @@ def test_spotlight_and_beautify_frame():
     assert spot.getpixel((80, 50))[0] > 220
     assert spot.getpixel((10, 10))[0] < 100
 
-    framed = apply_beautify_frame(img, preset_name="Ocean", padding=40, mac_titlebar=True)
+    framed = apply_beautify_frame(img, preset_name="Ocean", padding=40)
     assert framed.width == 200 + 80
-    assert framed.height == 120 + 34 + 80
+    assert framed.height == 120 + 80
 
 
 def test_table_extraction_markdown_and_csv():

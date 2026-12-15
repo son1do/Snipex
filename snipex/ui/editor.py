@@ -13,7 +13,6 @@ from PySide6.QtGui import QAction, QColor, QKeyEvent, QKeySequence, QMouseEvent,
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
     QApplication,
-    QCheckBox,
     QColorDialog,
     QComboBox,
     QDialog,
@@ -361,10 +360,6 @@ class EditorWindow(QMainWindow):
         self.grad_combo.setCurrentText("Lavender")
         tb_smart.addWidget(self.grad_combo)
 
-        self.mac_chk = QCheckBox("Mac枠")
-        self.mac_chk.setChecked(True)
-        tb_smart.addWidget(self.mac_chk)
-
         btn_beautify = QPushButton("✨ フレーム装飾")
         btn_beautify.setObjectName("accentBtn")
         btn_beautify.clicked.connect(self.apply_beautify)
@@ -590,8 +585,7 @@ class EditorWindow(QMainWindow):
 
     def apply_beautify(self) -> None:
         preset = self.grad_combo.currentText()
-        mac = self.mac_chk.isChecked()
-        out = apply_beautify_frame(self.current_image, preset_name=preset, mac_titlebar=mac)
+        out = apply_beautify_frame(self.current_image, preset_name=preset)
         self._push_image(out)
 
     def run_ocr_dialog(self) -> None:
