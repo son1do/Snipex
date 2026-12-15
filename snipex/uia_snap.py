@@ -141,6 +141,29 @@ def collect_ui_elements(max_time_sec: float = 0.45, max_elements: int = 450) -> 
     return UIElementSnapshot(boxes)
 
 
+_UIA_CACHE: tuple | None = None
+
+
+def _get_uia_instance():
+    global _UIA_CACHE
+    if _UIA_CACHE is not None:
+        return _UIA_CACHE
+    import comtypes
+    import comtypes.client
+
+    comtypes.CoInitialize()
+    # Keep generated typelib in memory so PyInstaller onefile builds never fail on disk writes
+    comtypes.client.gen_dir = None
+    uia_mod = comtypes.client.GetModule("UIAutomationCore.dll")
+    uia = comtypes.client.CreateObject(
+        "{ff48dba4-60ef-4201-aa87-54103eef594e}",
+        interface=uia_mod.IUIAutomation,
+    )
+    walker = uia.ControlViewWalker
+    _UIA_CACHE = (uia, walker)
+    return _UIA_CACHE
+
+
 def _collect_uia_elements(
     hwnds: list[int],
     add_fn,
@@ -149,16 +172,7 @@ def _collect_uia_elements(
     count_fn,
 ) -> None:
     try:
-        import comtypes
-        import comtypes.client
-
-        comtypes.CoInitialize()
-        uia_mod = comtypes.client.GetModule("UIAutomationCore.dll")
-        uia = comtypes.client.CreateObject(
-            "{ff48dba4-60ef-4201-aa87-54103eef594e}",
-            interface=uia_mod.IUIAutomation,
-        )
-        walker = uia.ControlViewWalker
+        uia, walker = _get_uia_instance()
     except Exception:
         return
 

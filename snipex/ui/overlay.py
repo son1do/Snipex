@@ -19,8 +19,35 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from ..capture_engine import VirtualCapture, crop_from_virtual_capture
 from ..uia_snap import UIElementBox, UIElementSnapshot
-from ..win32_utils import Rect, get_cursor_pos
+from ..win32_utils import MonitorInfo, Rect, get_cursor_pos, get_monitors_info
 from .theme import pil_to_qpixmap
+
+
+def match_screen_to_physical_rect(
+    geom_x: int,
+    geom_y: int,
+    geom_w: int,
+    geom_h: int,
+    dpr: float,
+    monitors: list[MonitorInfo],
+) -> Rect:
+    """Resolve exact Win32 physical monitor rect for a Qt QScreen even under mixed DPI."""
+    est_w = int(round(geom_w * dpr))
+    est_h = int(round(geom_h * dpr))
+
+    if monitors:
+        # 1. Exact physical size match + closest origin
+        size_matches = [
+            m for m in monitors if abs(m.rect.w - est_w) <= 2 and abs(m.rect.h - est_h) <= 2
+        ]
+        candidates = size_matches or monitors
+        best = min(
+            candidates,
+            key=lambda m: abs(m.rect.x - geom_x) + abs(m.rect.y - geom_y),
+        )
+        return best.rect
+
+    return Rect(int(round(geom_x)), int(round(geom_y)), est_w, est_h)
 
 
 class _MonitorOverlayWindow(QWidget):
@@ -303,22 +330,21 @@ class CaptureOverlaySession(QObject):
     def start(self) -> None:
         screens = QGuiApplication.screens()
         vrect = self.vcap.virtual_rect
+        remaining_monitors = list(get_monitors_info())
 
         for scr in screens:
             geom = scr.geometry()
             dpr = max(1.0, float(scr.devicePixelRatio()))
-            # Calculate physical rect for this screen
-            # Qt screen geometry top-left on Windows with Per-Monitor DPI V2 aligns with native origin
-            phys_x = int(round(geom.x()))
-            phys_y = int(round(geom.y()))
-            phys_w = int(round(geom.width() * dpr))
-            phys_h = int(round(geom.height() * dpr))
+            phys = match_screen_to_physical_rect(
+                geom.x(), geom.y(), geom.width(), geom.height(), dpr, remaining_monitors
+            )
+            remaining_monitors = [m for m in remaining_monitors if m.rect != phys]
 
             # Clamp to virtual capture bounds
-            cx0 = max(0, phys_x - vrect.x)
-            cy0 = max(0, phys_y - vrect.y)
-            cx1 = min(self.vcap.image.width, cx0 + phys_w)
-            cy1 = min(self.vcap.image.height, cy0 + phys_h)
+            cx0 = max(0, phys.x - vrect.x)
+            cy0 = max(0, phys.y - vrect.y)
+            cx1 = min(self.vcap.image.width, cx0 + phys.w)
+            cy1 = min(self.vcap.image.height, cy0 + phys.h)
             if cx1 <= cx0 or cy1 <= cy0:
                 continue
 
