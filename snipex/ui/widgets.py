@@ -104,9 +104,11 @@ class GlassTitleBar(QWidget):
 
         self.setFixedHeight(38)
         self.setObjectName("glassTitleBar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setStyleSheet(
-            "QWidget#glassTitleBar { background-color: rgba(255, 255, 255, 10); "
-            "border-bottom: 1px solid rgba(255, 255, 255, 34); }"
+            "QWidget#glassTitleBar { background-color: rgba(15, 23, 42, 62); "
+            "border-bottom: 1px solid rgba(255, 255, 255, 42); "
+            "border-top-left-radius: 14px; border-top-right-radius: 14px; }"
         )
 
         lay = QHBoxLayout(self)

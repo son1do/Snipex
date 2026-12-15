@@ -642,6 +642,8 @@ class EditorWindow(QMainWindow):
 
     def _build_ui(self) -> None:
         central = QWidget()
+        central.setObjectName("glassRoot")
+        central.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         root_v = QVBoxLayout(central)
         root_v.setContentsMargins(0, 0, 0, 0)
         root_v.setSpacing(0)

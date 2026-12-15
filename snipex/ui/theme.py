@@ -1,84 +1,85 @@
 from __future__ import annotations
 
 from PIL import Image
-from PySide6.QtCore import QEvent, QObject, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
-from ..win32_utils import apply_glass_backdrop
-
 UI_TONE_LABELS: dict[str, str] = {
-    "clear_dark": "クリアダーク (標準)",
-    "frost_light": "フロストライト (明背景)",
-    "crystal_blue": "クリスタルブルー (透明感重視)",
+    "clear_dark": "クリアダーク (背景透過)",
+    "frost_light": "フロストライト (明背景透過)",
+    "crystal_blue": "クリスタルブルー (超高透過)",
 }
 
 _TONE_PALETTES: dict[str, dict[str, str]] = {
     "clear_dark": {
-        "text": "#f8fafc",
-        "muted": "#cbd5e1",
-        "win_bg": "rgba(16, 24, 38, 72)",
-        "card_bg": "rgba(255, 255, 255, 12)",
-        "btn_bg": "rgba(255, 255, 255, 16)",
-        "btn_hover": "rgba(255, 255, 255, 36)",
-        "btn_press": "rgba(255, 255, 255, 12)",
-        "border": "rgba(255, 255, 255, 52)",
-        "border_soft": "rgba(255, 255, 255, 38)",
-        "border_hover": "rgba(224, 242, 254, 165)",
-        "input_bg": "rgba(15, 23, 42, 78)",
-        "input_focus": "rgba(15, 23, 42, 118)",
-        "popup_bg": "rgba(18, 26, 42, 195)",
-        "scroll_bg": "rgba(10, 16, 28, 52)",
-        "status_bg": "rgba(10, 16, 28, 82)",
+        "text": "#ffffff",
+        "muted": "#e2e8f0",
+        "root_bg": "rgba(12, 18, 30, 42)",
+        "dialog_bg": "rgba(14, 22, 36, 128)",
+        "card_bg": "rgba(15, 23, 42, 46)",
+        "btn_bg": "rgba(15, 23, 42, 92)",
+        "btn_hover": "rgba(30, 41, 59, 138)",
+        "btn_press": "rgba(15, 23, 42, 68)",
+        "border": "rgba(255, 255, 255, 72)",
+        "border_soft": "rgba(255, 255, 255, 44)",
+        "border_hover": "rgba(224, 242, 254, 200)",
+        "input_bg": "rgba(15, 23, 42, 96)",
+        "input_focus": "rgba(15, 23, 42, 145)",
+        "popup_bg": "rgba(15, 23, 42, 210)",
+        "scroll_bg": "transparent",
+        "status_bg": "rgba(10, 16, 28, 68)",
         "title_accent": "#e0f2fe",
-        "primary_bg": "rgba(56, 189, 248, 125)",
-        "primary_hover": "rgba(56, 189, 248, 175)",
-        "accent_bg": "rgba(139, 92, 246, 120)",
-        "accent_hover": "rgba(139, 92, 246, 170)",
+        "primary_bg": "rgba(56, 189, 248, 135)",
+        "primary_hover": "rgba(56, 189, 248, 190)",
+        "accent_bg": "rgba(139, 92, 246, 130)",
+        "accent_hover": "rgba(139, 92, 246, 185)",
     },
     "frost_light": {
         "text": "#0f172a",
-        "muted": "#334155",
-        "win_bg": "rgba(241, 245, 255, 115)",
-        "card_bg": "rgba(255, 255, 255, 95)",
-        "btn_bg": "rgba(255, 255, 255, 115)",
-        "btn_hover": "rgba(255, 255, 255, 175)",
-        "btn_press": "rgba(226, 232, 240, 145)",
-        "border": "rgba(15, 23, 42, 42)",
-        "border_soft": "rgba(15, 23, 42, 28)",
-        "border_hover": "rgba(14, 165, 233, 185)",
+        "muted": "#1e293b",
+        "root_bg": "rgba(248, 250, 255, 62)",
+        "dialog_bg": "rgba(248, 250, 255, 155)",
+        "card_bg": "rgba(255, 255, 255, 72)",
+        "btn_bg": "rgba(255, 255, 255, 118)",
+        "btn_hover": "rgba(255, 255, 255, 178)",
+        "btn_press": "rgba(226, 232, 240, 135)",
+        "border": "rgba(15, 23, 42, 54)",
+        "border_soft": "rgba(15, 23, 42, 34)",
+        "border_hover": "rgba(14, 165, 233, 205)",
         "input_bg": "rgba(255, 255, 255, 135)",
-        "input_focus": "rgba(255, 255, 255, 195)",
+        "input_focus": "rgba(255, 255, 255, 200)",
         "popup_bg": "rgba(248, 250, 252, 235)",
-        "scroll_bg": "rgba(226, 232, 240, 88)",
-        "status_bg": "rgba(241, 245, 249, 130)",
+        "scroll_bg": "transparent",
+        "status_bg": "rgba(241, 245, 249, 95)",
         "title_accent": "#0369a1",
         "primary_bg": "rgba(14, 165, 233, 185)",
-        "primary_hover": "rgba(2, 132, 199, 220)",
+        "primary_hover": "rgba(2, 132, 199, 225)",
         "accent_bg": "rgba(124, 58, 237, 175)",
-        "accent_hover": "rgba(109, 40, 217, 215)",
+        "accent_hover": "rgba(109, 40, 217, 220)",
     },
     "crystal_blue": {
         "text": "#f0f9ff",
-        "muted": "#bae6fd",
-        "win_bg": "rgba(12, 34, 62, 62)",
-        "card_bg": "rgba(186, 230, 253, 16)",
-        "btn_bg": "rgba(186, 230, 253, 20)",
-        "btn_hover": "rgba(186, 230, 253, 44)",
-        "btn_press": "rgba(186, 230, 253, 14)",
-        "border": "rgba(186, 230, 253, 72)",
-        "border_soft": "rgba(186, 230, 253, 46)",
-        "border_hover": "rgba(224, 242, 254, 210)",
-        "input_bg": "rgba(8, 26, 50, 74)",
-        "input_focus": "rgba(8, 26, 50, 118)",
-        "popup_bg": "rgba(10, 30, 56, 200)",
-        "scroll_bg": "rgba(8, 24, 46, 46)",
-        "status_bg": "rgba(8, 24, 46, 76)",
+        "muted": "#e0f2fe",
+        "root_bg": "rgba(10, 32, 60, 34)",
+        "dialog_bg": "rgba(10, 32, 60, 118)",
+        "card_bg": "rgba(186, 230, 253, 18)",
+        "btn_bg": "rgba(12, 38, 72, 86)",
+        "btn_hover": "rgba(24, 62, 108, 132)",
+        "btn_press": "rgba(12, 38, 72, 62)",
+        "border": "rgba(186, 230, 253, 96)",
+        "border_soft": "rgba(186, 230, 253, 56)",
+        "border_hover": "rgba(224, 242, 254, 225)",
+        "input_bg": "rgba(8, 26, 50, 88)",
+        "input_focus": "rgba(8, 26, 50, 138)",
+        "popup_bg": "rgba(10, 30, 56, 205)",
+        "scroll_bg": "transparent",
+        "status_bg": "rgba(8, 24, 46, 58)",
         "title_accent": "#7dd3fc",
-        "primary_bg": "rgba(56, 189, 248, 130)",
-        "primary_hover": "rgba(56, 189, 248, 185)",
-        "accent_bg": "rgba(99, 102, 241, 125)",
-        "accent_hover": "rgba(99, 102, 241, 175)",
+        "primary_bg": "rgba(56, 189, 248, 135)",
+        "primary_hover": "rgba(56, 189, 248, 190)",
+        "accent_bg": "rgba(99, 102, 241, 130)",
+        "accent_hover": "rgba(99, 102, 241, 185)",
     },
 }
 
@@ -92,8 +93,18 @@ QWidget {{
     font-family: "Segoe UI Variable Display", "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
     font-size: 13px;
 }}
-QMainWindow, QDialog {{
-    background-color: {p["win_bg"]};
+QMainWindow {{
+    background: transparent;
+}}
+QWidget#glassRoot {{
+    background-color: {p["root_bg"]};
+    border: 1.5px solid {p["border"]};
+    border-radius: 14px;
+}}
+QDialog {{
+    background-color: {p["dialog_bg"]};
+    border: 1px solid {p["border"]};
+    border-radius: 12px;
 }}
 QWidget#glassCard {{
     background-color: {p["card_bg"]};
@@ -209,9 +220,11 @@ QStatusBar {{
     background-color: {p["status_bg"]};
     color: {p["muted"]};
     border-top: 1px solid {p["border_soft"]};
+    border-bottom-left-radius: 14px;
+    border-bottom-right-radius: 14px;
 }}
 QTabWidget::pane {{
-    background-color: {p["input_bg"]};
+    background-color: {p["card_bg"]};
     border: 1px solid {p["border_soft"]};
     border-radius: 10px;
     padding: 8px;
@@ -247,7 +260,7 @@ QGroupBox::title {{
 }}
 QScrollArea {{
     border: none;
-    background-color: {p["scroll_bg"]};
+    background: {p["scroll_bg"]};
 }}
 QMenu {{
     background-color: {p["popup_bg"]};
@@ -299,33 +312,10 @@ def apply_app_tone(tone: str = "clear_dark") -> None:
         app.setStyleSheet(build_clear_qss(tone))
 
 
-class _GlassShowEventFilter(QObject):
-    """Re-apply Windows 11 DWM backdrop whenever a window is shown or restored from tray."""
-
-    def __init__(self, target: QWidget, mode: str) -> None:
-        super().__init__(target)
-        self._target = target
-        self._mode = mode
-
-    def eventFilter(self, obj, event):
-        if obj is self._target and event.type() == QEvent.Type.Show:
-            try:
-                apply_glass_backdrop(int(self._target.winId()), mode=self._mode)
-            except Exception:
-                pass
-        return False
-
-
 def enable_clear_window(widget: QWidget, mode: str = "acrylic") -> None:
-    """Enable translucent frosted-glass backdrop (Windows 11 DWM Acrylic/Mica) on a window."""
+    """Enable true background-transparent layered window rendering on frameless windows."""
     widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-    try:
-        hwnd = int(widget.winId())
-        apply_glass_backdrop(hwnd, mode=mode)
-    except Exception:
-        pass
-    filt = _GlassShowEventFilter(widget, mode)
-    widget.installEventFilter(filt)
+    widget.setAutoFillBackground(False)
 
 
 def pil_to_qpixmap(img: Image.Image) -> QPixmap:
