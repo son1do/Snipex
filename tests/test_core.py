@@ -249,3 +249,66 @@ def test_mixed_dpi_monitor_matching():
     # Sub-monitor reported in logical size (1707x960 @ dpr=1.5)
     matched = match_screen_to_physical_rect(1920, 0, 1707, 960, 1.5, monitors)
     assert matched == Rect(1920, 0, 2560, 1440)
+
+
+def test_annotation_document_vector_ops_and_non_destructive_frame():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (300, 200), (240, 240, 240))
+    doc = AnnotationDocument(base)
+
+    idx = doc.add_item(AnnotationItem(kind="rect", x0=20, y0=20, x1=120, y1=80, color="#FF3B30"))
+    assert doc.hit_test(50, 50) == idx
+
+    doc.move_item(idx, 30, 10)
+    assert doc.items[idx].x0 == 50 and doc.items[idx].y0 == 30
+
+    # Toggle non-destructive frame multiple times -> must never nest or grow repeatedly
+    doc.set_frame(True, "Lavender")
+    r1 = doc.render()
+    doc.set_frame(True, "Ocean")
+    r2 = doc.render()
+    assert r1.size == r2.size == (300 + 96, 200 + 96)
+
+    # Hit-test works with frame padding offset
+    assert doc.hit_test(50 + 48 + 10, 30 + 48 + 10) == idx
+
+    doc.set_frame(False)
+    assert doc.render().size == (300, 200)
+
+    assert doc.delete_item(idx) is True
+    assert len(doc.items) == 0
+
+
+def test_annotation_document_undo_history_limit():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (100, 100), (255, 255, 255))
+    doc = AnnotationDocument(base, max_history=25)
+    for i in range(35):
+        doc.add_item(AnnotationItem(kind="rect", x0=i, y0=i, x1=i + 10, y1=i + 10))
+    assert doc.history_length == 25
+    assert doc.undo() is True
+    assert doc.redo() is True
+
+
+def test_clipboard_temp_cleanup(tmp_path: Path, monkeypatch):
+    import os
+    import tempfile
+    import time
+    import main as app_main
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    clip_dir = tmp_path / "SnipexClipboard"
+    clip_dir.mkdir()
+    old_file = clip_dir / "snipex_clip_old.png"
+    new_file = clip_dir / "snipex_clip_new.png"
+    old_file.write_bytes(b"old")
+    new_file.write_bytes(b"new")
+    stale_ts = time.time() - 90000
+    os.utime(old_file, (stale_ts, stale_ts))
+
+    removed = app_main.cleanup_clipboard_temp_files(max_age_seconds=86400, keep_recent=5)
+    assert removed == 1
+    assert not old_file.exists()
+    assert new_file.exists()
