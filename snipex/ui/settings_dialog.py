@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 
 from ..config import ConfigManager
 from ..export_manager import generate_filename
+from .theme import enable_clear_window
 
 
 class SettingsDialog(QDialog):
@@ -28,6 +29,7 @@ class SettingsDialog(QDialog):
         self.setWindowTitle("Snipex 設定")
         self.resize(560, 620)
         self._build_ui()
+        enable_clear_window(self, mode="acrylic")
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)

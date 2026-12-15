@@ -1,121 +1,211 @@
 from __future__ import annotations
 
 from PIL import Image
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
+from PySide6.QtWidgets import QWidget
 
-DARK_QSS = """
+from ..win32_utils import apply_glass_backdrop
+
+CLEAR_GLASS_QSS = """
 QWidget {
-    background-color: #16181f;
-    color: #e8ecf4;
-    font-family: "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
+    background-color: transparent;
+    color: #f1f5f9;
+    font-family: "Segoe UI Variable Display", "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
     font-size: 13px;
 }
 QMainWindow, QDialog {
-    background-color: #16181f;
+    background-color: rgba(16, 22, 34, 155);
+}
+QWidget#glassCard {
+    background-color: rgba(255, 255, 255, 14);
+    border: 1px solid rgba(255, 255, 255, 36);
+    border-radius: 14px;
 }
 QPushButton {
-    background-color: #232734;
-    color: #e8ecf4;
-    border: 1px solid #32384a;
-    border-radius: 6px;
-    padding: 6px 12px;
+    background-color: rgba(255, 255, 255, 20);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 42);
+    border-radius: 10px;
+    padding: 7px 13px;
     font-weight: 500;
 }
 QPushButton:hover {
-    background-color: #2d3345;
-    border-color: #4c5775;
+    background-color: rgba(255, 255, 255, 38);
+    border-color: rgba(186, 230, 253, 130);
 }
 QPushButton:pressed {
-    background-color: #1c202b;
+    background-color: rgba(255, 255, 255, 14);
 }
 QPushButton:checked {
-    background-color: #2563eb;
-    border-color: #3b82f6;
+    background-color: rgba(56, 189, 248, 165);
+    border: 1px solid rgba(186, 230, 253, 210);
     color: #ffffff;
+    font-weight: 600;
 }
 QPushButton#primaryBtn {
-    background-color: #2563eb;
-    border-color: #3b82f6;
+    background-color: rgba(56, 189, 248, 155);
+    border: 1px solid rgba(186, 230, 253, 190);
     color: #ffffff;
     font-weight: 600;
 }
 QPushButton#primaryBtn:hover {
-    background-color: #1d4ed8;
+    background-color: rgba(56, 189, 248, 205);
+    border-color: rgba(224, 242, 254, 230);
 }
 QPushButton#accentBtn {
-    background-color: #7c3aed;
-    border-color: #8b5cf6;
+    background-color: rgba(139, 92, 246, 150);
+    border: 1px solid rgba(221, 214, 254, 175);
     color: #ffffff;
     font-weight: 600;
 }
 QPushButton#accentBtn:hover {
-    background-color: #6d28d9;
+    background-color: rgba(139, 92, 246, 200);
+    border-color: rgba(237, 233, 254, 220);
 }
 QPushButton#dangerBtn {
-    background-color: #b91c1c;
-    border-color: #dc2626;
+    background-color: rgba(239, 68, 68, 165);
+    border: 1px solid rgba(254, 202, 202, 180);
     color: #ffffff;
+    font-weight: 600;
+}
+QPushButton#dangerBtn:hover {
+    background-color: rgba(239, 68, 68, 210);
 }
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTextEdit, QPlainTextEdit {
-    background-color: #1e222d;
-    color: #e8ecf4;
-    border: 1px solid #343b4e;
-    border-radius: 5px;
-    padding: 5px 8px;
+    background-color: rgba(15, 23, 42, 135);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 42);
+    border-radius: 8px;
+    padding: 5px 9px;
 }
-QLineEdit:focus, QComboBox:focus, QTextEdit:focus, QPlainTextEdit:focus {
-    border-color: #3b82f6;
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QTextEdit:focus, QPlainTextEdit:focus {
+    border-color: rgba(125, 211, 252, 220);
+    background-color: rgba(15, 23, 42, 175);
 }
 QComboBox::drop-down {
     border: none;
-    width: 22px;
+    width: 24px;
+}
+QComboBox QAbstractItemView {
+    background-color: rgba(18, 24, 38, 240);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 48);
+    border-radius: 8px;
+    selection-background-color: rgba(56, 189, 248, 160);
+    outline: none;
+}
+QCheckBox {
+    spacing: 6px;
+    color: #e2e8f0;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 5px;
+    border: 1px solid rgba(255, 255, 255, 65);
+    background-color: rgba(255, 255, 255, 16);
+}
+QCheckBox::indicator:checked {
+    background-color: rgba(56, 189, 248, 200);
+    border-color: rgba(186, 230, 253, 230);
 }
 QToolBar {
-    background-color: #1b1f2a;
-    border-bottom: 1px solid #2b3142;
-    spacing: 4px;
-    padding: 4px 6px;
+    background-color: rgba(255, 255, 255, 14);
+    border-bottom: 1px solid rgba(255, 255, 255, 30);
+    spacing: 5px;
+    padding: 5px 8px;
 }
 QStatusBar {
-    background-color: #12141a;
-    color: #9ca3af;
-    border-top: 1px solid #252a38;
+    background-color: rgba(10, 15, 26, 160);
+    color: #cbd5e1;
+    border-top: 1px solid rgba(255, 255, 255, 26);
 }
 QTabWidget::pane {
-    border: 1px solid #2b3142;
-    border-radius: 6px;
-    padding: 6px;
+    background-color: rgba(15, 23, 42, 120);
+    border: 1px solid rgba(255, 255, 255, 32);
+    border-radius: 10px;
+    padding: 8px;
 }
 QTabBar::tab {
-    background-color: #1e222d;
-    color: #9ca3af;
+    background-color: rgba(255, 255, 255, 16);
+    color: #cbd5e1;
+    border: 1px solid rgba(255, 255, 255, 26);
     padding: 7px 14px;
-    border-top-left-radius: 6px;
-    border-top-right-radius: 6px;
-    margin-right: 2px;
+    border-top-left-radius: 8px;
+    border-top-right-radius: 8px;
+    margin-right: 3px;
 }
 QTabBar::tab:selected {
-    background-color: #2563eb;
+    background-color: rgba(56, 189, 248, 165);
+    border-color: rgba(186, 230, 253, 190);
     color: #ffffff;
+    font-weight: 600;
 }
 QGroupBox {
-    border: 1px solid #2c3244;
-    border-radius: 8px;
-    margin-top: 10px;
-    padding-top: 14px;
+    background-color: rgba(255, 255, 255, 12);
+    border: 1px solid rgba(255, 255, 255, 32);
+    border-radius: 12px;
+    margin-top: 12px;
+    padding: 16px 12px 10px 12px;
     font-weight: 600;
 }
 QGroupBox::title {
     subcontrol-origin: margin;
-    left: 10px;
-    padding: 0 4px;
-    color: #93c5fd;
+    left: 12px;
+    padding: 0 6px;
+    color: #bae6fd;
 }
 QScrollArea {
     border: none;
-    background-color: #101218;
+    background-color: rgba(8, 12, 22, 145);
+}
+QMenu {
+    background-color: rgba(18, 24, 38, 235);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 255, 255, 45);
+    border-radius: 10px;
+    padding: 5px;
+}
+QMenu::item {
+    padding: 6px 18px;
+    border-radius: 6px;
+}
+QMenu::item:selected {
+    background-color: rgba(56, 189, 248, 155);
+}
+QScrollBar:vertical, QScrollBar:horizontal {
+    background: transparent;
+    width: 10px;
+    height: 10px;
+    margin: 2px;
+}
+QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
+    background: rgba(255, 255, 255, 48);
+    border-radius: 5px;
+    min-height: 24px;
+    min-width: 24px;
+}
+QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {
+    background: rgba(186, 230, 253, 120);
+}
+QScrollBar::add-line, QScrollBar::sub-line {
+    width: 0px;
+    height: 0px;
 }
 """
+
+DARK_QSS = CLEAR_GLASS_QSS
+
+
+def enable_clear_window(widget: QWidget, mode: str = "acrylic") -> None:
+    """Enable translucent frosted-glass backdrop (Windows 11 DWM Acrylic/Mica) on a window."""
+    widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+    try:
+        hwnd = int(widget.winId())
+        apply_glass_backdrop(hwnd, mode=mode)
+    except Exception:
+        pass
 
 
 def pil_to_qpixmap(img: Image.Image) -> QPixmap:

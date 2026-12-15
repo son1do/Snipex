@@ -49,7 +49,7 @@ from ..ocr_engine import (
 from ..privacy_redact import apply_redaction, detect_sensitive_boxes
 from ..qr_decoder import decode_qr_codes
 from ..win32_utils import Rect
-from .theme import pil_to_qpixmap
+from .theme import enable_clear_window, pil_to_qpixmap
 
 
 def _load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -249,6 +249,7 @@ class OcrResultDialog(QDialog):
         btn_row.addStretch()
         btn_row.addWidget(btn_close)
         layout.addLayout(btn_row)
+        enable_clear_window(self, mode="acrylic")
 
     def _copy(self, text: str) -> None:
         QApplication.clipboard().setText(text)
@@ -281,6 +282,7 @@ class EditorWindow(QMainWindow):
         self._build_ui()
         self._bind_shortcuts()
         self._update_status()
+        enable_clear_window(self, mode="acrylic")
 
     @property
     def current_image(self) -> Image.Image:
@@ -413,7 +415,10 @@ class EditorWindow(QMainWindow):
         preset_bar = QLabel(
             "  ショートカットプリセット: [1]赤枠+太字  [2]赤矢印  [3]黄枠  [4]青テキスト  [5]緑矢印  |  [Ctrl+C]原寸コピー  [Ctrl+Shift+C]圧縮コピー  [Ctrl+S]自動命名保存  [Ctrl+Z/Y]戻す/やり直し"
         )
-        preset_bar.setStyleSheet("background-color: #131620; color: #94a3b8; padding: 5px 8px; font-size: 11px;")
+        preset_bar.setStyleSheet(
+            "background-color: rgba(255, 255, 255, 10); color: #bae6fd; "
+            "border-bottom: 1px solid rgba(255, 255, 255, 24); padding: 5px 10px; font-size: 11px;"
+        )
         vlay.addWidget(preset_bar)
 
         self.scroll_area = QScrollArea()

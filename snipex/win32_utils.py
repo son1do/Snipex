@@ -150,6 +150,46 @@ def enable_dpi_awareness() -> None:
         pass
 
 
+def apply_glass_backdrop(hwnd: int, mode: str = "acrylic") -> bool:
+    """Apply Windows 11 DWM Acrylic / Mica backdrop and rounded corners to a top-level HWND."""
+    if not hwnd:
+        return False
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        # Dark titlebar / immersive dark mode (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)
+        dark = ctypes.c_int(1)
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), 20, ctypes.byref(dark), ctypes.sizeof(dark)
+        )
+        # Rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
+        corner = ctypes.c_int(2)
+        dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), 33, ctypes.byref(corner), ctypes.sizeof(corner)
+        )
+        # Extend frame into client area so translucent QWidget reveals DWM backdrop
+        class _MARGINS(ctypes.Structure):
+            _fields_ = [
+                ("cxLeftWidth", ctypes.c_int),
+                ("cxRightWidth", ctypes.c_int),
+                ("cyTopHeight", ctypes.c_int),
+                ("cyBottomHeight", ctypes.c_int),
+            ]
+
+        margins = _MARGINS(-1, -1, -1, -1)
+        dwmapi.DwmExtendFrameIntoClientArea(wintypes.HWND(hwnd), ctypes.byref(margins))
+
+        # System backdrop type (DWMWA_SYSTEMBACKDROP_TYPE = 38):
+        # 2 = DWMSBT_MAINWINDOW (Mica), 3 = DWMSBT_TRANSIENTWINDOW (Acrylic), 4 = Tabbed
+        backdrop_val = 2 if mode == "mica" else 3
+        backdrop = ctypes.c_int(backdrop_val)
+        hr = dwmapi.DwmSetWindowAttribute(
+            wintypes.HWND(hwnd), 38, ctypes.byref(backdrop), ctypes.sizeof(backdrop)
+        )
+        return hr == 0
+    except Exception:
+        return False
+
+
 def get_virtual_screen_rect() -> Rect:
     x = user32.GetSystemMetrics(SM_XVIRTUALSCREEN)
     y = user32.GetSystemMetrics(SM_YVIRTUALSCREEN)

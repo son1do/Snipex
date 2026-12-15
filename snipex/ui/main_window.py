@@ -33,6 +33,7 @@ from ..win32_utils import Rect, create_global_hotkey_filter
 from .editor import EditorWindow, OcrResultDialog
 from .overlay import CaptureOverlaySession
 from .settings_dialog import SettingsDialog
+from .theme import enable_clear_window
 
 
 def create_app_icon() -> QIcon:
@@ -107,6 +108,7 @@ class _ScrollProgressDialog(QDialog):
         btn_stop.setObjectName("dangerBtn")
         btn_stop.clicked.connect(stop_cb)
         lay.addWidget(btn_stop)
+        enable_clear_window(self, mode="acrylic")
 
     def update_progress(self, cur: int, tot: int) -> None:
         self.lbl.setText(f"自動スクロール撮影中... ({cur} / {tot} ページ)")
@@ -131,11 +133,12 @@ class _CountdownBanner(QWidget):
         self.lbl = QLabel("")
         self.lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.lbl.setStyleSheet(
-            "background-color: #1e293b; color: #f8fafc; font-size: 18px; font-weight: bold; "
-            "border: 2px solid #3b82f6; border-radius: 10px; padding: 8px;"
+            "background-color: rgba(16, 24, 40, 185); color: #f8fafc; font-size: 18px; font-weight: bold; "
+            "border: 1.5px solid rgba(186, 230, 253, 180); border-radius: 14px; padding: 8px;"
         )
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.lbl)
+        enable_clear_window(self, mode="acrylic")
 
     def set_seconds(self, sec: int) -> None:
         self.lbl.setText(f"⏱ {sec} 秒後に撮影...")
@@ -165,6 +168,7 @@ class LauncherWindow(QMainWindow):
         self._build_ui()
         self._setup_tray()
         self._setup_hotkeys()
+        enable_clear_window(self, mode="acrylic")
 
     def _build_ui(self) -> None:
         central = QWidget()
