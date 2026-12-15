@@ -100,11 +100,23 @@ _SVG_PATHS: dict[str, str] = {
 }
 
 _ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}
+_CURRENT_TONE: str = "clear_dark"
 
 
-def svg_icon(name: str, color: str = "#e2e8f0", size: int = 18) -> QIcon:
-    """Render a crisp monoline SVG icon (1.6px stroke) into a QIcon with caching."""
-    key = (name, color, size)
+def set_icon_tone(tone: str) -> None:
+    global _CURRENT_TONE
+    _CURRENT_TONE = tone or "clear_dark"
+
+
+def get_default_icon_color(tone: str | None = None) -> str:
+    t = tone or _CURRENT_TONE
+    return "#1e293b" if t == "frost_light" else "#e2e8f0"
+
+
+def svg_icon(name: str, color: str | None = None, size: int = 18) -> QIcon:
+    """Render a crisp monoline SVG icon (1.75px stroke) into a QIcon with caching."""
+    resolved_color = color or get_default_icon_color()
+    key = (name, resolved_color, size)
     cached = _ICON_CACHE.get(key)
     if cached is not None:
         return cached
@@ -112,7 +124,7 @@ def svg_icon(name: str, color: str = "#e2e8f0", size: int = 18) -> QIcon:
     body = _SVG_PATHS.get(name, _SVG_PATHS["rect"])
     svg = (
         f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" '
-        f'viewBox="0 0 24 24" fill="none" stroke="{color}" stroke-width="1.75" '
+        f'viewBox="0 0 24 24" fill="none" stroke="{resolved_color}" stroke-width="1.75" '
         f'stroke-linecap="round" stroke-linejoin="round">{body}</svg>'
     )
     renderer = QSvgRenderer(QByteArray(svg.encode("utf-8")))

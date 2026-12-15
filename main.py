@@ -126,7 +126,7 @@ def main() -> int:
     from PySide6.QtWidgets import QApplication
 
     from snipex.ui.main_window import LauncherWindow
-    from snipex.ui.theme import build_clear_qss
+    from snipex.ui.theme import apply_app_tone
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
@@ -140,7 +140,7 @@ def main() -> int:
         return 0
 
     config = ConfigManager()
-    app.setStyleSheet(build_clear_qss(str(config.get("ui_tone", "clear_dark"))))
+    apply_app_tone(str(config.get("ui_tone", "clear_dark")))
 
     win = LauncherWindow(config)
     server = start_single_instance_server(win.show_and_raise)

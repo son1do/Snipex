@@ -291,6 +291,9 @@ DARK_QSS = CLEAR_GLASS_QSS
 
 
 def apply_app_tone(tone: str = "clear_dark") -> None:
+    from .icons import set_icon_tone
+
+    set_icon_tone(tone)
     app = QApplication.instance()
     if app is not None:
         app.setStyleSheet(build_clear_qss(tone))

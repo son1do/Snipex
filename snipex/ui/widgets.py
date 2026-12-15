@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
+
 from PySide6.QtCore import QPointF, QPropertyAnimation, QSize, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
@@ -10,11 +13,80 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .icons import svg_icon
+from .icons import get_default_icon_color, svg_icon
+
+WM_NCHITTEST = 0x0084
+HTLEFT = 10
+HTRIGHT = 11
+HTTOP = 12
+HTTOPLEFT = 13
+HTTOPRIGHT = 14
+HTBOTTOM = 15
+HTBOTTOMLEFT = 16
+HTBOTTOMRIGHT = 17
+
+
+class _WIN_MSG(ctypes.Structure):
+    _fields_ = [
+        ("hwnd", wintypes.HWND),
+        ("message", wintypes.UINT),
+        ("wParam", wintypes.WPARAM),
+        ("lParam", wintypes.LPARAM),
+        ("time", wintypes.DWORD),
+        ("pt", wintypes.POINT),
+    ]
+
+
+def handle_frameless_resize_native_event(
+    widget: QWidget,
+    event_type,
+    message,
+    border: int = 7,
+) -> tuple[bool, int]:
+    """Handle Win32 WM_NCHITTEST on frameless windows to enable native edge/corner resizing."""
+    if widget.isMaximized() or event_type not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+        return False, 0
+    try:
+        msg = _WIN_MSG.from_address(int(message))
+        if msg.message != WM_NCHITTEST:
+            return False, 0
+
+        # Extract signed 16-bit screen coordinates from lParam
+        x = ctypes.c_short(msg.lParam & 0xFFFF).value
+        y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
+
+        rect = wintypes.RECT()
+        if not ctypes.windll.user32.GetWindowRect(msg.hwnd, ctypes.byref(rect)):
+            return False, 0
+
+        left = x < rect.left + border
+        right = x >= rect.right - border
+        top = y < rect.top + border
+        bottom = y >= rect.bottom - border
+
+        if top and left:
+            return True, HTTOPLEFT
+        if top and right:
+            return True, HTTOPRIGHT
+        if bottom and left:
+            return True, HTBOTTOMLEFT
+        if bottom and right:
+            return True, HTBOTTOMRIGHT
+        if left:
+            return True, HTLEFT
+        if right:
+            return True, HTRIGHT
+        if top:
+            return True, HTTOP
+        if bottom:
+            return True, HTBOTTOM
+    except Exception:
+        pass
+    return False, 0
 
 
 class GlassTitleBar(QWidget):
-    """Frameless translucent custom header bar with drag-to-move and window controls."""
+    """Frameless translucent custom header bar with native startSystemMove (Aero Snap) and controls."""
 
     def __init__(
         self,
@@ -28,6 +100,7 @@ class GlassTitleBar(QWidget):
         self._win = parent
         self._allow_maximize = allow_maximize
         self._drag_offset: QPointF | None = None
+        self._ctrl_buttons: list[tuple[QPushButton, str, bool]] = []
 
         self.setFixedHeight(38)
         self.setObjectName("glassTitleBar")
@@ -58,7 +131,7 @@ class GlassTitleBar(QWidget):
 
         def _ctrl_btn(icon_name: str, tip: str, slot, danger: bool = False) -> QPushButton:
             b = QPushButton("")
-            b.setIcon(svg_icon(icon_name, "#fecaca" if danger else "#e2e8f0", 14))
+            b.setIcon(svg_icon(icon_name, "#fecaca" if danger else get_default_icon_color(), 14))
             b.setIconSize(QSize(14, 14))
             b.setFixedSize(28, 26)
             b.setToolTip(tip)
@@ -73,12 +146,18 @@ class GlassTitleBar(QWidget):
                     "QPushButton:hover { background: rgba(255, 255, 255, 34); }"
                 )
             b.clicked.connect(slot)
+            self._ctrl_buttons.append((b, icon_name, danger))
             return b
 
         lay.addWidget(_ctrl_btn("minimize", "最小化", self._win.showMinimized))
         if allow_maximize:
             lay.addWidget(_ctrl_btn("maximize", "最大化 / 元に戻す", self._toggle_max))
         lay.addWidget(_ctrl_btn("close", "閉じる", self._win.close, danger=True))
+
+    def refresh_icons(self) -> None:
+        default_col = get_default_icon_color()
+        for btn, icon_name, danger in self._ctrl_buttons:
+            btn.setIcon(svg_icon(icon_name, "#ef4444" if (danger and default_col == "#1e293b") else ("#fecaca" if danger else default_col), 14))
 
     def set_title(self, text: str) -> None:
         self.title_lbl.setText(text)
@@ -91,6 +170,10 @@ class GlassTitleBar(QWidget):
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            handle = self._win.windowHandle()
+            if handle is not None and handle.startSystemMove():
+                event.accept()
+                return
             self._drag_offset = event.globalPosition() - QPointF(self._win.frameGeometry().topLeft())
             event.accept()
 
