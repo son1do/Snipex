@@ -10,141 +10,141 @@ from ..win32_utils import apply_glass_backdrop
 CLEAR_GLASS_QSS = """
 QWidget {
     background-color: transparent;
-    color: #f1f5f9;
+    color: #f8fafc;
     font-family: "Segoe UI Variable Display", "Segoe UI", "Yu Gothic UI", "Meiryo", sans-serif;
     font-size: 13px;
 }
 QMainWindow, QDialog {
-    background-color: rgba(16, 22, 34, 155);
+    background-color: rgba(16, 24, 38, 72);
 }
 QWidget#glassCard {
-    background-color: rgba(255, 255, 255, 14);
-    border: 1px solid rgba(255, 255, 255, 36);
+    background-color: rgba(255, 255, 255, 12);
+    border: 1px solid rgba(255, 255, 255, 48);
     border-radius: 14px;
 }
 QPushButton {
-    background-color: rgba(255, 255, 255, 20);
-    color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 42);
+    background-color: rgba(255, 255, 255, 16);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 52);
     border-radius: 10px;
     padding: 7px 13px;
     font-weight: 500;
 }
 QPushButton:hover {
-    background-color: rgba(255, 255, 255, 38);
-    border-color: rgba(186, 230, 253, 130);
+    background-color: rgba(255, 255, 255, 36);
+    border-color: rgba(224, 242, 254, 160);
 }
 QPushButton:pressed {
-    background-color: rgba(255, 255, 255, 14);
+    background-color: rgba(255, 255, 255, 12);
 }
 QPushButton:checked {
-    background-color: rgba(56, 189, 248, 165);
-    border: 1px solid rgba(186, 230, 253, 210);
+    background-color: rgba(56, 189, 248, 130);
+    border: 1px solid rgba(224, 242, 254, 220);
     color: #ffffff;
     font-weight: 600;
 }
 QPushButton#primaryBtn {
-    background-color: rgba(56, 189, 248, 155);
-    border: 1px solid rgba(186, 230, 253, 190);
+    background-color: rgba(56, 189, 248, 125);
+    border: 1px solid rgba(224, 242, 254, 200);
     color: #ffffff;
     font-weight: 600;
 }
 QPushButton#primaryBtn:hover {
-    background-color: rgba(56, 189, 248, 205);
-    border-color: rgba(224, 242, 254, 230);
+    background-color: rgba(56, 189, 248, 175);
+    border-color: rgba(240, 249, 255, 240);
 }
 QPushButton#accentBtn {
-    background-color: rgba(139, 92, 246, 150);
-    border: 1px solid rgba(221, 214, 254, 175);
+    background-color: rgba(139, 92, 246, 120);
+    border: 1px solid rgba(237, 233, 254, 185);
     color: #ffffff;
     font-weight: 600;
 }
 QPushButton#accentBtn:hover {
-    background-color: rgba(139, 92, 246, 200);
-    border-color: rgba(237, 233, 254, 220);
+    background-color: rgba(139, 92, 246, 170);
+    border-color: rgba(245, 243, 255, 230);
 }
 QPushButton#dangerBtn {
-    background-color: rgba(239, 68, 68, 165);
-    border: 1px solid rgba(254, 202, 202, 180);
+    background-color: rgba(239, 68, 68, 135);
+    border: 1px solid rgba(254, 202, 202, 190);
     color: #ffffff;
     font-weight: 600;
 }
 QPushButton#dangerBtn:hover {
-    background-color: rgba(239, 68, 68, 210);
+    background-color: rgba(239, 68, 68, 185);
 }
 QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QTextEdit, QPlainTextEdit {
-    background-color: rgba(15, 23, 42, 135);
-    color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 42);
+    background-color: rgba(15, 23, 42, 78);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 52);
     border-radius: 8px;
     padding: 5px 9px;
 }
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QTextEdit:focus, QPlainTextEdit:focus {
-    border-color: rgba(125, 211, 252, 220);
-    background-color: rgba(15, 23, 42, 175);
+    border-color: rgba(186, 230, 253, 230);
+    background-color: rgba(15, 23, 42, 118);
 }
 QComboBox::drop-down {
     border: none;
     width: 24px;
 }
 QComboBox QAbstractItemView {
-    background-color: rgba(18, 24, 38, 240);
-    color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 48);
+    background-color: rgba(18, 26, 42, 195);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 58);
     border-radius: 8px;
-    selection-background-color: rgba(56, 189, 248, 160);
+    selection-background-color: rgba(56, 189, 248, 145);
     outline: none;
 }
 QCheckBox {
     spacing: 6px;
-    color: #e2e8f0;
+    color: #f1f5f9;
 }
 QCheckBox::indicator {
     width: 16px;
     height: 16px;
     border-radius: 5px;
-    border: 1px solid rgba(255, 255, 255, 65);
-    background-color: rgba(255, 255, 255, 16);
+    border: 1px solid rgba(255, 255, 255, 85);
+    background-color: rgba(255, 255, 255, 14);
 }
 QCheckBox::indicator:checked {
-    background-color: rgba(56, 189, 248, 200);
-    border-color: rgba(186, 230, 253, 230);
+    background-color: rgba(56, 189, 248, 175);
+    border-color: rgba(224, 242, 254, 240);
 }
 QToolBar {
-    background-color: rgba(255, 255, 255, 14);
-    border-bottom: 1px solid rgba(255, 255, 255, 30);
+    background-color: rgba(255, 255, 255, 10);
+    border-bottom: 1px solid rgba(255, 255, 255, 38);
     spacing: 5px;
     padding: 5px 8px;
 }
 QStatusBar {
-    background-color: rgba(10, 15, 26, 160);
-    color: #cbd5e1;
-    border-top: 1px solid rgba(255, 255, 255, 26);
+    background-color: rgba(10, 16, 28, 82);
+    color: #e2e8f0;
+    border-top: 1px solid rgba(255, 255, 255, 32);
 }
 QTabWidget::pane {
-    background-color: rgba(15, 23, 42, 120);
-    border: 1px solid rgba(255, 255, 255, 32);
+    background-color: rgba(15, 23, 42, 65);
+    border: 1px solid rgba(255, 255, 255, 40);
     border-radius: 10px;
     padding: 8px;
 }
 QTabBar::tab {
-    background-color: rgba(255, 255, 255, 16);
-    color: #cbd5e1;
-    border: 1px solid rgba(255, 255, 255, 26);
+    background-color: rgba(255, 255, 255, 14);
+    color: #e2e8f0;
+    border: 1px solid rgba(255, 255, 255, 34);
     padding: 7px 14px;
     border-top-left-radius: 8px;
     border-top-right-radius: 8px;
     margin-right: 3px;
 }
 QTabBar::tab:selected {
-    background-color: rgba(56, 189, 248, 165);
-    border-color: rgba(186, 230, 253, 190);
+    background-color: rgba(56, 189, 248, 135);
+    border-color: rgba(224, 242, 254, 210);
     color: #ffffff;
     font-weight: 600;
 }
 QGroupBox {
-    background-color: rgba(255, 255, 255, 12);
-    border: 1px solid rgba(255, 255, 255, 32);
+    background-color: rgba(255, 255, 255, 9);
+    border: 1px solid rgba(255, 255, 255, 42);
     border-radius: 12px;
     margin-top: 12px;
     padding: 16px 12px 10px 12px;
@@ -154,16 +154,16 @@ QGroupBox::title {
     subcontrol-origin: margin;
     left: 12px;
     padding: 0 6px;
-    color: #bae6fd;
+    color: #e0f2fe;
 }
 QScrollArea {
     border: none;
-    background-color: rgba(8, 12, 22, 145);
+    background-color: rgba(10, 16, 28, 52);
 }
 QMenu {
-    background-color: rgba(18, 24, 38, 235);
-    color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 45);
+    background-color: rgba(18, 26, 42, 190);
+    color: #ffffff;
+    border: 1px solid rgba(255, 255, 255, 58);
     border-radius: 10px;
     padding: 5px;
 }
@@ -172,7 +172,7 @@ QMenu::item {
     border-radius: 6px;
 }
 QMenu::item:selected {
-    background-color: rgba(56, 189, 248, 155);
+    background-color: rgba(56, 189, 248, 145);
 }
 QScrollBar:vertical, QScrollBar:horizontal {
     background: transparent;
@@ -181,13 +181,13 @@ QScrollBar:vertical, QScrollBar:horizontal {
     margin: 2px;
 }
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
-    background: rgba(255, 255, 255, 48);
+    background: rgba(255, 255, 255, 55);
     border-radius: 5px;
     min-height: 24px;
     min-width: 24px;
 }
 QScrollBar::handle:vertical:hover, QScrollBar::handle:horizontal:hover {
-    background: rgba(186, 230, 253, 120);
+    background: rgba(224, 242, 254, 150);
 }
 QScrollBar::add-line, QScrollBar::sub-line {
     width: 0px;

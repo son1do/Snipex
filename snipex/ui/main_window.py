@@ -135,8 +135,8 @@ class _CountdownBanner(QWidget):
         root.setSpacing(8)
 
         self.setStyleSheet(
-            "QWidget { background-color: rgba(16, 24, 40, 200); "
-            "border: 1.5px solid rgba(186, 230, 253, 180); border-radius: 14px; }"
+            "QWidget { background-color: rgba(16, 24, 40, 115); "
+            "border: 1.5px solid rgba(224, 242, 254, 195); border-radius: 14px; }"
         )
 
         self.lbl = QLabel("")

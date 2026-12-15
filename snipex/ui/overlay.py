@@ -180,8 +180,8 @@ class _MonitorOverlayWindow(QWidget):
         th = fm.height() + 8
         rx = max(6, min(self.width() - tw - 6, x))
         ry = max(6, min(self.height() - th - 6, y))
-        painter.setPen(QPen(QColor(224, 242, 254, 110), 1))
-        painter.setBrush(bg or QColor(15, 23, 42, 175))
+        painter.setPen(QPen(QColor(224, 242, 254, 145), 1))
+        painter.setBrush(bg or QColor(15, 23, 42, 125))
         painter.drawRoundedRect(QRect(rx, ry, tw, th), 8, 8)
         painter.setPen(QColor("#f8fafc"))
         painter.drawText(QRect(rx + 8, ry, tw - 16, th), Qt.AlignmentFlag.AlignVCenter, text)
@@ -212,8 +212,8 @@ class _MonitorOverlayWindow(QWidget):
         if box_y + loupe_h > self.height() - 8:
             box_y = int(ly) - loupe_h - 22
 
-        painter.setPen(QPen(QColor(224, 242, 254, 130), 1.5))
-        painter.setBrush(QColor(15, 23, 42, 185))
+        painter.setPen(QPen(QColor(224, 242, 254, 160), 1.5))
+        painter.setBrush(QColor(15, 23, 42, 135))
         painter.drawRoundedRect(QRect(box_x, box_y, loupe_w, loupe_h), 12, 12)
 
         # Draw zoomed pixel patch (15x11 pixels magnified)

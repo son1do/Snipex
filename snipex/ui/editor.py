@@ -505,8 +505,8 @@ class EditorWindow(QMainWindow):
         panel = QFrame()
         panel.setFixedWidth(268)
         panel.setStyleSheet(
-            "QFrame { background-color: rgba(255, 255, 255, 10); "
-            "border-left: 1px solid rgba(255, 255, 255, 28); }"
+            "QFrame { background-color: rgba(255, 255, 255, 8); "
+            "border-left: 1px solid rgba(255, 255, 255, 40); }"
         )
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(12, 12, 12, 12)
