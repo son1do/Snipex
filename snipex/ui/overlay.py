@@ -1,0 +1,445 @@
+from __future__ import annotations
+
+from typing import Callable
+
+from PySide6.QtCore import QObject, QPoint, QRect, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QColor,
+    QCursor,
+    QFont,
+    QGuiApplication,
+    QKeyEvent,
+    QMouseEvent,
+    QPainter,
+    QPen,
+    QPixmap,
+    QWheelEvent,
+)
+from PySide6.QtWidgets import QApplication, QWidget
+
+from ..capture_engine import VirtualCapture, crop_from_virtual_capture
+from ..uia_snap import UIElementBox, UIElementSnapshot
+from ..win32_utils import Rect, get_cursor_pos
+from .theme import pil_to_qpixmap
+
+
+class _MonitorOverlayWindow(QWidget):
+    """Per-monitor frameless overlay that renders in exact physical pixels.
+
+    Using one window per QScreen eliminates mixed-DPI scaling drift across monitors
+    (e.g. 100% + 150% setups), while sharing a single physical-coordinate session.
+    """
+
+    def __init__(
+        self,
+        session: "CaptureOverlaySession",
+        screen,
+        phys_rect: Rect,
+        bg_pixmap: QPixmap,
+    ) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool,
+        )
+        self.session = session
+        self.screen_obj = screen
+        self.phys_rect = phys_rect
+        self.bg_pixmap = bg_pixmap
+        self.dpr = max(1.0, float(screen.devicePixelRatio()))
+
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, False)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        self.setMouseTracking(True)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+        geom = screen.geometry()
+        self.setGeometry(geom)
+
+    def _phys_to_local_f(self, px: int, py: int) -> tuple[float, float]:
+        lx = (px - self.phys_rect.x) / self.dpr
+        ly = (py - self.phys_rect.y) / self.dpr
+        return lx, ly
+
+    def _phys_rect_to_local_qrectf(self, r: Rect) -> QRectF:
+        x0, y0 = self._phys_to_local_f(r.x, r.y)
+        return QRectF(x0, y0, r.w / self.dpr, r.h / self.dpr)
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        # Draw crisp 1:1 physical screenshot of this monitor
+        target = QRectF(0, 0, self.width(), self.height())
+        source = QRectF(0, 0, self.bg_pixmap.width(), self.bg_pixmap.height())
+        painter.drawPixmap(target, self.bg_pixmap, source)
+
+        # Dim mask
+        painter.fillRect(self.rect(), QColor(0, 0, 0, 105))
+
+        # Active selection or UIA snap highlight
+        active_rect = self.session.current_selection_rect()
+        is_snap = False
+        snap_label = ""
+        if active_rect is None and self.session.snap_box is not None:
+            active_rect = self.session.snap_box.rect
+            is_snap = True
+            snap_label = self.session.snap_box.control_type
+            if self.session.snap_box.name:
+                snap_label += f": {self.session.snap_box.name}"
+
+        if active_rect is not None and active_rect.w > 0 and active_rect.h > 0:
+            local_sel = self._phys_rect_to_local_qrectf(active_rect)
+            clipped = local_sel.intersected(QRectF(self.rect()))
+            if not clipped.isEmpty():
+                # Reveal bright un-dimmed region
+                src_x = clipped.x() * self.dpr
+                src_y = clipped.y() * self.dpr
+                src_w = clipped.width() * self.dpr
+                src_h = clipped.height() * self.dpr
+                painter.drawPixmap(clipped, self.bg_pixmap, QRectF(src_x, src_y, src_w, src_h))
+
+                pen_color = QColor("#38bdf8") if is_snap else QColor("#3b82f6")
+                pen = QPen(pen_color, 2.0)
+                if is_snap:
+                    pen.setStyle(Qt.PenStyle.DashLine)
+                painter.setPen(pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(local_sel)
+
+                # Dimension badge (width x height px)
+                dim_text = f"{active_rect.w} × {active_rect.h} px"
+                if is_snap and snap_label:
+                    dim_text += f"  [{snap_label[:32]}]"
+                self._draw_badge(
+                    painter,
+                    dim_text,
+                    int(max(8, min(self.width() - 280, local_sel.left()))),
+                    int(local_sel.top() - 28 if local_sel.top() > 34 else local_sel.top() + 8),
+                )
+
+        # Draw pixel ruler + color picker loupe on the monitor containing the cursor
+        cx, cy = self.session.cursor_phys
+        if self.phys_rect.contains(cx, cy):
+            self._draw_crosshair_and_loupe(painter, cx, cy)
+
+        # Top helper bar on primary monitor
+        if self.screen_obj == QGuiApplication.primaryScreen():
+            hint = self.session.mode_hint
+            self._draw_badge(
+                painter,
+                hint,
+                max(12, (self.width() - 620) // 2),
+                14,
+                bg=QColor(15, 18, 28, 220),
+            )
+
+        painter.end()
+
+    def _draw_badge(
+        self,
+        painter: QPainter,
+        text: str,
+        x: int,
+        y: int,
+        bg: QColor | None = None,
+    ) -> None:
+        font = QFont("Segoe UI", 9)
+        font.setBold(True)
+        painter.setFont(font)
+        fm = painter.fontMetrics()
+        tw = fm.horizontalAdvance(text) + 16
+        th = fm.height() + 8
+        rx = max(6, min(self.width() - tw - 6, x))
+        ry = max(6, min(self.height() - th - 6, y))
+        painter.setPen(QPen(QColor(255, 255, 255, 45), 1))
+        painter.setBrush(bg or QColor(18, 22, 34, 225))
+        painter.drawRoundedRect(QRect(rx, ry, tw, th), 5, 5)
+        painter.setPen(QColor("#f8fafc"))
+        painter.drawText(QRect(rx + 8, ry, tw - 16, th), Qt.AlignmentFlag.AlignVCenter, text)
+
+    def _draw_crosshair_and_loupe(self, painter: QPainter, cx: int, cy: int) -> None:
+        lx, ly = self._phys_to_local_f(cx, cy)
+
+        # Subtle crosshair lines
+        painter.setPen(QPen(QColor(56, 189, 248, 120), 1, Qt.PenStyle.DotLine))
+        painter.drawLine(0, int(ly), self.width(), int(ly))
+        painter.drawLine(int(lx), 0, int(lx), self.height())
+
+        # Read exact pixel RGB from full virtual capture
+        vcap = self.session.vcap
+        ix = max(0, min(vcap.image.width - 1, cx - vcap.virtual_rect.x))
+        iy = max(0, min(vcap.image.height - 1, cy - vcap.virtual_rect.y))
+        r, g, b = vcap.image.getpixel((ix, iy))
+        hex_code = f"#{r:02X}{g:02X}{b:02X}"
+        self.session.last_color_hex = hex_code
+        self.session.last_color_rgb = f"rgb({r}, {g}, {b})"
+
+        # Magnifier loupe box
+        loupe_w, loupe_h = 152, 168
+        box_x = int(lx) + 22
+        box_y = int(ly) + 22
+        if box_x + loupe_w > self.width() - 8:
+            box_x = int(lx) - loupe_w - 22
+        if box_y + loupe_h > self.height() - 8:
+            box_y = int(ly) - loupe_h - 22
+
+        painter.setPen(QPen(QColor("#475569"), 1.5))
+        painter.setBrush(QColor(16, 18, 26, 238))
+        painter.drawRoundedRect(QRect(box_x, box_y, loupe_w, loupe_h), 8, 8)
+
+        # Draw zoomed pixel patch (15x11 pixels magnified)
+        patch_r = 7
+        sx0 = max(0, ix - patch_r)
+        sy0 = max(0, iy - patch_r)
+        sx1 = min(vcap.image.width, ix + patch_r + 1)
+        sy1 = min(vcap.image.height, iy + patch_r + 1)
+        patch = vcap.image.crop((sx0, sy0, sx1, sy1))
+        patch_pm = pil_to_qpixmap(patch)
+        preview_rect = QRect(box_x + 6, box_y + 6, loupe_w - 12, 92)
+        painter.drawPixmap(preview_rect, patch_pm)
+
+        # Center pixel reticle
+        rcx = preview_rect.center().x()
+        rcy = preview_rect.center().y()
+        painter.setPen(QPen(QColor("#38bdf8"), 1.5))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRect(rcx - 5, rcy - 5, 10, 10))
+
+        # Color swatch + HEX / RGB info
+        info_y = box_y + 104
+        painter.setPen(QPen(QColor("#cbd5e1"), 1))
+        painter.setBrush(QColor(r, g, b))
+        painter.drawRoundedRect(QRect(box_x + 8, info_y + 2, 18, 18), 3, 3)
+
+        font = QFont("Consolas", 9)
+        font.setBold(True)
+        painter.setFont(font)
+        painter.setPen(QColor("#f8fafc"))
+        painter.drawText(box_x + 32, info_y + 15, f"{hex_code}  [C:コピー]")
+
+        font_small = QFont("Consolas", 8)
+        painter.setFont(font_small)
+        painter.setPen(QColor("#94a3b8"))
+        painter.drawText(box_x + 8, info_y + 34, f"RGB({r}, {g}, {b})")
+        painter.drawText(box_x + 8, info_y + 50, f"Pos: ({cx}, {cy})")
+
+        if self.session.toast_text:
+            painter.setPen(QColor("#4ade80"))
+            painter.drawText(box_x + 8, info_y + 62, self.session.toast_text)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.RightButton:
+            self.session.cancel()
+            return
+        if event.button() == Qt.MouseButton.LeftButton:
+            px, py = get_cursor_pos()
+            self.session.on_mouse_down(px, py)
+
+    def mouseMoveEvent(self, _event: QMouseEvent) -> None:
+        px, py = get_cursor_pos()
+        self.session.on_mouse_move(px, py)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            px, py = get_cursor_pos()
+            self.session.on_mouse_up(px, py)
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y()
+        if delta != 0:
+            self.session.cycle_snap_level(1 if delta > 0 else -1)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self.session.cancel()
+        elif key == Qt.Key.Key_C:
+            use_rgb = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            self.session.copy_color(use_rgb=use_rgb)
+        elif key == Qt.Key.Key_Tab:
+            self.session.cycle_snap_level(1)
+        elif key == Qt.Key.Key_Space:
+            self.session.toggle_snap_enabled()
+
+
+class CaptureOverlaySession(QObject):
+    """Coordinates per-monitor overlays in unified physical pixel coordinates."""
+
+    captured = Signal(object, object)  # (PIL.Image, Rect)
+    cancelled = Signal()
+
+    def __init__(
+        self,
+        vcap: VirtualCapture,
+        uia_snapshot: UIElementSnapshot | None = None,
+        mode_hint: str = "ドラッグで範囲選択 / クリックでUI要素吸着 / Tab・ホイールで階層切替 / Cで色コピー / Escで中止",
+        return_region_only: bool = False,
+    ) -> None:
+        super().__init__()
+        self.vcap = vcap
+        self.uia_snapshot = uia_snapshot or UIElementSnapshot()
+        self.mode_hint = mode_hint
+        self.return_region_only = return_region_only
+
+        self.windows: list[_MonitorOverlayWindow] = []
+        self.dragging = False
+        self.drag_start: tuple[int, int] | None = None
+        self.drag_end: tuple[int, int] | None = None
+        self.cursor_phys: tuple[int, int] = get_cursor_pos()
+        self.snap_enabled = True
+        self.snap_level = 0
+        self.snap_box: UIElementBox | None = None
+        self.last_color_hex = "#000000"
+        self.last_color_rgb = "rgb(0, 0, 0)"
+        self.toast_text = ""
+
+        # Polling timer keeps cross-monitor cursor tracking responsive even while dragging
+        self._poll_timer = QTimer(self)
+        self._poll_timer.setInterval(16)
+        self._poll_timer.timeout.connect(self._poll_cursor)
+
+    def start(self) -> None:
+        screens = QGuiApplication.screens()
+        vrect = self.vcap.virtual_rect
+
+        for scr in screens:
+            geom = scr.geometry()
+            dpr = max(1.0, float(scr.devicePixelRatio()))
+            # Calculate physical rect for this screen
+            # Qt screen geometry top-left on Windows with Per-Monitor DPI V2 aligns with native origin
+            phys_x = int(round(geom.x()))
+            phys_y = int(round(geom.y()))
+            phys_w = int(round(geom.width() * dpr))
+            phys_h = int(round(geom.height() * dpr))
+
+            # Clamp to virtual capture bounds
+            cx0 = max(0, phys_x - vrect.x)
+            cy0 = max(0, phys_y - vrect.y)
+            cx1 = min(self.vcap.image.width, cx0 + phys_w)
+            cy1 = min(self.vcap.image.height, cy0 + phys_h)
+            if cx1 <= cx0 or cy1 <= cy0:
+                continue
+
+            sub_img = self.vcap.image.crop((cx0, cy0, cx1, cy1))
+            bg_pm = pil_to_qpixmap(sub_img)
+            actual_rect = Rect(vrect.x + cx0, vrect.y + cy0, cx1 - cx0, cy1 - cy0)
+            win = _MonitorOverlayWindow(self, scr, actual_rect, bg_pm)
+            self.windows.append(win)
+
+        for win in self.windows:
+            win.show()
+            win.raise_()
+        if self.windows:
+            self.windows[0].activateWindow()
+
+        self._update_snap()
+        self._poll_timer.start()
+
+    def _poll_cursor(self) -> None:
+        px, py = get_cursor_pos()
+        if (px, py) != self.cursor_phys:
+            self.on_mouse_move(px, py)
+
+    def current_selection_rect(self) -> Rect | None:
+        if not self.dragging or self.drag_start is None or self.drag_end is None:
+            return None
+        x0 = min(self.drag_start[0], self.drag_end[0])
+        y0 = min(self.drag_start[1], self.drag_end[1])
+        x1 = max(self.drag_start[0], self.drag_end[0])
+        y1 = max(self.drag_start[1], self.drag_end[1])
+        if (x1 - x0) < 4 and (y1 - y0) < 4:
+            return None
+        return Rect(x0, y0, max(1, x1 - x0), max(1, y1 - y0))
+
+    def _update_snap(self) -> None:
+        if not self.snap_enabled or self.dragging:
+            self.snap_box = None
+            return
+        px, py = self.cursor_phys
+        self.snap_box = self.uia_snapshot.find_best_at(px, py, level=self.snap_level)
+
+    def _repaint_all(self) -> None:
+        for w in self.windows:
+            w.update()
+
+    def on_mouse_down(self, px: int, py: int) -> None:
+        self.dragging = True
+        self.drag_start = (px, py)
+        self.drag_end = (px, py)
+        self._repaint_all()
+
+    def on_mouse_move(self, px: int, py: int) -> None:
+        self.cursor_phys = (px, py)
+        if self.dragging:
+            self.drag_end = (px, py)
+        else:
+            self.snap_level = 0
+            self._update_snap()
+        self._repaint_all()
+
+    def on_mouse_up(self, px: int, py: int) -> None:
+        if not self.dragging:
+            return
+        self.drag_end = (px, py)
+        sel = self.current_selection_rect()
+        self.dragging = False
+
+        if sel is None:
+            # Click without drag -> capture snapped UI element if available
+            self._update_snap()
+            if self.snap_box is not None:
+                sel = self.snap_box.rect
+            else:
+                self.cancel()
+                return
+
+        self._finish(sel)
+
+    def cycle_snap_level(self, delta: int) -> None:
+        if not self.snap_enabled or self.dragging:
+            return
+        hits = self.uia_snapshot.find_all_at(*self.cursor_phys)
+        if not hits:
+            return
+        self.snap_level = (self.snap_level + delta) % len(hits)
+        self.snap_box = hits[self.snap_level]
+        self._repaint_all()
+
+    def toggle_snap_enabled(self) -> None:
+        self.snap_enabled = not self.snap_enabled
+        self._update_snap()
+        self._repaint_all()
+
+    def copy_color(self, use_rgb: bool = False) -> None:
+        text = self.last_color_rgb if use_rgb else self.last_color_hex
+        QApplication.clipboard().setText(text)
+        self.toast_text = f"Copied {text}!"
+        self._repaint_all()
+        QTimer.singleShot(1100, self._clear_toast)
+
+    def _clear_toast(self) -> None:
+        self.toast_text = ""
+        self._repaint_all()
+
+    def _close_all(self) -> None:
+        self._poll_timer.stop()
+        for w in self.windows:
+            w.close()
+        self.windows.clear()
+
+    def _finish(self, region: Rect) -> None:
+        self._close_all()
+        if self.return_region_only:
+            self.captured.emit(None, region)
+            return
+        try:
+            cropped = crop_from_virtual_capture(self.vcap, region)
+            self.captured.emit(cropped, region)
+        except Exception:
+            self.cancelled.emit()
+
+    def cancel(self) -> None:
+        self._close_all()
+        self.cancelled.emit()
