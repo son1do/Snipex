@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PIL import Image
 import shiboken6
-from PySide6.QtCore import QObject, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -551,9 +551,11 @@ class LauncherWindow(QMainWindow):
             geoms = self.config.get("window_geometries", {})
             saved = geoms.get("launcher") if isinstance(geoms, dict) else None
             if restore_pos and isinstance(saved, dict) and all(k in saved for k in ("x", "y", "w", "h")):
-                self.setGeometry(int(saved["x"]), int(saved["y"]), max(500, int(saved["w"])), max(410, int(saved["h"])))
-            else:
-                self.resize(510, 420)
+                cand = QRect(int(saved["x"]), int(saved["y"]), max(500, int(saved["w"])), max(410, int(saved["h"])))
+                if any(s.availableGeometry().intersects(cand) for s in QApplication.screens()):
+                    self.setGeometry(cand)
+                    return
+            self.resize(510, 420)
 
     def _save_launcher_geometry(self) -> None:
         if self.btn_dock_mode.isChecked():
@@ -662,6 +664,14 @@ class LauncherWindow(QMainWindow):
 
     def quit_app(self) -> None:
         self._cancel_countdown()
+        if self._scroll_worker is not None:
+            self._scroll_worker.stop_event.set()
+        if self._rec_worker is not None:
+            self._rec_worker.stop_event.set()
+        for t in (self._scroll_thread, self._rec_thread, self._ocr_thread):
+            if t is not None and t.isRunning():
+                t.quit()
+                t.wait(3000)
         self._save_launcher_geometry()
         self._hotkey_filter.unregister_all()
         self.tray.hide()

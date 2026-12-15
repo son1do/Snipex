@@ -294,8 +294,11 @@ class SettingsDialog(QDialog):
         except Exception:
             self.pattern_preview.setText("プレースホルダの書式を確認してください: {date}, {time}, {app}")
 
-    def _cancel(self) -> None:
+    def reject(self) -> None:
         apply_app_tone(self._initial_tone)
+        super().reject()
+
+    def _cancel(self) -> None:
         self.reject()
 
     def _save(self) -> None:

@@ -337,19 +337,19 @@ class _ImageCanvas(QWidget):
         pt = pos_f.toPoint()
         rx, ry = self._to_rendered_pt(pt)
 
-        # Check resize handles on currently selected annotation first
-        sel_idx = self.editor.selected_item_idx
-        if sel_idx is not None and 0 <= sel_idx < len(self.editor.doc.items):
-            sel_item = self.editor.doc.items[sel_idx]
-            hname = self._hit_handle(sel_item, pos_f)
-            if hname is not None:
-                self.resizing_item_idx = sel_idx
-                self.resizing_handle = hname
-                self.resize_preview_coords = (sel_item.x0, sel_item.y0, sel_item.x1, sel_item.y1)
-                self.update()
-                return
-
         if self.editor.active_tool == "select":
+            # Check resize handles on currently selected annotation first
+            sel_idx = self.editor.selected_item_idx
+            if sel_idx is not None and 0 <= sel_idx < len(self.editor.doc.items):
+                sel_item = self.editor.doc.items[sel_idx]
+                hname = self._hit_handle(sel_item, pos_f)
+                if hname is not None:
+                    self.resizing_item_idx = sel_idx
+                    self.resizing_handle = hname
+                    self.resize_preview_coords = (sel_item.x0, sel_item.y0, sel_item.x1, sel_item.y1)
+                    self.update()
+                    return
+
             hit = self.editor.doc.hit_test(rx, ry)
             self.editor.set_selected_item(hit)
             if hit is not None:
@@ -578,9 +578,12 @@ class EditorWindow(QMainWindow):
         geoms = self.config.get("window_geometries", {})
         saved = geoms.get("editor") if isinstance(geoms, dict) else None
         if isinstance(saved, dict) and all(k in saved for k in ("x", "y", "w", "h")):
-            self.setGeometry(int(saved["x"]), int(saved["y"]), int(saved["w"]), int(saved["h"]))
-        else:
-            self.resize(min(1440, max(1080, image.width + 320)), min(900, max(680, image.height + 170)))
+            cand = QRect(int(saved["x"]), int(saved["y"]), max(640, int(saved["w"])), max(480, int(saved["h"])))
+            on_screen = any(s.availableGeometry().intersects(cand) for s in QApplication.screens())
+            if on_screen:
+                self.setGeometry(cand)
+                return
+        self.resize(min(1440, max(1080, image.width + 320)), min(900, max(680, image.height + 170)))
 
     def _save_window_geometry(self) -> None:
         if self.isMaximized():
@@ -879,7 +882,8 @@ class EditorWindow(QMainWindow):
         self.intensity_slider = QSlider(Qt.Orientation.Horizontal)
         self.intensity_slider.setRange(4, 32)
         self.intensity_slider.setValue(self.redact_intensity)
-        self.intensity_slider.valueChanged.connect(self._on_intensity_changed)
+        self.intensity_slider.valueChanged.connect(self._on_intensity_preview)
+        self.intensity_slider.sliderReleased.connect(self._commit_intensity_change)
         lay.addWidget(self.intensity_slider)
 
         # 2. Non-destructive gradient frame with visual swatch chips
@@ -1001,10 +1005,16 @@ class EditorWindow(QMainWindow):
             if self.doc.update_item_style(self.selected_item_idx, width=val):
                 self._refresh_canvas()
 
-    def _on_intensity_changed(self, val: int) -> None:
+    def _on_intensity_preview(self, val: int) -> None:
+        self.redact_intensity = val
+        self.intensity_lbl.setText(f"モザイク/ぼかし強度: {val}")
+        if not self.intensity_slider.isSliderDown():
+            self._commit_intensity_change()
+
+    def _commit_intensity_change(self) -> None:
+        val = self.intensity_slider.value()
         self.redact_intensity = val
         self.config.set("editor_default_intensity", val)
-        self.intensity_lbl.setText(f"モザイク/ぼかし強度: {val}")
         if self.selected_item_idx is not None:
             if self.doc.update_item_style(self.selected_item_idx, intensity=val):
                 self._refresh_canvas()
@@ -1142,6 +1152,9 @@ class EditorWindow(QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        if self._ocr_thread is not None and self._ocr_thread.isRunning():
+            self._ocr_thread.quit()
+            self._ocr_thread.wait(3000)
         self._save_window_geometry()
         super().closeEvent(event)
 
