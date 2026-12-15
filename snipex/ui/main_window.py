@@ -122,8 +122,10 @@ class _CountdownBanner(QWidget):
             None,
             Qt.WindowType.FramelessWindowHint
             | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool,
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
         )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setFixedSize(240, 64)
         lay = QVBoxLayout(self)
         self.lbl = QLabel("")
@@ -157,6 +159,8 @@ class LauncherWindow(QMainWindow):
         self._countdown_timer: QTimer | None = None
         self._countdown_left = 0
         self._pending_mode = "normal"
+        self._pending_delay = 0
+        self._pending_region: Rect | None = None
 
         self._build_ui()
         self._setup_tray()
@@ -319,19 +323,30 @@ class LauncherWindow(QMainWindow):
     def trigger_capture(self, mode: str = "normal", force_delay: int | None = None) -> None:
         delay = self.delay_combo.currentData() if force_delay is None else force_delay
         self._pending_mode = mode
+        self._pending_delay = max(0, int(delay or 0))
+        self._pending_region = None
         self.hide()
+        QTimer.singleShot(140, self._launch_overlay)
 
-        if delay and int(delay) > 0:
-            self._start_countdown(int(delay))
-        else:
-            QTimer.singleShot(140, self._launch_overlay)
-
-    def _start_countdown(self, seconds: int) -> None:
+    def _start_countdown(self, seconds: int, region: Rect) -> None:
         self._countdown_left = seconds
+        self._pending_region = region
         self._countdown_banner = _CountdownBanner()
         self._countdown_banner.set_seconds(seconds)
         scr = QApplication.primaryScreen().availableGeometry()
-        self._countdown_banner.move(scr.right() - 260, scr.top() + 24)
+        # Place countdown banner at a corner that avoids overlapping the target region
+        candidates = [
+            (scr.right() - 260, scr.top() + 24),
+            (scr.left() + 24, scr.top() + 24),
+            (scr.right() - 260, scr.bottom() - 88),
+            (scr.left() + 24, scr.bottom() - 88),
+        ]
+        chosen = candidates[0]
+        for bx, by in candidates:
+            if not (bx < region.right and bx + 240 > region.x and by < region.bottom and by + 64 > region.y):
+                chosen = (bx, by)
+                break
+        self._countdown_banner.move(*chosen)
         self._countdown_banner.show()
 
         self._countdown_timer = QTimer(self)
@@ -348,9 +363,25 @@ class LauncherWindow(QMainWindow):
                 self._countdown_banner.hide()
                 self._countdown_banner.deleteLater()
                 self._countdown_banner = None
-            QTimer.singleShot(120, self._launch_overlay)
+            region = self._pending_region
+            self._pending_region = None
+            if region is not None:
+                QTimer.singleShot(100, lambda r=region: self._exec_delayed_capture(r))
         elif self._countdown_banner:
             self._countdown_banner.set_seconds(self._countdown_left)
+
+    def _exec_delayed_capture(self, region: Rect) -> None:
+        app_name = detect_target_app_name(region)
+        mode = self._pending_mode
+        if mode == "scroll":
+            self._start_scroll_capture(region, app_name)
+            return
+        try:
+            img = capture_region(region)
+        except Exception as exc:
+            QMessageBox.warning(self, "遅延撮影エラー", str(exc))
+            return
+        self._handle_captured_image(img, app_name, mode)
 
     def _launch_overlay(self) -> None:
         # Capture entire virtual screen and UIA element boxes BEFORE showing overlay
@@ -363,11 +394,15 @@ class LauncherWindow(QMainWindow):
             "ocr": "文字起こし・表抽出したい範囲を囲んでください",
             "qr": "読み取りたいQRコードを囲んでください",
         }
+        hint = hints.get(self._pending_mode, hints["normal"])
+        if self._pending_delay > 0:
+            hint = f"撮影範囲を選択してください — 選択後に {self._pending_delay} 秒カウントダウンして自動撮影します"
+
         session = CaptureOverlaySession(
             vcap=vcap,
             uia_snapshot=uia_snap,
-            mode_hint=hints.get(self._pending_mode, hints["normal"]),
-            return_region_only=(self._pending_mode == "scroll"),
+            mode_hint=hint,
+            return_region_only=(self._pending_mode == "scroll" or self._pending_delay > 0),
         )
         session.captured.connect(self._on_overlay_captured)
         session.cancelled.connect(self._on_overlay_cancelled)
@@ -376,13 +411,21 @@ class LauncherWindow(QMainWindow):
 
     def _on_overlay_cancelled(self) -> None:
         self._active_overlay = None
+        self._pending_delay = 0
+        self._pending_region = None
         self.status_lbl.setText("キャプチャをキャンセルしました。")
 
     def _on_overlay_captured(self, img: Image.Image | None, region: Rect) -> None:
         self._active_overlay = None
         self.config.set("last_region", region.to_dict())
-        app_name = detect_target_app_name(region)
 
+        delay = self._pending_delay
+        self._pending_delay = 0
+        if delay > 0:
+            self._start_countdown(delay, region)
+            return
+
+        app_name = detect_target_app_name(region)
         mode = self._pending_mode
         if mode == "scroll":
             self._start_scroll_capture(region, app_name)
@@ -390,7 +433,9 @@ class LauncherWindow(QMainWindow):
 
         if img is None:
             return
+        self._handle_captured_image(img, app_name, mode)
 
+    def _handle_captured_image(self, img: Image.Image, app_name: str, mode: str) -> None:
         if mode == "ocr":
             res = run_ocr(img)
             if res.error:
