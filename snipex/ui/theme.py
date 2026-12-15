@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PIL import Image
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, QObject, Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QWidget
 
@@ -198,6 +198,23 @@ QScrollBar::add-line, QScrollBar::sub-line {
 DARK_QSS = CLEAR_GLASS_QSS
 
 
+class _GlassShowEventFilter(QObject):
+    """Re-apply Windows 11 DWM backdrop whenever a window is shown or restored from tray."""
+
+    def __init__(self, target: QWidget, mode: str) -> None:
+        super().__init__(target)
+        self._target = target
+        self._mode = mode
+
+    def eventFilter(self, obj, event):
+        if obj is self._target and event.type() == QEvent.Type.Show:
+            try:
+                apply_glass_backdrop(int(self._target.winId()), mode=self._mode)
+            except Exception:
+                pass
+        return False
+
+
 def enable_clear_window(widget: QWidget, mode: str = "acrylic") -> None:
     """Enable translucent frosted-glass backdrop (Windows 11 DWM Acrylic/Mica) on a window."""
     widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
@@ -206,6 +223,9 @@ def enable_clear_window(widget: QWidget, mode: str = "acrylic") -> None:
         apply_glass_backdrop(hwnd, mode=mode)
     except Exception:
         pass
+    # Keep filter alive as child of widget so tray hide/show cycles preserve DWM glass
+    filt = _GlassShowEventFilter(widget, mode)
+    widget.installEventFilter(filt)
 
 
 def pil_to_qpixmap(img: Image.Image) -> QPixmap:
