@@ -142,11 +142,6 @@ class _ImageCanvas(QWidget):
         self.space_held = False
 
         self.setMouseTracking(True)
-        shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(28)
-        shadow.setOffset(0, 6)
-        shadow.setColor(QColor(0, 0, 0, 140))
-        self.setGraphicsEffect(shadow)
         self._update_size()
 
     def set_image(self, img: Image.Image) -> None:
@@ -781,10 +776,16 @@ class EditorWindow(QMainWindow):
         body_h.addWidget(self.inspector)
         root_v.addLayout(body_h, 1)
 
+        self._status_bar = QStatusBar()
+        self._status_bar.setSizeGripEnabled(False)
+        root_v.addWidget(self._status_bar)
+
         self.setCentralWidget(central)
-        self.setStatusBar(QStatusBar())
         self.select_tool("arrow")
         QTimer.singleShot(0, self._reposition_zoom_pill)
+
+    def statusBar(self) -> QStatusBar:
+        return self._status_bar
 
     def _build_zoom_pill(self, parent: QWidget) -> QFrame:
         pill = QFrame(parent)

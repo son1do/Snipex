@@ -313,9 +313,24 @@ def apply_app_tone(tone: str = "clear_dark") -> None:
 
 
 def enable_clear_window(widget: QWidget, mode: str = "acrylic") -> None:
-    """Enable true background-transparent layered window rendering on frameless windows."""
-    widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-    widget.setAutoFillBackground(False)
+    """Enable safe background transparency matching the window's frame type.
+
+    - Frameless windows: WA_TranslucentBackground for true alpha-transparent glass.
+    - Standard framed dialogs: never set WA_TranslucentBackground (breaks Win32 rendering);
+      use window opacity + Windows 11 DWM backdrop instead.
+    """
+    is_frameless = bool(widget.windowFlags() & Qt.WindowType.FramelessWindowHint)
+    if is_frameless:
+        widget.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        widget.setAutoFillBackground(False)
+    else:
+        widget.setWindowOpacity(0.92)
+        try:
+            from ..win32_utils import apply_glass_backdrop
+
+            apply_glass_backdrop(int(widget.winId()), mode=mode)
+        except Exception:
+            pass
 
 
 def pil_to_qpixmap(img: Image.Image) -> QPixmap:
