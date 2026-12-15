@@ -4,7 +4,7 @@ import threading
 import webbrowser
 
 from PIL import Image
-from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QObject, QRectF, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -31,6 +31,7 @@ from ..scroll_capture import run_scroll_capture
 from ..uia_snap import collect_ui_elements
 from ..win32_utils import Rect, create_global_hotkey_filter
 from .editor import EditorWindow, OcrResultDialog
+from .icons import svg_icon
 from .overlay import CaptureOverlaySession
 from .settings_dialog import SettingsDialog
 from .theme import enable_clear_window
@@ -119,7 +120,7 @@ class _ScrollProgressDialog(QDialog):
 
 
 class _CountdownBanner(QWidget):
-    def __init__(self) -> None:
+    def __init__(self, cancel_cb) -> None:
         super().__init__(
             None,
             Qt.WindowType.FramelessWindowHint
@@ -128,20 +129,33 @@ class _CountdownBanner(QWidget):
             | Qt.WindowType.WindowDoesNotAcceptFocus,
         )
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setFixedSize(240, 64)
-        lay = QVBoxLayout(self)
-        self.lbl = QLabel("")
-        self.lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl.setStyleSheet(
-            "background-color: rgba(16, 24, 40, 185); color: #f8fafc; font-size: 18px; font-weight: bold; "
-            "border: 1.5px solid rgba(186, 230, 253, 180); border-radius: 14px; padding: 8px;"
+        self.setFixedSize(290, 58)
+        root = QHBoxLayout(self)
+        root.setContentsMargins(12, 8, 10, 8)
+        root.setSpacing(8)
+
+        self.setStyleSheet(
+            "QWidget { background-color: rgba(16, 24, 40, 200); "
+            "border: 1.5px solid rgba(186, 230, 253, 180); border-radius: 14px; }"
         )
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.addWidget(self.lbl)
+
+        self.lbl = QLabel("")
+        self.lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        self.lbl.setStyleSheet(
+            "background: transparent; border: none; color: #f8fafc; font-size: 16px; font-weight: bold;"
+        )
+        root.addWidget(self.lbl, 1)
+
+        btn_cancel = QPushButton("中止")
+        btn_cancel.setIcon(svg_icon("close", "#fecaca", 14))
+        btn_cancel.setObjectName("dangerBtn")
+        btn_cancel.setFixedHeight(32)
+        btn_cancel.clicked.connect(cancel_cb)
+        root.addWidget(btn_cancel)
         enable_clear_window(self, mode="acrylic")
 
     def set_seconds(self, sec: int) -> None:
-        self.lbl.setText(f"⏱ {sec} 秒後に撮影...")
+        self.lbl.setText(f"{sec} 秒後に撮影...")
 
 
 class _CaptureFrameGuide(QWidget):
@@ -239,7 +253,8 @@ class LauncherWindow(QMainWindow):
         header.addLayout(h_left)
         header.addStretch()
 
-        btn_settings = QPushButton("⚙ 設定")
+        btn_settings = QPushButton("設定")
+        btn_settings.setIcon(svg_icon("settings"))
         btn_settings.clicked.connect(self.open_settings)
         header.addWidget(btn_settings)
         root.addLayout(header)
@@ -258,35 +273,48 @@ class LauncherWindow(QMainWindow):
         # Primary capture actions grid
         grid = QGridLayout()
         grid.setSpacing(10)
+        icon_sz = QSize(20, 20)
 
-        btn_normal = QPushButton("📷 範囲 / UI要素キャプチャ\n(Ctrl+Shift+S)")
+        btn_normal = QPushButton("範囲 / UI要素キャプチャ\n(Ctrl+Shift+S)")
+        btn_normal.setIcon(svg_icon("camera", "#ffffff", 20))
+        btn_normal.setIconSize(icon_sz)
         btn_normal.setObjectName("primaryBtn")
         btn_normal.setMinimumHeight(56)
         btn_normal.clicked.connect(lambda: self.trigger_capture("normal"))
         grid.addWidget(btn_normal, 0, 0)
 
-        btn_repeat = QPushButton("🔁 前回と同じ範囲を再撮影\n(Ctrl+Shift+R)")
+        btn_repeat = QPushButton("前回と同じ範囲を再撮影\n(Ctrl+Shift+R)")
+        btn_repeat.setIcon(svg_icon("repeat", "#e2e8f0", 20))
+        btn_repeat.setIconSize(icon_sz)
         btn_repeat.setMinimumHeight(56)
         btn_repeat.clicked.connect(self.repeat_last_capture)
         grid.addWidget(btn_repeat, 0, 1)
 
-        btn_scroll = QPushButton("📜 スクロールキャプチャ\n(縦長自動結合 / Ctrl+Shift+L)")
+        btn_scroll = QPushButton("スクロールキャプチャ\n(縦長自動結合 / Ctrl+Shift+L)")
+        btn_scroll.setIcon(svg_icon("scroll", "#ffffff", 20))
+        btn_scroll.setIconSize(icon_sz)
         btn_scroll.setObjectName("accentBtn")
         btn_scroll.setMinimumHeight(56)
         btn_scroll.clicked.connect(lambda: self.trigger_capture("scroll"))
         grid.addWidget(btn_scroll, 1, 0)
 
-        btn_delay3 = QPushButton("⏱ 3秒後に撮影\n(ツールチップ・右クリック用)")
+        btn_delay3 = QPushButton("3秒後に撮影\n(ツールチップ・右クリック用)")
+        btn_delay3.setIcon(svg_icon("timer", "#e2e8f0", 20))
+        btn_delay3.setIconSize(icon_sz)
         btn_delay3.setMinimumHeight(56)
         btn_delay3.clicked.connect(lambda: self.trigger_capture("normal", force_delay=3))
         grid.addWidget(btn_delay3, 1, 1)
 
-        btn_ocr = QPushButton("📝 範囲を即OCR文字抽出\n(表組みCSV/MD対応 / Ctrl+Shift+O)")
+        btn_ocr = QPushButton("範囲を即OCR文字抽出\n(表組みCSV/MD対応 / Ctrl+Shift+O)")
+        btn_ocr.setIcon(svg_icon("ocr", "#e2e8f0", 20))
+        btn_ocr.setIconSize(icon_sz)
         btn_ocr.setMinimumHeight(52)
         btn_ocr.clicked.connect(lambda: self.trigger_capture("ocr"))
         grid.addWidget(btn_ocr, 2, 0)
 
-        btn_qr = QPushButton("📱 QRコード即時デコード\n(URL開く・コピー / Ctrl+Shift+Q)")
+        btn_qr = QPushButton("QRコード即時デコード\n(URL開く・コピー / Ctrl+Shift+Q)")
+        btn_qr.setIcon(svg_icon("qr", "#e2e8f0", 20))
+        btn_qr.setIconSize(icon_sz)
         btn_qr.setMinimumHeight(52)
         btn_qr.clicked.connect(lambda: self.trigger_capture("qr"))
         grid.addWidget(btn_qr, 2, 1)
@@ -375,6 +403,7 @@ class LauncherWindow(QMainWindow):
             self.status_lbl.setText("設定を保存しました。")
 
     def trigger_capture(self, mode: str = "normal", force_delay: int | None = None) -> None:
+        self._cancel_countdown()
         delay = self.delay_combo.currentData() if force_delay is None else force_delay
         self._pending_mode = mode
         self._pending_delay = max(0, int(delay or 0))
@@ -382,24 +411,41 @@ class LauncherWindow(QMainWindow):
         self.hide()
         QTimer.singleShot(140, self._launch_overlay)
 
+    def _cancel_countdown(self) -> None:
+        if self._countdown_timer is not None:
+            self._countdown_timer.stop()
+            self._countdown_timer.deleteLater()
+            self._countdown_timer = None
+        if self._countdown_banner is not None:
+            self._countdown_banner.hide()
+            self._countdown_banner.deleteLater()
+            self._countdown_banner = None
+        if self._capture_frame_guide is not None:
+            self._capture_frame_guide.hide()
+            self._capture_frame_guide.deleteLater()
+            self._capture_frame_guide = None
+        self._pending_region = None
+        self._countdown_left = 0
+
     def _start_countdown(self, seconds: int, region: Rect) -> None:
+        self._cancel_countdown()
         self._countdown_left = seconds
         self._pending_region = region
         self._capture_frame_guide = _CaptureFrameGuide(region)
         self._capture_frame_guide.show_over_region()
-        self._countdown_banner = _CountdownBanner()
+        self._countdown_banner = _CountdownBanner(self._on_countdown_cancelled)
         self._countdown_banner.set_seconds(seconds)
         scr = QApplication.primaryScreen().availableGeometry()
         # Place countdown banner at a corner that avoids overlapping the target region
         candidates = [
-            (scr.right() - 260, scr.top() + 24),
+            (scr.right() - 310, scr.top() + 24),
             (scr.left() + 24, scr.top() + 24),
-            (scr.right() - 260, scr.bottom() - 88),
-            (scr.left() + 24, scr.bottom() - 88),
+            (scr.right() - 310, scr.bottom() - 84),
+            (scr.left() + 24, scr.bottom() - 84),
         ]
         chosen = candidates[0]
         for bx, by in candidates:
-            if not (bx < region.right and bx + 240 > region.x and by < region.bottom and by + 64 > region.y):
+            if not (bx < region.right and bx + 290 > region.x and by < region.bottom and by + 58 > region.y):
                 chosen = (bx, by)
                 break
         self._countdown_banner.move(*chosen)
@@ -410,21 +456,15 @@ class LauncherWindow(QMainWindow):
         self._countdown_timer.timeout.connect(self._tick_countdown)
         self._countdown_timer.start()
 
+    def _on_countdown_cancelled(self) -> None:
+        self._cancel_countdown()
+        self.status_lbl.setText("遅延撮影を中止しました。")
+
     def _tick_countdown(self) -> None:
         self._countdown_left -= 1
         if self._countdown_left <= 0:
-            if self._countdown_timer:
-                self._countdown_timer.stop()
-            if self._countdown_banner:
-                self._countdown_banner.hide()
-                self._countdown_banner.deleteLater()
-                self._countdown_banner = None
-            if self._capture_frame_guide:
-                self._capture_frame_guide.hide()
-                self._capture_frame_guide.deleteLater()
-                self._capture_frame_guide = None
             region = self._pending_region
-            self._pending_region = None
+            self._cancel_countdown()
             if region is not None:
                 QTimer.singleShot(100, lambda r=region: self._exec_delayed_capture(r))
         elif self._countdown_banner:
