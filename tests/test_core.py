@@ -187,3 +187,42 @@ def test_config_persistence(tmp_path: Path):
 
     cm2 = ConfigManager(cfg_path)
     assert cm2.get("last_region") == {"x": 10, "y": 20, "w": 300, "h": 200}
+
+
+def test_scroll_worker_finishes_on_main_thread(monkeypatch):
+    import threading
+    from PySide6.QtCore import QCoreApplication, QObject, QThread, Qt
+    import snipex.ui.main_window as mw
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    main_tid = threading.get_ident()
+    dummy_img = Image.new("RGB", (100, 120), (10, 20, 30))
+
+    monkeypatch.setattr(mw, "run_scroll_capture", lambda *args, **kwargs: dummy_img)
+
+    received: dict[str, object] = {}
+
+    class Receiver(QObject):
+        def on_done(self, img, err, app_name):
+            received["tid"] = threading.get_ident()
+            received["img"] = img
+            received["err"] = err
+            received["app_name"] = app_name
+            thread.quit()
+            app.quit()
+
+    thread = QThread()
+    worker = mw._ScrollCaptureWorker(Rect(0, 0, 100, 100), "TestApp", 3, 10, -3)
+    worker.moveToThread(thread)
+    receiver = Receiver()
+
+    worker.finished.connect(receiver.on_done, Qt.ConnectionType.QueuedConnection)
+    thread.started.connect(worker.run)
+    thread.start()
+    app.exec()
+    thread.wait(3000)
+
+    assert received.get("tid") == main_tid
+    assert received.get("err") == ""
+    assert received.get("app_name") == "TestApp"
+    assert received.get("img") is dummy_img

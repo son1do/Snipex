@@ -55,11 +55,19 @@ def create_app_icon() -> QIcon:
 
 class _ScrollCaptureWorker(QObject):
     progress = Signal(int, int)
-    finished = Signal(object, object)  # (PIL.Image | None, str error)
+    finished = Signal(object, str, str)  # (PIL.Image | None, str error, str app_name)
 
-    def __init__(self, region: Rect, max_pages: int, delay_ms: int, wheel_clicks: int) -> None:
+    def __init__(
+        self,
+        region: Rect,
+        app_name: str,
+        max_pages: int,
+        delay_ms: int,
+        wheel_clicks: int,
+    ) -> None:
         super().__init__()
         self.region = region
+        self.app_name = app_name
         self.max_pages = max_pages
         self.delay_ms = delay_ms
         self.wheel_clicks = wheel_clicks
@@ -75,17 +83,21 @@ class _ScrollCaptureWorker(QObject):
                 stop_event=self.stop_event,
                 progress_cb=lambda cur, tot: self.progress.emit(cur, tot),
             )
-            self.finished.emit(img, "")
+            self.finished.emit(img, "", self.app_name)
         except Exception as exc:
-            self.finished.emit(None, str(exc))
+            self.finished.emit(None, str(exc), self.app_name)
 
 
 class _ScrollProgressDialog(QDialog):
     def __init__(self, stop_cb, parent: QWidget | None = None) -> None:
         super().__init__(
             parent,
-            Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool,
+            Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus,
         )
+        self._stop_cb = stop_cb
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setWindowTitle("スクロール撮影中...")
         self.setFixedSize(290, 105)
         lay = QVBoxLayout(self)
@@ -98,6 +110,10 @@ class _ScrollProgressDialog(QDialog):
 
     def update_progress(self, cur: int, tot: int) -> None:
         self.lbl.setText(f"自動スクロール撮影中... ({cur} / {tot} ページ)")
+
+    def closeEvent(self, event) -> None:
+        self._stop_cb()
+        super().closeEvent(event)
 
 
 class _CountdownBanner(QWidget):
@@ -434,9 +450,13 @@ class LauncherWindow(QMainWindow):
             QMessageBox.warning(self, "再撮影エラー", str(exc))
 
     def _start_scroll_capture(self, region: Rect, app_name: str) -> None:
+        if self._scroll_thread is not None and self._scroll_thread.isRunning():
+            return
+
         self._scroll_thread = QThread(self)
         self._scroll_worker = _ScrollCaptureWorker(
             region=region,
+            app_name=app_name,
             max_pages=int(self.config.get("scroll_max_pages", 25)),
             delay_ms=int(self.config.get("scroll_delay_ms", 280)),
             wheel_clicks=int(self.config.get("scroll_wheel_clicks", -5)),
@@ -444,25 +464,39 @@ class LauncherWindow(QMainWindow):
         self._scroll_worker.moveToThread(self._scroll_thread)
 
         self._scroll_dialog = _ScrollProgressDialog(self._scroll_worker.stop_event.set)
-        self._scroll_dialog.move(max(12, region.x), max(12, region.y - 120))
+        scr = QApplication.primaryScreen().availableGeometry()
+        self._scroll_dialog.move(scr.right() - 310, scr.top() + 24)
         self._scroll_dialog.show()
 
-        self._scroll_worker.progress.connect(self._scroll_dialog.update_progress)
+        self._scroll_worker.progress.connect(
+            self._scroll_dialog.update_progress,
+            Qt.ConnectionType.QueuedConnection,
+        )
         self._scroll_worker.finished.connect(
-            lambda img, err: self._on_scroll_finished(img, err, app_name)
+            self._on_scroll_finished,
+            Qt.ConnectionType.QueuedConnection,
         )
         self._scroll_thread.started.connect(self._scroll_worker.run)
         self._scroll_thread.start()
 
     def _on_scroll_finished(self, img: Image.Image | None, err: str, app_name: str) -> None:
-        if self._scroll_dialog:
-            self._scroll_dialog.close()
+        if self._scroll_dialog is not None:
+            dlg = self._scroll_dialog
             self._scroll_dialog = None
-        if self._scroll_thread:
-            self._scroll_thread.quit()
-            self._scroll_thread.wait(3000)
+            dlg.hide()
+            dlg.deleteLater()
+
+        if self._scroll_thread is not None:
+            thread = self._scroll_thread
             self._scroll_thread = None
-        self._scroll_worker = None
+            thread.quit()
+            thread.wait(3000)
+            thread.deleteLater()
+
+        if self._scroll_worker is not None:
+            worker = self._scroll_worker
+            self._scroll_worker = None
+            worker.deleteLater()
 
         if err:
             QMessageBox.warning(self, "スクロール撮影エラー", err)

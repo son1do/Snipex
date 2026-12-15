@@ -118,8 +118,12 @@ def run_scroll_capture(
     wheel_clicks: int = -5,
     stop_event: threading.Event | None = None,
     progress_cb: Callable[[int, int], None] | None = None,
+    initial_delay_ms: int = 150,
 ) -> Image.Image:
     """Automatically scroll inside `region` and stitch frames into a tall image."""
+    if initial_delay_ms > 0:
+        time.sleep(initial_delay_ms / 1000.0)
+
     frames: list[Image.Image] = []
     cx = region.x + region.w // 2
     cy = region.y + region.h // 2
