@@ -4,8 +4,8 @@ import threading
 import webbrowser
 
 from PIL import Image
-from PySide6.QtCore import QObject, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
+from PySide6.QtCore import QObject, QRectF, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
@@ -144,6 +144,55 @@ class _CountdownBanner(QWidget):
         self.lbl.setText(f"⏱ {sec} 秒後に撮影...")
 
 
+class _CaptureFrameGuide(QWidget):
+    """Click-through translucent border overlay showing the target capture region during countdown."""
+
+    def __init__(self, region: Rect, border_pad: int = 4) -> None:
+        super().__init__(
+            None,
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Tool
+            | Qt.WindowType.WindowDoesNotAcceptFocus
+            | Qt.WindowType.WindowTransparentForInput,
+        )
+        self._region = region
+        self._pad = border_pad
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def show_over_region(self) -> None:
+        import ctypes
+
+        self.show()
+        hwnd = int(self.winId())
+        HWND_TOPMOST = -1
+        SWP_NOACTIVATE = 0x0010
+        x = self._region.x - self._pad
+        y = self._region.y - self._pad
+        w = self._region.w + self._pad * 2
+        h = self._region.h + self._pad * 2
+        ctypes.windll.user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
+        # Outer soft glow
+        painter.setPen(QPen(QColor(56, 189, 248, 95), 4.0))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(rect, 4.0, 4.0)
+
+        # Crisp clear-glass dashed border
+        pen = QPen(QColor(186, 230, 253, 235), 2.0, Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.drawRoundedRect(rect, 4.0, 4.0)
+        painter.end()
+
+
 class LauncherWindow(QMainWindow):
     def __init__(self, config: ConfigManager) -> None:
         super().__init__()
@@ -159,6 +208,7 @@ class LauncherWindow(QMainWindow):
         self._scroll_worker: _ScrollCaptureWorker | None = None
         self._scroll_dialog: _ScrollProgressDialog | None = None
         self._countdown_banner: _CountdownBanner | None = None
+        self._capture_frame_guide: _CaptureFrameGuide | None = None
         self._countdown_timer: QTimer | None = None
         self._countdown_left = 0
         self._pending_mode = "normal"
@@ -335,6 +385,8 @@ class LauncherWindow(QMainWindow):
     def _start_countdown(self, seconds: int, region: Rect) -> None:
         self._countdown_left = seconds
         self._pending_region = region
+        self._capture_frame_guide = _CaptureFrameGuide(region)
+        self._capture_frame_guide.show_over_region()
         self._countdown_banner = _CountdownBanner()
         self._countdown_banner.set_seconds(seconds)
         scr = QApplication.primaryScreen().availableGeometry()
@@ -367,6 +419,10 @@ class LauncherWindow(QMainWindow):
                 self._countdown_banner.hide()
                 self._countdown_banner.deleteLater()
                 self._countdown_banner = None
+            if self._capture_frame_guide:
+                self._capture_frame_guide.hide()
+                self._capture_frame_guide.deleteLater()
+                self._capture_frame_guide = None
             region = self._pending_region
             self._pending_region = None
             if region is not None:
