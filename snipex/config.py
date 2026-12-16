@@ -35,7 +35,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "scroll_auto_focus": True,
     "record_duration_sec": 8,
     "record_fps": 10,
-    "record_format": "webp",  # "webp" | "gif"
+    "record_format": "webp",  # "webp" | "gif" | "mp4"
+    "replay_duration_sec": 300,  # 5 minutes default (60..1800)
+    "replay_fps": 30,
+    "replay_audio_enabled": True,
+    "replay_audio_device": "auto",
+    "replay_ffmpeg_path": "",
     "ui_tone": "clear_dark",  # "clear_dark" | "frost_light" | "crystal_blue"
     "launcher_dock_mode": False,
     "confirm_unsaved_close": True,
@@ -178,6 +183,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "scroll_capture": "Ctrl+Shift+L",
         "ocr_capture": "Ctrl+Shift+O",
         "qr_capture": "Ctrl+Shift+Q",
+        "save_replay": "Ctrl+Shift+F10",
     },
 }
 
