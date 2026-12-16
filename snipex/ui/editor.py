@@ -85,9 +85,12 @@ from ..win32_utils import Rect
 from .icons import svg_icon
 from .theme import enable_clear_window, pil_to_qpixmap
 from .widgets import (
+    CollapsibleSection,
+    DropZoneOverlay,
     FramelessResizeHelper,
     GlassTitleBar,
     GlassToast,
+    attach_slider_value_bubble,
     handle_frameless_resize_native_event,
 )
 
@@ -220,7 +223,7 @@ class _ImageCanvas(QWidget):
                 "p0": self._base_to_widget_pt(item.x0, item.y0),
                 "p1": self._base_to_widget_pt(item.x1, item.y1),
             }
-        if item.kind in ("text", "pen", "highlighter"):
+        if item.kind in ("text", "pen", "highlighter", "mosaic_brush"):
             return {}
         b = item.bounds()
         return {
@@ -355,7 +358,7 @@ class _ImageCanvas(QWidget):
                 x0, y0, x1, y1 = self.resize_preview_coords
             else:
                 dx, dy = self.move_delta_base if self.moving_item_idx == sel_idx else (0, 0)
-                if item.kind in ("text", "pen", "highlighter"):
+                if item.kind in ("text", "pen", "highlighter", "mosaic_brush"):
                     b = item.bounds()
                     x0, y0, x1, y1 = b.x + dx, b.y + dy, b.right + dx, b.bottom + dy
                 else:
@@ -388,7 +391,7 @@ class _ImageCanvas(QWidget):
                 painter.setPen(QPen(QColor("#38bdf8"), 1.8, Qt.PenStyle.DashLine))
                 painter.setBrush(QColor(56, 189, 248, 22))
                 painter.drawRect(r)
-                if item.kind not in ("text", "pen", "highlighter"):
+                if item.kind not in ("text", "pen", "highlighter", "mosaic_brush"):
                     for hpt in (r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight()):
                         painter.setPen(QPen(QColor("#0f172a"), 1.5))
                         painter.setBrush(QColor("#e0f2fe"))
@@ -458,13 +461,17 @@ class _ImageCanvas(QWidget):
                 painter.drawText(QRectF(bx + 8.0, by, tw - 16.0, th), Qt.AlignmentFlag.AlignVCenter, dim_txt)
 
         # Live preview while dragging a new annotation
-        if self._freehand_points and self.editor.active_tool in ("pen", "highlighter"):
+        if self._freehand_points and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush"):
             tool = self.editor.active_tool
-            color = QColor(self.editor.stroke_color)
-            if tool == "highlighter":
+            if tool == "mosaic_brush":
+                color = QColor(56, 189, 248, 130)
+                pen_w = max(12.0, self.editor.stroke_width * 4.5 * self.zoom)
+            elif tool == "highlighter":
+                color = QColor(self.editor.stroke_color)
                 color.setAlpha(105)
                 pen_w = max(8.0, self.editor.stroke_width * 3.5 * self.zoom)
             else:
+                color = QColor(self.editor.stroke_color)
                 pen_w = max(1.5, self.editor.stroke_width * self.zoom)
             pen = QPen(color, pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
@@ -483,6 +490,10 @@ class _ImageCanvas(QWidget):
 
             if tool == "arrow":
                 painter.drawLine(self.drag_start, self.drag_end)
+            elif tool == "ellipse":
+                painter.drawEllipse(QRect(self.drag_start, self.drag_end).normalized())
+            elif tool == "callout":
+                painter.drawRoundedRect(QRect(self.drag_start, self.drag_end).normalized(), 8, 8)
             else:
                 rect = QRect(self.drag_start, self.drag_end).normalized()
                 painter.drawRect(rect)
@@ -566,7 +577,7 @@ class _ImageCanvas(QWidget):
             self.editor.apply_text_at((bx, by))
             return
 
-        if self.editor.active_tool in ("pen", "highlighter"):
+        if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush"):
             self.editor.set_selected_item(None)
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             self._freehand_points = [(bx, by)]
@@ -777,7 +788,7 @@ class _ImageCanvas(QWidget):
         hit = self.editor.doc.hit_test(rx, ry)
         if hit is not None:
             item = self.editor.doc.items[hit]
-            if item.kind in ("text", "rect_text"):
+            if item.kind in ("text", "rect_text", "callout"):
                 self.editor.edit_annotation_text(hit)
 
 
@@ -894,6 +905,11 @@ class EditorWindow(QMainWindow):
         self._est_size_timer.setInterval(180)
         self._est_size_timer.timeout.connect(self._update_estimated_size)
 
+        self._palette_timer = QTimer(self)
+        self._palette_timer.setSingleShot(True)
+        self._palette_timer.setInterval(260)
+        self._palette_timer.timeout.connect(self._refresh_dominant_palette)
+
         self._child_editors: list["EditorWindow"] = []
         self._themed_icon_buttons: list[tuple[QPushButton, str]] = []
 
@@ -901,10 +917,13 @@ class EditorWindow(QMainWindow):
         self.setMinimumSize(760, 520)
         self._restore_window_geometry(image)
         self._build_ui()
+        self._drop_overlay = DropZoneOverlay(self, "ここに画像ファイルをドロップして開く")
         self._resize_helper = FramelessResizeHelper(self, edge_thickness=6, corner_size=14)
         self._bind_shortcuts()
         self._update_status()
         enable_clear_window(self, mode="acrylic")
+        if bool(self.config.get("editor_auto_fit", False)):
+            QTimer.singleShot(0, self.canvas.fit_to_viewport)
 
     def _restore_window_geometry(self, image: Image.Image) -> None:
         geoms = self.config.get("window_geometries", {})
@@ -934,6 +953,13 @@ class EditorWindow(QMainWindow):
         GlassToast(self, message)
         self.statusBar().showMessage(message, 4000)
 
+    def _update_dirty_indicator(self) -> None:
+        if not hasattr(self, "title_bar"):
+            return
+        dirty = self._dirty_since_export and self.doc.is_modified
+        prefix = "● " if dirty else ""
+        self.title_bar.set_title(f"{prefix}Snipex Editor — {self.app_name}")
+
     def _refresh_canvas(self, mark_dirty: bool = True) -> None:
         if mark_dirty:
             self._dirty_since_export = True
@@ -943,9 +969,12 @@ class EditorWindow(QMainWindow):
         self.canvas.set_image(self._rendered_image)
         if hasattr(self, "title_bar") and hasattr(self.title_bar, "sub_lbl"):
             self.title_bar.sub_lbl.setText(f"{self._rendered_image.width}×{self._rendered_image.height}")
+        self._update_dirty_indicator()
         self._sync_inspector_controls()
         self._update_status()
         self._schedule_size_estimate()
+        if hasattr(self, "_palette_timer"):
+            self._palette_timer.start()
 
     def _sync_inspector_controls(self) -> None:
         self.frame_chk.blockSignals(True)
@@ -1105,24 +1134,28 @@ class EditorWindow(QMainWindow):
 
         self._tool_buttons: dict[str, QPushButton] = {}
         tools = [
-            ("select", "select", "選択"),
-            ("arrow", "arrow", "矢印"),
-            ("rect", "rect", "枠線"),
-            ("pen", "pen", "ペン"),
-            ("highlighter", "highlighter", "蛍光"),
-            ("text", "text", "文字"),
-            ("mosaic", "mosaic", "モザイク"),
-            ("blur", "blur", "ぼかし"),
-            ("black", "blackout", "黒塗り"),
-            ("spotlight", "spotlight", "スポット"),
-            ("crop", "crop", "切抜"),
+            ("select", "select", "選択", "選択・移動・リサイズ"),
+            ("arrow", "arrow", "矢印", "矢印を描画"),
+            ("rect", "rect", "枠", "矩形枠を描画"),
+            ("ellipse", "ellipse", "楕円", "丸囲み・楕円を描画"),
+            ("callout", "callout", "吹出", "吹き出し注釈を描画"),
+            ("pen", "pen", "ペン", "フリーハンドペン"),
+            ("highlighter", "highlighter", "蛍光", "半透明蛍光ペン"),
+            ("text", "text", "文字", "テキストを配置"),
+            ("mosaic", "mosaic", "モザ", "矩形モザイク"),
+            ("mosaic_brush", "mosaic_brush", "塗モザ", "自由塗りモザイクブラシ"),
+            ("blur", "blur", "ぼかし", "矩形ガウスぼかし"),
+            ("black", "blackout", "黒塗", "矩形黒塗り"),
+            ("spotlight", "spotlight", "焦点", "スポットライト強調"),
+            ("crop", "crop", "切抜", "インタラクティブ切り抜き"),
         ]
-        for tid, icon_name, label in tools:
+        for tid, icon_name, label, tip in tools:
             btn = QPushButton(label)
-            btn.setIcon(svg_icon(icon_name, None, 15))
+            btn.setIcon(svg_icon(icon_name, None, 14))
             btn.setIconSize(icon_sz)
             btn.setFixedHeight(28)
             btn.setCheckable(True)
+            btn.setToolTip(tip)
             btn.clicked.connect(lambda _c=False, t=tid: self.select_tool(t))
             tb_lay.addWidget(btn)
             self._tool_buttons[tid] = btn
@@ -1311,6 +1344,14 @@ class EditorWindow(QMainWindow):
         super().resizeEvent(event)
         self._reposition_zoom_pill()
 
+    def _on_section_toggled(self, key: str, collapsed: bool) -> None:
+        cur = list(self.config.get("editor_collapsed_sections", []) or [])
+        if collapsed and key not in cur:
+            cur.append(key)
+        elif not collapsed and key in cur:
+            cur.remove(key)
+        self.config.set("editor_collapsed_sections", cur)
+
     def _build_inspector_panel(self) -> QWidget:
         scroll = QScrollArea()
         scroll.setObjectName("inspectorScroll")
@@ -1322,16 +1363,18 @@ class EditorWindow(QMainWindow):
         panel = QWidget()
         panel.setStyleSheet("background: transparent;")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(10, 10, 12, 10)
-        lay.setSpacing(8)
+        lay.setContentsMargins(10, 8, 12, 10)
+        lay.setSpacing(6)
 
-        def _sec_title(text: str) -> QLabel:
-            lbl = QLabel(text)
-            lbl.setObjectName("sectionTitle")
-            return lbl
+        collapsed_set = set(self.config.get("editor_collapsed_sections", []) or [])
+
+        def _sec(key: str, title: str) -> QVBoxLayout:
+            box = CollapsibleSection(key, title, collapsed=(key in collapsed_set), on_toggled=self._on_section_toggled)
+            lay.addWidget(box)
+            return box.body_layout
 
         # 1. Style & live redaction intensity
-        lay.addWidget(_sec_title("スタイル（選択中注釈にも即反映）"))
+        s_style = _sec("style", "スタイル（選択中注釈にも即反映）")
         style_row = QHBoxLayout()
         style_row.setSpacing(6)
         self.color_btn = QPushButton("色")
@@ -1352,7 +1395,7 @@ class EditorWindow(QMainWindow):
             style_row.addWidget(b)
             self._width_preset_btns[px_val] = b
         style_row.addStretch()
-        lay.addLayout(style_row)
+        s_style.addLayout(style_row)
 
         width_row = QHBoxLayout()
         width_row.setSpacing(8)
@@ -1364,21 +1407,23 @@ class EditorWindow(QMainWindow):
         self.width_slider.setValue(self.stroke_width)
         self.width_slider.valueChanged.connect(self._on_width_preview)
         self.width_slider.sliderReleased.connect(self._commit_width_change)
+        attach_slider_value_bubble(self.width_slider, lambda v: f"{v} px")
         width_row.addWidget(self.width_lbl)
         width_row.addWidget(self.width_slider, 1)
-        lay.addLayout(width_row)
+        s_style.addLayout(width_row)
         self._sync_width_ui(self.stroke_width)
 
         self.intensity_lbl = QLabel(f"モザイク/ぼかし強度: {self.redact_intensity}")
         self.intensity_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
-        lay.addWidget(self.intensity_lbl)
+        s_style.addWidget(self.intensity_lbl)
 
         self.intensity_slider = QSlider(Qt.Orientation.Horizontal)
         self.intensity_slider.setRange(4, 32)
         self.intensity_slider.setValue(self.redact_intensity)
         self.intensity_slider.valueChanged.connect(self._on_intensity_preview)
         self.intensity_slider.sliderReleased.connect(self._commit_intensity_change)
-        lay.addWidget(self.intensity_slider)
+        attach_slider_value_bubble(self.intensity_slider, lambda v: f"強度 {v}")
+        s_style.addWidget(self.intensity_slider)
 
         # Text font size & auto-contrast outline (#1)
         font_row = QHBoxLayout()
@@ -1391,17 +1436,18 @@ class EditorWindow(QMainWindow):
         self.font_slider.setValue(self.font_size)
         self.font_slider.valueChanged.connect(self._on_font_size_preview)
         self.font_slider.sliderReleased.connect(self._commit_font_size_change)
+        attach_slider_value_bubble(self.font_slider, lambda v: f"{v} px")
         font_row.addWidget(self.font_lbl)
         font_row.addWidget(self.font_slider, 1)
-        lay.addLayout(font_row)
+        s_style.addLayout(font_row)
 
         self.text_outline_chk = QCheckBox("テキストに自動コントラスト縁取り")
         self.text_outline_chk.setChecked(self.text_outline)
         self.text_outline_chk.toggled.connect(self._on_text_outline_toggled)
-        lay.addWidget(self.text_outline_chk)
+        s_style.addWidget(self.text_outline_chk)
 
         # 1.5 Non-destructive Image Quality Enhancement & Style Presets (#4)
-        lay.addWidget(_sec_title("加工スタイル・画質補正（非破壊）"))
+        s_enh = _sec("enhance", "加工スタイル・画質補正（非破壊）")
         sp_row = QHBoxLayout()
         sp_row.setSpacing(4)
         self.style_preset_combo = QComboBox()
@@ -1432,7 +1478,7 @@ class EditorWindow(QMainWindow):
         sp_row.addWidget(btn_sp_apply)
         sp_row.addWidget(btn_sp_save)
         sp_row.addWidget(btn_sp_del)
-        lay.addLayout(sp_row)
+        s_enh.addLayout(sp_row)
         enh_top = QHBoxLayout()
         enh_top.setSpacing(5)
         self.btn_auto_enhance = QPushButton("✨ 自動補正")
@@ -1447,9 +1493,9 @@ class EditorWindow(QMainWindow):
         btn_enh_reset.clicked.connect(self._reset_enhance)
         enh_top.addWidget(self.btn_auto_enhance, 1)
         enh_top.addWidget(btn_enh_reset)
-        lay.addLayout(enh_top)
+        s_enh.addLayout(enh_top)
 
-        def _make_slider_row(label_text: str, lo: int, hi: int, val: int, on_preview, on_commit):
+        def _make_slider_row(target_lay, label_text: str, lo: int, hi: int, val: int, on_preview, on_commit, unit: str = ""):
             row = QHBoxLayout()
             row.setSpacing(6)
             lbl = QLabel(label_text)
@@ -1460,38 +1506,43 @@ class EditorWindow(QMainWindow):
             sl.setValue(val)
             sl.valueChanged.connect(on_preview)
             sl.sliderReleased.connect(on_commit)
+            attach_slider_value_bubble(sl, lambda v, u=unit: f"{v}{u}")
             row.addWidget(lbl)
             row.addWidget(sl, 1)
-            lay.addLayout(row)
+            target_lay.addLayout(row)
             return lbl, sl
 
         self.enh_bright_lbl, self.enh_bright_slider = _make_slider_row(
-            "明るさ: 100%", 50, 150, 100,
+            s_enh, "明るさ: 100%", 50, 150, 100,
             lambda v: self._on_enhance_preview("brightness", v),
             lambda: self._commit_enhance_slider("brightness"),
+            unit="%",
         )
         self.enh_contrast_lbl, self.enh_contrast_slider = _make_slider_row(
-            "コントラスト: 100%", 50, 150, 100,
+            s_enh, "コントラスト: 100%", 50, 150, 100,
             lambda v: self._on_enhance_preview("contrast", v),
             lambda: self._commit_enhance_slider("contrast"),
+            unit="%",
         )
         self.enh_sat_lbl, self.enh_sat_slider = _make_slider_row(
-            "彩度: 100%", 0, 180, 100,
+            s_enh, "彩度: 100%", 0, 180, 100,
             lambda v: self._on_enhance_preview("saturation", v),
             lambda: self._commit_enhance_slider("saturation"),
+            unit="%",
         )
         self.enh_sharp_lbl, self.enh_sharp_slider = _make_slider_row(
-            "シャープ: 100%", 50, 250, 100,
+            s_enh, "シャープ: 100%", 50, 250, 100,
             lambda v: self._on_enhance_preview("sharpness", v),
             lambda: self._commit_enhance_slider("sharpness"),
+            unit="%",
         )
 
         # 2. Non-destructive gradient / blur frame with visual swatch chips
-        lay.addWidget(_sec_title("背景フレーム装飾（非破壊）"))
+        s_frame = _sec("frame", "背景フレーム装飾（非破壊）")
         self.frame_chk = QCheckBox("グラデーション背景＋角丸・影")
         self.frame_chk.setChecked(False)
         self.frame_chk.toggled.connect(self._on_frame_changed)
-        lay.addWidget(self.frame_chk)
+        s_frame.addWidget(self.frame_chk)
 
         swatch_grid = QGridLayout()
         swatch_grid.setSpacing(5)
@@ -1501,11 +1552,12 @@ class EditorWindow(QMainWindow):
             btn.setCheckable(True)
             btn.setMinimumWidth(0)
             btn.setFixedHeight(24)
-            btn.setToolTip(name)
+            btn.setToolTip(f"{name} (#{c1[0]:02X}{c1[1]:02X}{c1[2]:02X} → #{c2[0]:02X}{c2[1]:02X}{c2[2]:02X})")
             btn.setStyleSheet(
                 f"QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
                 f"stop:0 rgb({c1[0]},{c1[1]},{c1[2]}), stop:1 rgb({c2[0]},{c2[1]},{c2[2]})); "
-                f"border: 1.5px solid rgba(255,255,255,70); border-radius: 7px; padding: 0; }}"
+                f"border: 1.5px solid rgba(255,255,255,75); border-radius: 7px; padding: 0; }}"
+                f"QPushButton:hover {{ border: 2px solid #bae6fd; }}"
                 f"QPushButton:checked {{ border: 2.5px solid #ffffff; }}"
             )
             btn.clicked.connect(lambda _c=False, n=name: self._on_swatch_clicked(n))
@@ -1521,7 +1573,7 @@ class EditorWindow(QMainWindow):
         self._refresh_custom_grad_btn()
         self.btn_custom_grad.clicked.connect(self._pick_custom_gradient)
         swatch_grid.addWidget(self.btn_custom_grad, 1, 3)
-        lay.addLayout(swatch_grid)
+        s_frame.addLayout(swatch_grid)
 
         # Blurred screenshot backdrop + aspect fit + border
         bg_row = QHBoxLayout()
@@ -1548,20 +1600,22 @@ class EditorWindow(QMainWindow):
         bg_row.addWidget(self.btn_blur_bg, 1)
         bg_row.addWidget(self.frame_aspect_combo, 1)
         bg_row.addWidget(self.frame_border_chk)
-        lay.addLayout(bg_row)
+        s_frame.addLayout(bg_row)
 
         self.frame_pad_lbl, self.frame_pad_slider = _make_slider_row(
-            "余白: 48", 0, 120, 48,
+            s_frame, "余白: 48", 0, 120, 48,
             lambda v: self._on_frame_slider_preview("frame_padding", v),
             lambda: self._commit_frame_slider("frame_padding"),
+            unit="px",
         )
         self.frame_rad_lbl, self.frame_rad_slider = _make_slider_row(
-            "角丸: 14", 0, 40, 14,
+            s_frame, "角丸: 14", 0, 40, 14,
             lambda v: self._on_frame_slider_preview("frame_radius", v),
             lambda: self._commit_frame_slider("frame_radius"),
+            unit="px",
         )
         self.frame_shd_lbl, self.frame_shd_slider = _make_slider_row(
-            "影: 24", 0, 48, 24,
+            s_frame, "影: 24", 0, 48, 24,
             lambda v: self._on_frame_slider_preview("frame_shadow", v),
             lambda: self._commit_frame_slider("frame_shadow"),
         )
@@ -1577,10 +1631,10 @@ class EditorWindow(QMainWindow):
         self.watermark_edit.editingFinished.connect(self._on_watermark_text_committed)
         wm_row.addWidget(self.watermark_chk)
         wm_row.addWidget(self.watermark_edit, 1)
-        lay.addLayout(wm_row)
+        s_frame.addLayout(wm_row)
 
-        # 3. Transform, Trim & Smart OCR/QR
-        lay.addWidget(_sec_title("編集・回転・OCR・保護"))
+        # 3. Transform, Trim, Canvas Expand & Smart OCR/QR
+        s_edit = _sec("edit_ocr", "編集・回転・OCR・保護")
 
         # Non-destructive Rotate & Flip (#15)
         tf_row = QHBoxLayout()
@@ -1600,11 +1654,26 @@ class EditorWindow(QMainWindow):
             tb_btn.clicked.connect(slot)
             tf_row.addWidget(tb_btn)
             self._themed_icon_buttons.append((tb_btn, icon_name))
-        lay.addLayout(tf_row)
-        btn_autotrim = QPushButton("単色余白を自動トリム")
+        s_edit.addLayout(tf_row)
+
+        trim_exp_row = QHBoxLayout()
+        trim_exp_row.setSpacing(4)
+        btn_autotrim = QPushButton("余白トリム")
         btn_autotrim.setIcon(svg_icon("trim"))
+        btn_autotrim.setStyleSheet("QPushButton { padding: 5px 6px; font-size: 11.5px; }")
+        btn_autotrim.setToolTip("周囲の単色余白を自動で切り落とす")
         btn_autotrim.clicked.connect(self.run_auto_trim)
-        lay.addWidget(btn_autotrim)
+
+        btn_expand = QPushButton("余白拡張")
+        btn_expand.setIcon(svg_icon("expand"))
+        btn_expand.setStyleSheet("QPushButton { padding: 5px 6px; font-size: 11.5px; }")
+        btn_expand.setToolTip("上下左右に40pxの余白を追加して吹き出し等のスペースを広げる")
+        btn_expand.clicked.connect(self.run_expand_canvas)
+        self._themed_icon_buttons.append((btn_expand, "expand"))
+
+        trim_exp_row.addWidget(btn_autotrim, 1)
+        trim_exp_row.addWidget(btn_expand, 1)
+        s_edit.addLayout(trim_exp_row)
 
         ocr_lang_row = QHBoxLayout()
         ocr_lang_row.addWidget(QLabel("OCR言語:"))
@@ -1622,12 +1691,12 @@ class EditorWindow(QMainWindow):
             lambda: self.config.set("ocr_language", self.ocr_lang_combo.currentData())
         )
         ocr_lang_row.addWidget(self.ocr_lang_combo, 1)
-        lay.addLayout(ocr_lang_row)
+        s_edit.addLayout(ocr_lang_row)
 
         self.btn_auto_redact = QPushButton("自動機密マスク (OCR)")
         self.btn_auto_redact.setIcon(svg_icon("shield"))
         self.btn_auto_redact.clicked.connect(self.run_auto_redact)
-        lay.addWidget(self.btn_auto_redact)
+        s_edit.addWidget(self.btn_auto_redact)
 
         ocr_qr_row = QHBoxLayout()
         self.btn_ocr = QPushButton("OCR / 表")
@@ -1640,18 +1709,20 @@ class EditorWindow(QMainWindow):
 
         ocr_qr_row.addWidget(self.btn_ocr)
         ocr_qr_row.addWidget(btn_qr)
-        lay.addLayout(ocr_qr_row)
+        s_edit.addLayout(ocr_qr_row)
 
         # Extracted Dominant Color Palette (#17)
-        lay.addWidget(_sec_title("主要カラーパレット (クリックでコピー)"))
+        pal_lbl = QLabel("主要カラーパレット (クリックでコピー)")
+        pal_lbl.setStyleSheet("font-size: 10.5px; color: #94a3b8; border: none; background: transparent;")
+        s_edit.addWidget(pal_lbl)
         self._palette_row = QHBoxLayout()
         self._palette_row.setSpacing(4)
         self._palette_buttons: list[QPushButton] = []
-        lay.addLayout(self._palette_row)
+        s_edit.addLayout(self._palette_row)
         self._refresh_dominant_palette()
 
         # 4. Export & Compression
-        lay.addWidget(_sec_title("圧縮プリセット・出力"))
+        s_exp = _sec("export", "圧縮プリセット・出力")
         self.preset_combo = QComboBox()
         self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
         self.preset_combo.setMinimumContentsLength(8)
@@ -1663,17 +1734,17 @@ class EditorWindow(QMainWindow):
         if idx >= 0:
             self.preset_combo.setCurrentIndex(idx)
         self.preset_combo.currentIndexChanged.connect(self._on_export_preset_changed)
-        lay.addWidget(self.preset_combo)
+        s_exp.addWidget(self.preset_combo)
 
         self.est_size_lbl = QLabel("推定サイズ: 計算中...")
         self.est_size_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; border: none; background: transparent;")
-        lay.addWidget(self.est_size_lbl)
+        s_exp.addWidget(self.est_size_lbl)
 
         btn_copy_preset = QPushButton("圧縮してコピー")
         btn_copy_preset.setIcon(svg_icon("copy"))
         btn_copy_preset.setObjectName("primaryBtn")
         btn_copy_preset.clicked.connect(self.copy_with_preset)
-        lay.addWidget(btn_copy_preset)
+        s_exp.addWidget(btn_copy_preset)
 
         save_row = QHBoxLayout()
         save_row.setSpacing(4)
@@ -1698,7 +1769,7 @@ class EditorWindow(QMainWindow):
         save_row.addWidget(btn_save, 1)
         save_row.addWidget(btn_save_as, 1)
         save_row.addWidget(btn_open_dir)
-        lay.addLayout(save_row)
+        s_exp.addLayout(save_row)
 
         lay.addStretch()
         scroll.setWidget(panel)
@@ -2170,9 +2241,18 @@ class EditorWindow(QMainWindow):
                     ".png", ".jpg", ".jpeg", ".webp", ".bmp",
                 ):
                     event.acceptProposedAction()
+                    if hasattr(self, "_drop_overlay"):
+                        self._drop_overlay.show_over_parent()
                     return
 
+    def dragLeaveEvent(self, event) -> None:
+        if hasattr(self, "_drop_overlay"):
+            self._drop_overlay.hide()
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event: QDropEvent) -> None:
+        if hasattr(self, "_drop_overlay"):
+            self._drop_overlay.hide()
         for url in event.mimeData().urls():
             if not url.isLocalFile():
                 continue
@@ -2263,6 +2343,7 @@ class EditorWindow(QMainWindow):
                 return
         self._ocr_pulse_timer.stop()
         self._est_size_timer.stop()
+        self._palette_timer.stop()
         if self._ocr_thread is not None and self._ocr_thread.isRunning():
             self._ocr_thread.quit()
             self._ocr_thread.wait(3000)
@@ -2378,10 +2459,13 @@ class EditorWindow(QMainWindow):
             "select": "選択",
             "arrow": "矢印",
             "rect": "枠線",
+            "ellipse": "楕円",
+            "callout": "吹き出し",
             "pen": "ペン",
             "highlighter": "蛍光ペン",
             "text": "テキスト",
             "mosaic": "モザイク",
+            "mosaic_brush": "塗モザイク",
             "blur": "ぼかし",
             "black": "黒塗り",
             "spotlight": "スポット",
@@ -2473,6 +2557,7 @@ class EditorWindow(QMainWindow):
             y1=max(ys),
             color=self.stroke_color,
             width=self.stroke_width,
+            intensity=self.redact_intensity,
             points=points,
         )
         idx = self.doc.add_item(item)
@@ -2490,6 +2575,11 @@ class EditorWindow(QMainWindow):
             text, ok = QInputDialog.getMultiLineText(self, "枠＋太字テキスト", "ラベルテキスト:")
             if ok:
                 text_val = text.strip()
+        elif tool == "callout":
+            text, ok = QInputDialog.getMultiLineText(self, "吹き出しテキスト", "吹き出しの内容:")
+            if not ok:
+                return
+            text_val = text.strip()
 
         item = AnnotationItem(
             kind=tool,
@@ -2517,6 +2607,11 @@ class EditorWindow(QMainWindow):
         else:
             self._toast("トリム可能な単色余白は見つかりませんでした")
 
+    def run_expand_canvas(self) -> None:
+        self.doc.expand_canvas(40)
+        self._refresh_canvas()
+        self._toast("キャンバス余白を上下左右に +40px 拡張しました（Ctrl+Z で元に戻せます）")
+
     def _tick_ocr_pulse(self) -> None:
         self._ocr_pulse_step = (self._ocr_pulse_step + 1) % 4
         dots = "." * (self._ocr_pulse_step % 3 + 1)
@@ -2531,6 +2626,7 @@ class EditorWindow(QMainWindow):
     def _start_async_ocr(self, task_kind: str) -> None:
         self._ocr_pulse_timer.stop()
         self._est_size_timer.stop()
+        self._palette_timer.stop()
         if self._ocr_thread is not None and self._ocr_thread.isRunning():
             return
         self.btn_ocr.setEnabled(False)
@@ -2638,6 +2734,7 @@ class EditorWindow(QMainWindow):
     def copy_raw_image(self) -> None:
         QApplication.clipboard().setPixmap(pil_to_qpixmap(self.current_image))
         self._dirty_since_export = False
+        self._update_dirty_indicator()
         self._toast("原寸画像をクリップボードにコピーしました")
 
     def copy_with_preset(self) -> None:
@@ -2679,6 +2776,7 @@ class EditorWindow(QMainWindow):
         QApplication.clipboard().setMimeData(mime)
 
         self._dirty_since_export = False
+        self._update_dirty_indicator()
         kb = len(data) / 1024.0
         size_str = f"{kb:.1f} KB" if kb < 1024 else f"{kb / 1024.0:.2f} MB"
         self._toast(f"圧縮コピー完了: {resized.width}×{resized.height} ({ext.upper()}, {size_str})")
@@ -2703,6 +2801,7 @@ class EditorWindow(QMainWindow):
             return
         self._last_saved_path = out_path
         self._dirty_since_export = False
+        self._update_dirty_indicator()
         kb = len(data) / 1024.0
         self._toast(f"保存完了: {out_path.name} ({kb:.1f} KB)")
 
@@ -2725,4 +2824,5 @@ class EditorWindow(QMainWindow):
             return
         self._last_saved_path = p
         self._dirty_since_export = False
+        self._update_dirty_indicator()
         self._toast(f"保存完了: {p.name}")
