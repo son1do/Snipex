@@ -1258,7 +1258,7 @@ class EditorWindow(QMainWindow):
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
-        scroll.setFixedWidth(284)
+        scroll.setFixedWidth(296)
         scroll.setStyleSheet(
             "QScrollArea { background-color: rgba(255, 255, 255, 8); "
             "border-left: 1px solid rgba(255, 255, 255, 40); }"
@@ -1267,8 +1267,8 @@ class EditorWindow(QMainWindow):
         panel = QWidget()
         panel.setStyleSheet("background: transparent;")
         lay = QVBoxLayout(panel)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(9)
+        lay.setContentsMargins(10, 10, 12, 10)
+        lay.setSpacing(8)
 
         def _sec_title(text: str) -> QLabel:
             lbl = QLabel(text)
@@ -1358,6 +1358,7 @@ class EditorWindow(QMainWindow):
         for idx, (name, (c1, c2)) in enumerate(GRADIENT_PRESETS.items()):
             btn = QPushButton("")
             btn.setCheckable(True)
+            btn.setMinimumWidth(0)
             btn.setFixedHeight(24)
             btn.setToolTip(name)
             btn.setStyleSheet(
@@ -1373,6 +1374,7 @@ class EditorWindow(QMainWindow):
         # Custom 2-color gradient swatch button in 8th slot (#24)
         self.btn_custom_grad = QPushButton("2色")
         self.btn_custom_grad.setCheckable(True)
+        self.btn_custom_grad.setMinimumWidth(0)
         self.btn_custom_grad.setFixedHeight(24)
         self.btn_custom_grad.setToolTip("カスタム2色グラデーションを選択")
         self._refresh_custom_grad_btn()
@@ -1408,6 +1410,7 @@ class EditorWindow(QMainWindow):
             tb_btn = QPushButton("")
             tb_btn.setIcon(svg_icon(icon_name, None, 15))
             tb_btn.setIconSize(QSize(15, 15))
+            tb_btn.setMinimumWidth(0)
             tb_btn.setFixedHeight(28)
             tb_btn.setToolTip(tip)
             tb_btn.clicked.connect(slot)
@@ -1422,6 +1425,8 @@ class EditorWindow(QMainWindow):
         ocr_lang_row = QHBoxLayout()
         ocr_lang_row.addWidget(QLabel("OCR言語:"))
         self.ocr_lang_combo = QComboBox()
+        self.ocr_lang_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.ocr_lang_combo.setMinimumContentsLength(6)
         self.ocr_lang_combo.addItem("自動 (OS設定)", "auto")
         self.ocr_lang_combo.addItem("日本語 (ja-JP)", "ja-JP")
         self.ocr_lang_combo.addItem("英語 (en-US)", "en-US")
@@ -1456,6 +1461,8 @@ class EditorWindow(QMainWindow):
         # 4. Export & Compression
         lay.addWidget(_sec_title("圧縮プリセット・出力"))
         self.preset_combo = QComboBox()
+        self.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.preset_combo.setMinimumContentsLength(8)
         presets = self.config.get("export_presets", {})
         for key, info in presets.items():
             self.preset_combo.addItem(info.get("label", key), key)
@@ -1477,23 +1484,27 @@ class EditorWindow(QMainWindow):
         lay.addWidget(btn_copy_preset)
 
         save_row = QHBoxLayout()
+        save_row.setSpacing(4)
         btn_save = QPushButton("自動保存")
         btn_save.setIcon(svg_icon("save"))
+        btn_save.setStyleSheet("QPushButton { padding: 5px 8px; font-size: 12px; }")
         btn_save.clicked.connect(self.save_auto)
 
         btn_save_as = QPushButton("別名保存...")
+        btn_save_as.setStyleSheet("QPushButton { padding: 5px 8px; font-size: 12px; }")
         btn_save_as.clicked.connect(self.save_as)
 
         btn_open_dir = QPushButton("")
         btn_open_dir.setIcon(svg_icon("folder", None, 15))
         btn_open_dir.setIconSize(QSize(15, 15))
-        btn_open_dir.setFixedSize(32, 30)
+        btn_open_dir.setFixedSize(30, 30)
+        btn_open_dir.setStyleSheet("QPushButton { padding: 0; }")
         btn_open_dir.setToolTip("保存先フォルダを開く")
         btn_open_dir.clicked.connect(self.open_save_folder)
         self._themed_icon_buttons.append((btn_open_dir, "folder"))
 
-        save_row.addWidget(btn_save)
-        save_row.addWidget(btn_save_as)
+        save_row.addWidget(btn_save, 1)
+        save_row.addWidget(btn_save_as, 1)
         save_row.addWidget(btn_open_dir)
         lay.addLayout(save_row)
 
