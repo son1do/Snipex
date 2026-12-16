@@ -59,14 +59,14 @@ jobs:
 
       - name: Checkout repository
         if: steps.check_secret.outputs.enabled == 'true' && steps.check_dup.outputs.skip == 'false'
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
 
       - name: Setup Python
         if: steps.check_secret.outputs.enabled == 'true' && steps.check_dup.outputs.skip == 'false'
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip

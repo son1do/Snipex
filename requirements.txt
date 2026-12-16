@@ -1,6 +1,6 @@
-PySide6>=6.7.0
+PySide6>=6.12.1
 Pillow>=10.3.0
-numpy>=1.26.0
+numpy>=2.5.5
 opencv-python-headless>=4.9.0
 mss>=9.0.1
 comtypes>=1.4.0
@@ -9,6 +9,8 @@ winrt-Windows.Foundation>=2.1.0
 winrt-Windows.Foundation.Collections>=2.1.0
 winrt-Windows.Globalization>=4!10.0.28000.3231
 winrt-Windows.Graphics.Imaging>=2.1.0
+winrt-Windows.Globalization>=2.1.0
+winrt-Windows.Graphics.Imaging>=4!10.0.28000.3231
 winrt-Windows.Media.Ocr>=2.1.0
 winrt-Windows.Storage.Streams>=2.1.0
 pyinstaller>=6.6.0
