@@ -84,7 +84,12 @@ from ..qr_decoder import decode_qr_codes
 from ..win32_utils import Rect
 from .icons import svg_icon
 from .theme import enable_clear_window, pil_to_qpixmap
-from .widgets import GlassTitleBar, GlassToast, handle_frameless_resize_native_event
+from .widgets import (
+    FramelessResizeHelper,
+    GlassTitleBar,
+    GlassToast,
+    handle_frameless_resize_native_event,
+)
 
 # Backward-compatible alias used by tests
 _load_pil_font = load_pil_font
@@ -889,8 +894,10 @@ class EditorWindow(QMainWindow):
         self._themed_icon_buttons: list[tuple[QPushButton, str]] = []
 
         self.setWindowTitle(f"Snipex Editor - {app_name}")
+        self.setMinimumSize(760, 520)
         self._restore_window_geometry(image)
         self._build_ui()
+        self._resize_helper = FramelessResizeHelper(self, edge_thickness=6, corner_size=14)
         self._bind_shortcuts()
         self._update_status()
         enable_clear_window(self, mode="acrylic")
@@ -1210,7 +1217,7 @@ class EditorWindow(QMainWindow):
         root_v.addLayout(body_h, 1)
 
         self._status_bar = QStatusBar()
-        self._status_bar.setSizeGripEnabled(False)
+        self._status_bar.setSizeGripEnabled(True)
         self._chip_size = QLabel("")
         self._chip_zoom = QLabel("")
         self._chip_tool = QLabel("")

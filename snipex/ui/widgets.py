@@ -3,7 +3,7 @@ from __future__ import annotations
 import ctypes
 from ctypes import wintypes
 
-from PySide6.QtCore import QPointF, QPropertyAnimation, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QPointF, QPropertyAnimation, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
     QGraphicsOpacityEffect,
@@ -229,3 +229,121 @@ class GlassToast(QLabel):
         self._anim.setEndValue(0.0)
         self._anim.finished.connect(self.deleteLater)
         self._anim.start()
+
+
+class _ResizeEdgeHandle(QWidget):
+    """Invisible edge/corner grip that invokes native Qt6 startSystemResize (with manual fallback)."""
+
+    def __init__(
+        self,
+        win: QWidget,
+        edges: Qt.Edge,
+        cursor: Qt.CursorShape,
+    ) -> None:
+        super().__init__(win)
+        self._win = win
+        self._edges = edges
+        self._dragging = False
+        self._start_global: QPointF | None = None
+        self._start_geom: QRect | None = None
+        self.setCursor(cursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setStyleSheet("background: transparent;")
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton or self._win.isMaximized():
+            return
+        handle = self._win.windowHandle()
+        if handle is not None and handle.startSystemResize(self._edges):
+            event.accept()
+            return
+        # Manual fallback if platform window handle rejects startSystemResize
+        self._dragging = True
+        self._start_global = event.globalPosition()
+        self._start_geom = QRect(self._win.geometry())
+        event.accept()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if not self._dragging or self._start_global is None or self._start_geom is None:
+            return
+        delta = event.globalPosition() - self._start_global
+        dx, dy = int(delta.x()), int(delta.y())
+        g = QRect(self._start_geom)
+        min_w = max(320, self._win.minimumWidth())
+        min_h = max(240, self._win.minimumHeight())
+        if self._edges & Qt.Edge.LeftEdge:
+            new_l = min(g.right() - min_w + 1, g.left() + dx)
+            g.setLeft(new_l)
+        if self._edges & Qt.Edge.RightEdge:
+            g.setRight(max(g.left() + min_w - 1, g.right() + dx))
+        if self._edges & Qt.Edge.TopEdge:
+            new_t = min(g.bottom() - min_h + 1, g.top() + dy)
+            g.setTop(new_t)
+        if self._edges & Qt.Edge.BottomEdge:
+            g.setBottom(max(g.top() + min_h - 1, g.bottom() + dy))
+        self._win.setGeometry(g)
+        event.accept()
+
+    def mouseReleaseEvent(self, _event: QMouseEvent) -> None:
+        self._dragging = False
+        self._start_global = None
+        self._start_geom = None
+
+
+class FramelessResizeHelper(QObject):
+    """Attaches 4 edge + 4 corner invisible resize grips to any frameless QWidget/QMainWindow."""
+
+    def __init__(self, win: QWidget, edge_thickness: int = 6, corner_size: int = 12) -> None:
+        super().__init__(win)
+        self._win = win
+        self._edge = max(4, int(edge_thickness))
+        self._corner = max(8, int(corner_size))
+
+        self._handles: dict[str, _ResizeEdgeHandle] = {
+            "l": _ResizeEdgeHandle(win, Qt.Edge.LeftEdge, Qt.CursorShape.SizeHorCursor),
+            "r": _ResizeEdgeHandle(win, Qt.Edge.RightEdge, Qt.CursorShape.SizeHorCursor),
+            "t": _ResizeEdgeHandle(win, Qt.Edge.TopEdge, Qt.CursorShape.SizeVerCursor),
+            "b": _ResizeEdgeHandle(win, Qt.Edge.BottomEdge, Qt.CursorShape.SizeVerCursor),
+            "tl": _ResizeEdgeHandle(win, Qt.Edge.TopEdge | Qt.Edge.LeftEdge, Qt.CursorShape.SizeFDiagCursor),
+            "tr": _ResizeEdgeHandle(win, Qt.Edge.TopEdge | Qt.Edge.RightEdge, Qt.CursorShape.SizeBDiagCursor),
+            "bl": _ResizeEdgeHandle(win, Qt.Edge.BottomEdge | Qt.Edge.LeftEdge, Qt.CursorShape.SizeBDiagCursor),
+            "br": _ResizeEdgeHandle(win, Qt.Edge.BottomEdge | Qt.Edge.RightEdge, Qt.CursorShape.SizeFDiagCursor),
+        }
+        win.installEventFilter(self)
+        self.update_geometry()
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self._win and event.type() in (
+            QEvent.Type.Resize,
+            QEvent.Type.Show,
+            QEvent.Type.WindowStateChange,
+        ):
+            self.update_geometry()
+        return False
+
+    def update_geometry(self) -> None:
+        w, h = self._win.width(), self._win.height()
+        if w <= 0 or h <= 0 or self._win.isMaximized():
+            for hd in self._handles.values():
+                hd.hide()
+            return
+
+        e = self._edge
+        c = self._corner
+        tr_c = min(8, c)  # Keep top-right corner clear of title-bar close button
+        br_c = max(16, c)  # Generous bottom-right corner grip
+        geom_map = {
+            "l": QRect(0, c, e, max(1, h - c * 2)),
+            "r": QRect(w - e, tr_c, e, max(1, h - tr_c - br_c)),
+            "t": QRect(c, 0, max(1, w - c - tr_c), e),
+            "b": QRect(c, h - e, max(1, w - c - br_c), e),
+            "tl": QRect(0, 0, c, c),
+            "tr": QRect(w - tr_c, 0, tr_c, tr_c),
+            "bl": QRect(0, h - c, c, c),
+            "br": QRect(w - br_c, h - br_c, br_c, br_c),
+        }
+        for key, rect in geom_map.items():
+            hd = self._handles[key]
+            hd.setGeometry(rect)
+            hd.show()
+            hd.raise_()
