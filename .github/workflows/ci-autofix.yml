@@ -1,0 +1,199 @@
+name: CI Auto-Fix (Gemini)
+
+on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: ci-autofix-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  autofix:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    # Fork 経由のシークレット参照や無限ループ (autofix/*) を厳格に遮断
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'failure' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_branch == 'main' &&
+       !startsWith(github.event.workflow_run.head_branch, 'autofix/'))
+    steps:
+      - name: Check GEMINI_API_KEY secret
+        id: check_secret
+        shell: bash
+        env:
+          HAS_KEY: ${{ secrets.GEMINI_API_KEY != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::notice::GEMINI_API_KEY secret is not configured; skipping CI Auto-Fix."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check existing open Auto-Fix PR
+        id: check_dup
+        if: steps.check_secret.outputs.enabled == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          EXISTING_URL="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --search "head:autofix/ci-" --json url --jq '.[0].url // empty')"
+          if [ -n "$EXISTING_URL" ]; then
+            echo "::notice::An open CI Auto-Fix PR already exists ($EXISTING_URL); skipping duplicate run."
+            echo "### ⏭️ CI Auto-Fix スキップ（重複 PR 防止）" >> "$GITHUB_STEP_SUMMARY"
+            echo "既存の未マージ自動修復 PR があるため新規作成を見送りました: ${EXISTING_URL}" >> "$GITHUB_STEP_SUMMARY"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout repository
+        if: steps.check_secret.outputs.enabled == 'true' && steps.check_dup.outputs.skip == 'false'
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Setup Python
+        if: steps.check_secret.outputs.enabled == 'true' && steps.check_dup.outputs.skip == 'false'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies and temporary google-genai SDK
+        if: steps.check_secret.outputs.enabled == 'true' && steps.check_dup.outputs.skip == 'false'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install google-genai
+
+      - name: Run Gemini CI Auto-Fix & full verification
+        id: autofix
+        continue-on-error: true
+        if: steps.check_secret.outputs.enabled == 'true' && steps.check_dup.outputs.skip == 'false'
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_AUTOFIX_MODEL || 'gemini-2.5-flash' }}
+          QT_QPA_PLATFORM: offscreen
+        run: python scripts/ci_autofix.py
+
+      - name: Create autofix branch, Pull Request, and request review
+        id: pr
+        if: steps.autofix.outputs.fixed == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMIT_MSG: ${{ steps.autofix.outputs.commit_message }}
+          FIX_REASON: ${{ steps.autofix.outputs.reason }}
+          TOUCHED_FILES: ${{ steps.autofix.outputs.touched_files }}
+          VERIFIED_STEPS: ${{ steps.autofix.outputs.verified_steps }}
+          CUSTOM_REVIEWER: ${{ vars.AUTOFIX_REVIEWER }}
+          REPO_OWNER: ${{ github.repository_owner }}
+          REPO_OWNER_TYPE: ${{ github.event.repository.owner.type }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          BRANCH="autofix/ci-${GITHUB_RUN_ID}"
+          git config user.name "ci-autofix[bot]"
+          git config user.email "ci-autofix@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add -A
+          git commit -m "$COMMIT_MSG"
+          git push -u origin "$BRANCH"
+
+          REVIEWER="$CUSTOM_REVIEWER"
+          if [ -z "$REVIEWER" ]; then
+            if [ "$REPO_OWNER_TYPE" != "Organization" ] && [ -n "$REPO_OWNER" ]; then
+              REVIEWER="$REPO_OWNER"
+            elif [[ "$ACTOR" != *"[bot]"* ]]; then
+              REVIEWER="$ACTOR"
+            fi
+          fi
+
+          gh label create "autofix" --color "0E8A16" --description "Automated CI repair PR" 2>/dev/null || true
+
+          REVIEWER_ARGS=()
+          if [ -n "$REVIEWER" ]; then
+            IFS=',' read -ra REVIEWERS <<< "$REVIEWER"
+            for r in "${REVIEWERS[@]}"; do
+              r_trimmed="$(echo "$r" | xargs)"
+              if [ -n "$r_trimmed" ]; then
+                REVIEWER_ARGS+=(--reviewer "$r_trimmed")
+              fi
+            done
+          fi
+
+          PR_BODY="$(printf '%s\n' \
+            "### 🩹 Gemini CI 自動修復 PR" \
+            "" \
+            "- **修正概要**: ${FIX_REASON}" \
+            "- **変更ファイル**: ${TOUCHED_FILES}" \
+            "- **通過した検証**: ${VERIFIED_STEPS}" \
+            "- **レビュー依頼**: ${REVIEWER:-未指定}" \
+            "- **実行ログ**: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
+            "" \
+            "> [!NOTE]" \
+            "> \`GITHUB_TOKEN\` で作成された PR では GitHub Actions の仕様上、通常の CI ワークフローが自動起動しません。必要に応じて手動実行または PR の Close → Reopen で確認してください。")"
+
+          PR_URL="$(gh pr create \
+            --base "main" \
+            --head "$BRANCH" \
+            --label "autofix" \
+            "${REVIEWER_ARGS[@]}" \
+            --title "🩹 CI Auto-Fix: ${COMMIT_MSG}" \
+            --body "$PR_BODY")"
+
+          if [ -n "$REVIEWER" ]; then
+            gh pr edit "$PR_URL" --add-reviewer "$REVIEWER" || true
+          fi
+          echo "url=$PR_URL" >> "$GITHUB_OUTPUT"
+          echo "reviewer=${REVIEWER:-未指定}" >> "$GITHUB_OUTPUT"
+
+      - name: Notify Discord on Auto-Fix result
+        if: always() && steps.check_secret.outputs.enabled == 'true' && steps.check_dup.outputs.skip == 'false'
+        shell: bash
+        env:
+          DISCORD_CI_WEBHOOK_URL: ${{ secrets.DISCORD_CI_WEBHOOK_URL }}
+          PR_URL: ${{ steps.pr.outputs.url }}
+          REVIEWER: ${{ steps.pr.outputs.reviewer }}
+          COMMIT_MSG: ${{ steps.autofix.outputs.commit_message }}
+          FIX_REASON: ${{ steps.autofix.outputs.reason }}
+          FAILURE_SUMMARY: ${{ steps.autofix.outputs.failure_summary }}
+          AUTOFIX_OUTCOME: ${{ steps.autofix.outcome }}
+        run: |
+          if [ -z "$DISCORD_CI_WEBHOOK_URL" ]; then
+            exit 0
+          fi
+          RUN_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          if [ -n "$PR_URL" ]; then
+            PAYLOAD="$(jq -n \
+              --arg title "🩹 CI 自動修復 PR を作成＆レビュー依頼しました" \
+              --arg desc "${FIX_REASON}\n\n**コミット**: \`${COMMIT_MSG}\`\n**レビュー依頼先**: \`${REVIEWER}\`\n[Pull Request を開く](${PR_URL})" \
+              '{ embeds: [{ title: $title, description: $desc, color: 2278750 }] }')"
+          elif [ "$AUTOFIX_OUTCOME" = "failure" ]; then
+            PAYLOAD="$(jq -n \
+              --arg title "❌ CI 自動修復に失敗しました（手動確認が必要）" \
+              --arg desc "${FAILURE_SUMMARY:-自動修復の検証を通過できませんでした}\n\n[実行ログを確認する](${RUN_URL})" \
+              '{ embeds: [{ title: $title, description: $desc, color: 15158332 }] }')"
+          else
+            exit 0
+          fi
+          curl -sS --fail-with-body -X POST \
+            -H "Content-Type: application/json" \
+            -d "$PAYLOAD" \
+            "$DISCORD_CI_WEBHOOK_URL" > /dev/null
+
+      - name: Fail job if autofix script failed
+        if: steps.autofix.outcome == 'failure'
+        shell: bash
+        run: exit 1
