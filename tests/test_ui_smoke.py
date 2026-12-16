@@ -132,3 +132,25 @@ def test_background_task_runner_lifecycle():
     app.exec()
     assert received == [42]
     assert runner.is_running is False
+
+
+def test_record_done_dialog_preserves_preview_aspect_ratio(tmp_path: Path):
+    from snipex.ui.record_dialogs import _RecordDoneDialog
+
+    app = _ensure_qapp()
+    gif_path = tmp_path / "square_clip.gif"
+    frames = [Image.new("RGB", (300, 300), (20, 40, 80)), Image.new("RGB", (300, 300), (40, 80, 120))]
+    frames[0].save(gif_path, save_all=True, append_images=frames[1:], duration=100, loop=0)
+
+    dlg = _RecordDoneDialog(gif_path)
+    dlg.show()
+    app.processEvents()
+
+    if dlg._movie is not None:
+        sz = dlg._movie.scaledSize()
+        assert sz.width() == sz.height() == 176
+    else:
+        assert dlg._mp4_frames
+        sz = dlg._mp4_frames[0].size()
+        assert sz.width() == sz.height() == 176
+    dlg.close()
