@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 import tempfile
 import time
 import webbrowser
@@ -129,6 +130,7 @@ class _ImageCanvas(QWidget):
 
         self.drag_start: QPoint | None = None
         self.drag_end: QPoint | None = None
+        self._freehand_points: list[tuple[int, int]] = []
 
         self.moving_item_idx: int | None = None
         self.move_start_base: tuple[int, int] | None = None
@@ -211,7 +213,7 @@ class _ImageCanvas(QWidget):
                 "p0": self._base_to_widget_pt(item.x0, item.y0),
                 "p1": self._base_to_widget_pt(item.x1, item.y1),
             }
-        if item.kind == "text":
+        if item.kind in ("text", "pen", "highlighter"):
             return {}
         b = item.bounds()
         return {
@@ -247,6 +249,68 @@ class _ImageCanvas(QWidget):
         p0 = self._base_to_widget_pt(x0, y0)
         p1 = self._base_to_widget_pt(x1, y1)
         return QRectF(p0, p1).normalized()
+
+    def _apply_crop_aspect(self, x0: int, y0: int, x1: int, y1: int, mode: str, max_w: int, max_h: int) -> list[int]:
+        ratio = self.editor.crop_aspect_ratio
+        if ratio is None or ratio <= 0:
+            return [x0, y0, x1, y1]
+        w = max(8, x1 - x0)
+        h = max(8, y1 - y0)
+        if mode in ("t", "b"):
+            w = max(8, int(round(h * ratio)))
+            cx = (x0 + x1) // 2
+            nx0 = max(0, min(max_w - w, cx - w // 2))
+            nx1 = min(max_w, nx0 + w)
+            h = max(8, int(round((nx1 - nx0) / ratio)))
+            if mode == "t":
+                ny0 = max(0, y1 - h)
+                return [nx0, ny0, nx1, y1]
+            return [nx0, y0, nx1, min(max_h, y0 + h)]
+        # Width-driven adjustment (handles "new", "l", "r", and 4 corners)
+        target_h = max(8, int(round(w / ratio)))
+        if target_h > max_h:
+            target_h = max_h
+            w = max(8, int(round(target_h * ratio)))
+        if "t" in mode:
+            ny0 = max(0, y1 - target_h)
+            ny1 = y1
+            actual_h = ny1 - ny0
+            actual_w = max(8, int(round(actual_h * ratio)))
+            if "l" in mode:
+                nx0 = max(0, x1 - actual_w)
+                return [nx0, ny0, x1, ny1]
+            nx1 = min(max_w, x0 + actual_w)
+            return [x0, ny0, nx1, ny1]
+        ny0 = y0
+        ny1 = min(max_h, y0 + target_h)
+        actual_h = ny1 - ny0
+        actual_w = max(8, int(round(actual_h * ratio)))
+        if "l" in mode:
+            nx0 = max(0, x1 - actual_w)
+            return [nx0, ny0, x1, ny1]
+        nx1 = min(max_w, x0 + actual_w)
+        return [x0, ny0, nx1, ny1]
+
+    def snap_crop_to_aspect(self) -> None:
+        if self.crop_rect_base is None:
+            return
+        ratio = self.editor.crop_aspect_ratio
+        if ratio is None or ratio <= 0:
+            return
+        cb = self.editor.doc.crop_box
+        x0, y0, x1, y1 = self.crop_rect_base
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        w, h = max(8, x1 - x0), max(8, y1 - y0)
+        if w / h > ratio:
+            w = max(8, int(round(h * ratio)))
+        else:
+            h = max(8, int(round(w / ratio)))
+        w = min(w, cb.w)
+        h = min(h, cb.h)
+        nx0 = max(0, min(cb.w - w, int(round(cx - w / 2.0))))
+        ny0 = max(0, min(cb.h - h, int(round(cy - h / 2.0))))
+        self.crop_rect_base = [nx0, ny0, nx0 + w, ny0 + h]
+        self.update()
 
     def _hit_crop_handle(self, pos: QPointF) -> str | None:
         r = self._crop_widget_rect()
@@ -284,7 +348,7 @@ class _ImageCanvas(QWidget):
                 x0, y0, x1, y1 = self.resize_preview_coords
             else:
                 dx, dy = self.move_delta_base if self.moving_item_idx == sel_idx else (0, 0)
-                if item.kind == "text":
+                if item.kind in ("text", "pen", "highlighter"):
                     b = item.bounds()
                     x0, y0, x1, y1 = b.x + dx, b.y + dy, b.right + dx, b.bottom + dy
                 else:
@@ -317,7 +381,7 @@ class _ImageCanvas(QWidget):
                 painter.setPen(QPen(QColor("#38bdf8"), 1.8, Qt.PenStyle.DashLine))
                 painter.setBrush(QColor(56, 189, 248, 22))
                 painter.drawRect(r)
-                if item.kind != "text":
+                if item.kind not in ("text", "pen", "highlighter"):
                     for hpt in (r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight()):
                         painter.setPen(QPen(QColor("#0f172a"), 1.5))
                         painter.setBrush(QColor("#e0f2fe"))
@@ -387,7 +451,21 @@ class _ImageCanvas(QWidget):
                 painter.drawText(QRectF(bx + 8.0, by, tw - 16.0, th), Qt.AlignmentFlag.AlignVCenter, dim_txt)
 
         # Live preview while dragging a new annotation
-        if self.drag_start is not None and self.drag_end is not None:
+        if self._freehand_points and self.editor.active_tool in ("pen", "highlighter"):
+            tool = self.editor.active_tool
+            color = QColor(self.editor.stroke_color)
+            if tool == "highlighter":
+                color.setAlpha(105)
+                pen_w = max(8.0, self.editor.stroke_width * 3.5 * self.zoom)
+            else:
+                pen_w = max(1.5, self.editor.stroke_width * self.zoom)
+            pen = QPen(color, pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            wpts = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points]
+            for i in range(1, len(wpts)):
+                painter.drawLine(wpts[i - 1], wpts[i])
+        elif self.drag_start is not None and self.drag_end is not None:
             tool = self.editor.active_tool
             color = QColor(self.editor.stroke_color)
             pen = QPen(color, max(2, self.editor.stroke_width))
@@ -481,6 +559,13 @@ class _ImageCanvas(QWidget):
             self.editor.apply_text_at((bx, by))
             return
 
+        if self.editor.active_tool in ("pen", "highlighter"):
+            self.editor.set_selected_item(None)
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self._freehand_points = [(bx, by)]
+            self.update()
+            return
+
         self.editor.set_selected_item(None)
         self.drag_start = pt
         self.drag_end = pt
@@ -505,7 +590,8 @@ class _ImageCanvas(QWidget):
             ox0, oy0, ox1, oy1 = self._crop_drag_orig
             m = self._crop_drag_mode
             if m == "new":
-                self.crop_rect_base = [min(ox0, bx), min(oy0, by), max(ox0, bx), max(oy0, by)]
+                nx0, ny0, nx1, ny1 = min(ox0, bx), min(oy0, by), max(ox0, bx), max(oy0, by)
+                self.crop_rect_base = self._apply_crop_aspect(nx0, ny0, nx1, ny1, "br", max_w, max_h)
             elif m == "move":
                 dx = bx - self._crop_drag_anchor[0]
                 dy = by - self._crop_drag_anchor[1]
@@ -523,7 +609,7 @@ class _ImageCanvas(QWidget):
                     ny0 = max(0, min(oy1 - 8, by))
                 if "b" in m:
                     ny1 = min(max_h, max(oy0 + 8, by))
-                self.crop_rect_base = [nx0, ny0, nx1, ny1]
+                self.crop_rect_base = self._apply_crop_aspect(nx0, ny0, nx1, ny1, m, max_w, max_h)
             self.update()
             return
 
@@ -560,9 +646,57 @@ class _ImageCanvas(QWidget):
             self.update()
             return
 
+        if self._freehand_points:
+            rx, ry = self._to_rendered_pt(event.position().toPoint())
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            lx, ly = self._freehand_points[-1]
+            if abs(bx - lx) >= 2 or abs(by - ly) >= 2:
+                self._freehand_points.append((bx, by))
+                self.update()
+            return
+
         if self.drag_start is not None:
             self.drag_end = event.position().toPoint()
             self.update()
+            return
+
+        # Idle hover cursor feedback (#18)
+        if not self.space_held:
+            self._update_hover_cursor(event.position())
+
+    def _update_hover_cursor(self, pos_f: QPointF) -> None:
+        tool = self.editor.active_tool
+        cursor_map = {
+            "tl": Qt.CursorShape.SizeFDiagCursor,
+            "br": Qt.CursorShape.SizeFDiagCursor,
+            "tr": Qt.CursorShape.SizeBDiagCursor,
+            "bl": Qt.CursorShape.SizeBDiagCursor,
+            "t": Qt.CursorShape.SizeVerCursor,
+            "b": Qt.CursorShape.SizeVerCursor,
+            "l": Qt.CursorShape.SizeHorCursor,
+            "r": Qt.CursorShape.SizeHorCursor,
+            "p0": Qt.CursorShape.SizeAllCursor,
+            "p1": Qt.CursorShape.SizeAllCursor,
+            "move": Qt.CursorShape.SizeAllCursor,
+        }
+        if tool == "crop":
+            mode = self._hit_crop_handle(pos_f)
+            self.setCursor(cursor_map.get(mode or "", Qt.CursorShape.CrossCursor))
+            return
+        if tool == "select":
+            sel_idx = self.editor.selected_item_idx
+            if sel_idx is not None and 0 <= sel_idx < len(self.editor.doc.items):
+                hname = self._hit_handle(self.editor.doc.items[sel_idx], pos_f)
+                if hname is not None:
+                    self.setCursor(cursor_map.get(hname, Qt.CursorShape.SizeAllCursor))
+                    return
+            rx, ry = self._to_rendered_pt(pos_f.toPoint())
+            if self.editor.doc.hit_test(rx, ry) is not None:
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        self.setCursor(Qt.CursorShape.CrossCursor)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._panning:
@@ -605,6 +739,13 @@ class _ImageCanvas(QWidget):
                 self.editor.move_annotation(idx, dx, dy)
             else:
                 self.update()
+            return
+
+        if self._freehand_points:
+            pts = list(self._freehand_points)
+            self._freehand_points.clear()
+            self.update()
+            self.editor.commit_freehand_action(pts)
             return
 
         if event.button() != Qt.MouseButton.LeftButton or self.drag_start is None:
@@ -721,12 +862,26 @@ class EditorWindow(QMainWindow):
         self.active_tool = "arrow"
         self.stroke_color = str(config.get("editor_default_color", "#FF3B30"))
         self.stroke_width = int(config.get("editor_default_width", 4))
-        self.font_size = 18
+        self.font_size = int(config.get("editor_default_font_size", 20))
         self.font_bold = True
+        self.text_outline = bool(config.get("editor_text_outline", True))
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
+        self.crop_aspect_ratio: float | None = None
+        self._last_saved_path: Path | None = None
 
         self._ocr_thread: QThread | None = None
         self._ocr_worker: _OcrWorker | None = None
+        self._ocr_pulse_timer = QTimer(self)
+        self._ocr_pulse_timer.setInterval(350)
+        self._ocr_pulse_timer.timeout.connect(self._tick_ocr_pulse)
+        self._ocr_pulse_step = 0
+        self._ocr_active_kind = ""
+
+        self._est_size_timer = QTimer(self)
+        self._est_size_timer.setSingleShot(True)
+        self._est_size_timer.setInterval(180)
+        self._est_size_timer.timeout.connect(self._update_estimated_size)
+
         self._child_editors: list["EditorWindow"] = []
         self._themed_icon_buttons: list[tuple[QPushButton, str]] = []
 
@@ -772,8 +927,11 @@ class EditorWindow(QMainWindow):
         if self.selected_item_idx is not None and self.selected_item_idx >= len(self.doc.items):
             self.selected_item_idx = None
         self.canvas.set_image(self._rendered_image)
+        if hasattr(self, "title_bar") and hasattr(self.title_bar, "sub_lbl"):
+            self.title_bar.sub_lbl.setText(f"{self._rendered_image.width}×{self._rendered_image.height}")
         self._sync_inspector_controls()
         self._update_status()
+        self._schedule_size_estimate()
 
     def _sync_inspector_controls(self) -> None:
         self.frame_chk.blockSignals(True)
@@ -782,6 +940,12 @@ class EditorWindow(QMainWindow):
 
         for name, btn in self._swatch_buttons.items():
             btn.setChecked(self.doc.frame_enabled and self.doc.frame_preset == name)
+        if hasattr(self, "btn_custom_grad"):
+            self.btn_custom_grad.setChecked(self.doc.frame_enabled and self.doc.frame_preset == "Custom")
+        if hasattr(self, "watermark_chk"):
+            self.watermark_chk.blockSignals(True)
+            self.watermark_chk.setChecked(self.doc.watermark_enabled)
+            self.watermark_chk.blockSignals(False)
 
         has_sel = self.selected_item_idx is not None and 0 <= self.selected_item_idx < len(self.doc.items)
         self.btn_delete_sel.setEnabled(has_sel)
@@ -792,6 +956,17 @@ class EditorWindow(QMainWindow):
             self.stroke_color = item.color
             self._refresh_color_btn()
             self._sync_width_ui(item.width)
+            if hasattr(self, "font_slider"):
+                self.font_size = item.font_size
+                self.font_slider.blockSignals(True)
+                self.font_slider.setValue(item.font_size)
+                self.font_slider.blockSignals(False)
+                self.font_lbl.setText(f"文字: {item.font_size} px")
+            if hasattr(self, "text_outline_chk"):
+                self.text_outline = item.outline
+                self.text_outline_chk.blockSignals(True)
+                self.text_outline_chk.setChecked(item.outline)
+                self.text_outline_chk.blockSignals(False)
             self.intensity_slider.blockSignals(True)
             self.intensity_slider.setValue(item.intensity)
             self.intensity_slider.blockSignals(False)
@@ -846,12 +1021,12 @@ class EditorWindow(QMainWindow):
         tb.setStyleSheet(
             "QFrame#editorToolbar { background-color: rgba(255, 255, 255, 8); "
             "border-bottom: 1px solid rgba(148, 163, 184, 52); }"
-            "QFrame#editorToolbar QPushButton { padding: 4px 8px; font-size: 12px; border-radius: 7px; }"
+            "QFrame#editorToolbar QPushButton { padding: 4px 6px; font-size: 11.5px; border-radius: 7px; }"
         )
         tb_lay = QHBoxLayout(tb)
-        tb_lay.setContentsMargins(8, 5, 8, 5)
-        tb_lay.setSpacing(4)
-        icon_sz = QSize(15, 15)
+        tb_lay.setContentsMargins(6, 5, 6, 5)
+        tb_lay.setSpacing(3)
+        icon_sz = QSize(14, 14)
 
         def _sep() -> QFrame:
             line = QFrame()
@@ -864,12 +1039,14 @@ class EditorWindow(QMainWindow):
             ("select", "select", "選択"),
             ("arrow", "arrow", "矢印"),
             ("rect", "rect", "枠線"),
-            ("text", "text", "テキスト"),
+            ("pen", "pen", "ペン"),
+            ("highlighter", "highlighter", "蛍光"),
+            ("text", "text", "文字"),
             ("mosaic", "mosaic", "モザイク"),
             ("blur", "blur", "ぼかし"),
             ("black", "blackout", "黒塗り"),
             ("spotlight", "spotlight", "スポット"),
-            ("crop", "crop", "切り抜き"),
+            ("crop", "crop", "切抜"),
         ]
         for tid, icon_name, label in tools:
             btn = QPushButton(label)
@@ -955,9 +1132,25 @@ class EditorWindow(QMainWindow):
         cbar_lay = QHBoxLayout(self.crop_bar)
         cbar_lay.setContentsMargins(12, 6, 12, 6)
         cbar_lay.setSpacing(8)
-        cbar_lbl = QLabel("トリミング枠の四隅・辺をドラッグして調整し、確定してください（枠内ダブルクリック / Enter でも確定）")
+        cbar_lbl = QLabel("四隅・辺をドラッグして調整（ダブルクリック / Enter で確定）")
         cbar_lbl.setStyleSheet("color: #e0f2fe; font-size: 12px; border: none; background: transparent;")
         cbar_lay.addWidget(cbar_lbl, 1)
+
+        aspect_lbl = QLabel("比率:")
+        aspect_lbl.setStyleSheet("color: #bae6fd; font-size: 11px; border: none; background: transparent;")
+        cbar_lay.addWidget(aspect_lbl)
+        self.crop_aspect_combo = QComboBox()
+        self.crop_aspect_combo.setFixedWidth(92)
+        for alabel, aval in (
+            ("自由", None),
+            ("16:9", 16.0 / 9.0),
+            ("4:3", 4.0 / 3.0),
+            ("1:1", 1.0),
+            ("9:16", 9.0 / 16.0),
+        ):
+            self.crop_aspect_combo.addItem(alabel, aval)
+        self.crop_aspect_combo.currentIndexChanged.connect(self._on_crop_aspect_changed)
+        cbar_lay.addWidget(self.crop_aspect_combo)
 
         btn_crop_cancel = QPushButton("キャンセル (Esc)")
         btn_crop_cancel.clicked.connect(self.cancel_interactive_crop)
@@ -979,11 +1172,29 @@ class EditorWindow(QMainWindow):
 
         self._status_bar = QStatusBar()
         self._status_bar.setSizeGripEnabled(False)
+        self._status_bar.setStyleSheet(
+            "QStatusBar { background-color: rgba(15, 23, 42, 160); border-top: 1px solid rgba(148, 163, 184, 52); padding: 2px 8px; }"
+            "QStatusBar::item { border: none; }"
+        )
+        chip_css = (
+            "QLabel { background-color: rgba(255, 255, 255, 16); color: #e2e8f0; "
+            "border: 1px solid rgba(255, 255, 255, 34); border-radius: 9px; "
+            "padding: 2px 9px; font-size: 11px; margin-right: 4px; }"
+        )
+        self._chip_size = QLabel("")
+        self._chip_zoom = QLabel("")
+        self._chip_tool = QLabel("")
+        self._chip_annot = QLabel("")
+        self._chip_hist = QLabel("")
+        for chip in (self._chip_size, self._chip_zoom, self._chip_tool, self._chip_annot, self._chip_hist):
+            chip.setStyleSheet(chip_css)
+            self._status_bar.addPermanentWidget(chip)
         root_v.addWidget(self._status_bar)
 
         self.setCentralWidget(central)
         self.select_tool("arrow")
         QTimer.singleShot(0, self._reposition_zoom_pill)
+        QTimer.singleShot(250, self._update_estimated_size)
 
     def statusBar(self) -> QStatusBar:
         return self._status_bar
@@ -1031,7 +1242,10 @@ class EditorWindow(QMainWindow):
         if hasattr(self, "zoom_pill") and hasattr(self, "canvas_host"):
             self.zoom_pill.adjustSize()
             x = max(12, self.canvas_host.width() - self.zoom_pill.width() - 18)
-            y = max(12, self.canvas_host.height() - self.zoom_pill.height() - 18)
+            bottom_pad = 18
+            if hasattr(self, "crop_bar") and self.crop_bar.isVisible():
+                bottom_pad += max(42, self.crop_bar.height()) + 8
+            y = max(12, self.canvas_host.height() - self.zoom_pill.height() - bottom_pad)
             self.zoom_pill.move(x, y)
             self.zoom_pill.raise_()
 
@@ -1040,15 +1254,21 @@ class EditorWindow(QMainWindow):
         self._reposition_zoom_pill()
 
     def _build_inspector_panel(self) -> QWidget:
-        panel = QFrame()
-        panel.setFixedWidth(276)
-        panel.setStyleSheet(
-            "QFrame { background-color: rgba(255, 255, 255, 8); "
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setFixedWidth(284)
+        scroll.setStyleSheet(
+            "QScrollArea { background-color: rgba(255, 255, 255, 8); "
             "border-left: 1px solid rgba(255, 255, 255, 40); }"
         )
+
+        panel = QWidget()
+        panel.setStyleSheet("background: transparent;")
         lay = QVBoxLayout(panel)
         lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(10)
+        lay.setSpacing(9)
 
         def _sec_title(text: str) -> QLabel:
             lbl = QLabel(text)
@@ -1105,6 +1325,26 @@ class EditorWindow(QMainWindow):
         self.intensity_slider.sliderReleased.connect(self._commit_intensity_change)
         lay.addWidget(self.intensity_slider)
 
+        # Text font size & auto-contrast outline (#1)
+        font_row = QHBoxLayout()
+        font_row.setSpacing(6)
+        self.font_lbl = QLabel(f"文字: {self.font_size} px")
+        self.font_lbl.setFixedWidth(68)
+        self.font_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
+        self.font_slider = QSlider(Qt.Orientation.Horizontal)
+        self.font_slider.setRange(10, 64)
+        self.font_slider.setValue(self.font_size)
+        self.font_slider.valueChanged.connect(self._on_font_size_preview)
+        self.font_slider.sliderReleased.connect(self._commit_font_size_change)
+        font_row.addWidget(self.font_lbl)
+        font_row.addWidget(self.font_slider, 1)
+        lay.addLayout(font_row)
+
+        self.text_outline_chk = QCheckBox("テキストに自動コントラスト縁取り")
+        self.text_outline_chk.setChecked(self.text_outline)
+        self.text_outline_chk.toggled.connect(self._on_text_outline_toggled)
+        lay.addWidget(self.text_outline_chk)
+
         # 2. Non-destructive gradient frame with visual swatch chips
         lay.addWidget(_sec_title("背景フレーム装飾（非破壊）"))
         self.frame_chk = QCheckBox("グラデーション背景＋角丸・影")
@@ -1129,10 +1369,51 @@ class EditorWindow(QMainWindow):
             btn.clicked.connect(lambda _c=False, n=name: self._on_swatch_clicked(n))
             swatch_grid.addWidget(btn, idx // 4, idx % 4)
             self._swatch_buttons[name] = btn
+
+        # Custom 2-color gradient swatch button in 8th slot (#24)
+        self.btn_custom_grad = QPushButton("2色")
+        self.btn_custom_grad.setCheckable(True)
+        self.btn_custom_grad.setFixedHeight(24)
+        self.btn_custom_grad.setToolTip("カスタム2色グラデーションを選択")
+        self._refresh_custom_grad_btn()
+        self.btn_custom_grad.clicked.connect(self._pick_custom_gradient)
+        swatch_grid.addWidget(self.btn_custom_grad, 1, 3)
         lay.addLayout(swatch_grid)
 
-        # 3. Trim & Smart OCR/QR
-        lay.addWidget(_sec_title("編集・OCR・保護"))
+        # Non-destructive watermark (#16)
+        wm_row = QHBoxLayout()
+        wm_row.setSpacing(6)
+        self.watermark_chk = QCheckBox("透かし")
+        self.watermark_chk.setChecked(False)
+        self.watermark_chk.toggled.connect(self._on_watermark_changed)
+        self.watermark_edit = QLineEdit(str(self.config.get("watermark_text", "@Snipex")))
+        self.watermark_edit.setPlaceholderText("@username など")
+        self.watermark_edit.editingFinished.connect(self._on_watermark_text_committed)
+        wm_row.addWidget(self.watermark_chk)
+        wm_row.addWidget(self.watermark_edit, 1)
+        lay.addLayout(wm_row)
+
+        # 3. Transform, Trim & Smart OCR/QR
+        lay.addWidget(_sec_title("編集・回転・OCR・保護"))
+
+        # Non-destructive Rotate & Flip (#15)
+        tf_row = QHBoxLayout()
+        tf_row.setSpacing(4)
+        for icon_name, tip, slot in (
+            ("rotate_left", "左に90°回転", lambda: self._apply_transform("rot_l")),
+            ("rotate_right", "右に90°回転", lambda: self._apply_transform("rot_r")),
+            ("flip_h", "左右反転", lambda: self._apply_transform("flip_h")),
+            ("flip_v", "上下反転", lambda: self._apply_transform("flip_v")),
+        ):
+            tb_btn = QPushButton("")
+            tb_btn.setIcon(svg_icon(icon_name, None, 15))
+            tb_btn.setIconSize(QSize(15, 15))
+            tb_btn.setFixedHeight(28)
+            tb_btn.setToolTip(tip)
+            tb_btn.clicked.connect(slot)
+            tf_row.addWidget(tb_btn)
+            self._themed_icon_buttons.append((tb_btn, icon_name))
+        lay.addLayout(tf_row)
         btn_autotrim = QPushButton("単色余白を自動トリム")
         btn_autotrim.setIcon(svg_icon("trim"))
         btn_autotrim.clicked.connect(self.run_auto_trim)
@@ -1182,7 +1463,12 @@ class EditorWindow(QMainWindow):
         idx = self.preset_combo.findData(active_key)
         if idx >= 0:
             self.preset_combo.setCurrentIndex(idx)
+        self.preset_combo.currentIndexChanged.connect(self._on_export_preset_changed)
         lay.addWidget(self.preset_combo)
+
+        self.est_size_lbl = QLabel("推定サイズ: 計算中...")
+        self.est_size_lbl.setStyleSheet("color: #94a3b8; font-size: 11px; border: none; background: transparent;")
+        lay.addWidget(self.est_size_lbl)
 
         btn_copy_preset = QPushButton("圧縮してコピー")
         btn_copy_preset.setIcon(svg_icon("copy"))
@@ -1198,24 +1484,164 @@ class EditorWindow(QMainWindow):
         btn_save_as = QPushButton("別名保存...")
         btn_save_as.clicked.connect(self.save_as)
 
+        btn_open_dir = QPushButton("")
+        btn_open_dir.setIcon(svg_icon("folder", None, 15))
+        btn_open_dir.setIconSize(QSize(15, 15))
+        btn_open_dir.setFixedSize(32, 30)
+        btn_open_dir.setToolTip("保存先フォルダを開く")
+        btn_open_dir.clicked.connect(self.open_save_folder)
+        self._themed_icon_buttons.append((btn_open_dir, "folder"))
+
         save_row.addWidget(btn_save)
         save_row.addWidget(btn_save_as)
+        save_row.addWidget(btn_open_dir)
         lay.addLayout(save_row)
 
         lay.addStretch()
-        return panel
+        scroll.setWidget(panel)
+        return scroll
 
     def _toggle_inspector(self) -> None:
         self.inspector.setVisible(self.btn_toggle_panel.isChecked())
         QTimer.singleShot(0, self._reposition_zoom_pill)
 
     def _on_frame_changed(self, checked: bool) -> None:
-        self.doc.set_frame(checked, self.doc.frame_preset)
+        self.doc.set_frame(checked, self.doc.frame_preset, self.doc.frame_custom_colors)
         self._refresh_canvas()
 
     def _on_swatch_clicked(self, preset_name: str) -> None:
-        self.doc.set_frame(True, preset_name)
+        self.doc.set_frame(True, preset_name, None)
         self._refresh_canvas()
+
+    def _parse_hex_rgb(self, hex_str: str, fallback: tuple[int, int, int]) -> tuple[int, int, int]:
+        c = QColor(hex_str)
+        if c.isValid():
+            return (c.red(), c.green(), c.blue())
+        return fallback
+
+    def _refresh_custom_grad_btn(self) -> None:
+        cols = self.config.get("custom_gradient_colors", ["#0EA5E9", "#8B5CF6"])
+        c1_hex = cols[0] if isinstance(cols, list) and len(cols) >= 1 else "#0EA5E9"
+        c2_hex = cols[1] if isinstance(cols, list) and len(cols) >= 2 else "#8B5CF6"
+        c1 = self._parse_hex_rgb(c1_hex, (14, 165, 233))
+        c2 = self._parse_hex_rgb(c2_hex, (139, 92, 246))
+        self.btn_custom_grad.setStyleSheet(
+            f"QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            f"stop:0 rgb({c1[0]},{c1[1]},{c1[2]}), stop:1 rgb({c2[0]},{c2[1]},{c2[2]})); "
+            f"color: #ffffff; font-size: 10px; font-weight: 700; "
+            f"border: 1.5px solid rgba(255,255,255,75); border-radius: 7px; padding: 0; }}"
+            f"QPushButton:checked {{ border: 2.5px solid #ffffff; }}"
+        )
+
+    def _pick_custom_gradient(self) -> None:
+        cols = self.config.get("custom_gradient_colors", ["#0EA5E9", "#8B5CF6"])
+        cur1 = QColor(cols[0] if isinstance(cols, list) and len(cols) >= 1 else "#0EA5E9")
+        cur2 = QColor(cols[1] if isinstance(cols, list) and len(cols) >= 2 else "#8B5CF6")
+        c1 = QColorDialog.getColor(cur1, self, "グラデーション開始色を選択")
+        if not c1.isValid():
+            self._sync_inspector_controls()
+            return
+        c2 = QColorDialog.getColor(cur2, self, "グラデーション終了色を選択")
+        if not c2.isValid():
+            self._sync_inspector_controls()
+            return
+        self.config.set("custom_gradient_colors", [c1.name().upper(), c2.name().upper()])
+        self._refresh_custom_grad_btn()
+        self.doc.set_frame(True, "Custom", ((c1.red(), c1.green(), c1.blue()), (c2.red(), c2.green(), c2.blue())))
+        self._refresh_canvas()
+
+    def _on_watermark_changed(self, checked: bool) -> None:
+        txt = self.watermark_edit.text().strip() or "@Snipex"
+        self.config.set("watermark_text", txt)
+        self.doc.set_watermark(checked, txt)
+        self._refresh_canvas()
+
+    def _on_watermark_text_committed(self) -> None:
+        txt = self.watermark_edit.text().strip()
+        if txt:
+            self.config.set("watermark_text", txt)
+        if self.watermark_chk.isChecked():
+            self.doc.set_watermark(True, txt or "@Snipex")
+            self._refresh_canvas()
+
+    def _apply_transform(self, kind: str) -> None:
+        if kind == "rot_l":
+            self.doc.rotate_90(clockwise=False)
+        elif kind == "rot_r":
+            self.doc.rotate_90(clockwise=True)
+        elif kind == "flip_h":
+            self.doc.toggle_flip_h()
+        elif kind == "flip_v":
+            self.doc.toggle_flip_v()
+        self._refresh_canvas()
+
+    def _on_font_size_preview(self, val: int) -> None:
+        self.font_size = val
+        self.font_lbl.setText(f"文字: {val} px")
+        if not self.font_slider.isSliderDown():
+            self._commit_font_size_change()
+
+    def _commit_font_size_change(self) -> None:
+        val = self.font_slider.value()
+        self.font_size = val
+        self.config.set("editor_default_font_size", val)
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, font_size=val):
+                self._refresh_canvas()
+
+    def _on_text_outline_toggled(self, checked: bool) -> None:
+        self.text_outline = checked
+        self.config.set("editor_text_outline", checked)
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, outline=checked):
+                self._refresh_canvas()
+
+    def _on_crop_aspect_changed(self) -> None:
+        self.crop_aspect_ratio = self.crop_aspect_combo.currentData()
+        if self.active_tool == "crop":
+            self.canvas.snap_crop_to_aspect()
+
+    def _on_export_preset_changed(self) -> None:
+        preset_key = self.preset_combo.currentData()
+        if preset_key:
+            self.config.set("active_export_preset", preset_key)
+        self._schedule_size_estimate()
+
+    def _schedule_size_estimate(self) -> None:
+        if hasattr(self, "_est_size_timer"):
+            self._est_size_timer.start()
+
+    def _update_estimated_size(self) -> None:
+        if not hasattr(self, "est_size_lbl") or not hasattr(self, "preset_combo"):
+            return
+        preset_key = self.preset_combo.currentData()
+        presets = self.config.get("export_presets", {})
+        preset = presets.get(preset_key, {})
+        try:
+            data, resized, ext = compress_and_resize(
+                self.current_image,
+                max_edge=int(preset.get("max_edge", 0)),
+                fmt=str(preset.get("format", "png")),
+                max_mb=float(preset.get("max_mb", 0.0)),
+                quality=int(preset.get("quality", 88)),
+            )
+            kb = len(data) / 1024.0
+            size_str = f"{kb:.1f} KB" if kb < 1024 else f"{kb / 1024.0:.2f} MB"
+            self.est_size_lbl.setText(
+                f"推定出力: 約 {size_str} ({ext.upper()} · {resized.width}×{resized.height})"
+            )
+        except Exception:
+            self.est_size_lbl.setText("推定出力: —")
+
+    def open_save_folder(self) -> None:
+        target = self._last_saved_path.parent if self._last_saved_path is not None else Path(
+            self.config.get("save_dir")
+        )
+        target.mkdir(parents=True, exist_ok=True)
+        try:
+            os.startfile(str(target))
+        except Exception as exc:
+            self._toast(f"フォルダを開けませんでした: {exc}")
 
     def _sync_width_ui(self, val: int) -> None:
         self.width_lbl.setText(f"太さ: {val} px")
@@ -1291,7 +1717,10 @@ class EditorWindow(QMainWindow):
 
     def _request_new_capture(self, action: str = "normal") -> None:
         if self._on_new_capture is not None:
-            self._on_new_capture(action)
+            try:
+                self._on_new_capture(action, self)
+            except TypeError:
+                self._on_new_capture(action)
 
     def _spawn_child_editor(self, img: Image.Image, app_name: str) -> None:
         ed = EditorWindow(img, self.config, app_name=app_name, on_new_capture=self._on_new_capture)
@@ -1381,6 +1810,18 @@ class EditorWindow(QMainWindow):
                 self.delete_selected_annotation()
                 event.accept()
                 return
+            if self.selected_item_idx is not None and event.key() in (
+                Qt.Key.Key_Left,
+                Qt.Key.Key_Right,
+                Qt.Key.Key_Up,
+                Qt.Key.Key_Down,
+            ):
+                step = 10 if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1
+                dx = -step if event.key() == Qt.Key.Key_Left else (step if event.key() == Qt.Key.Key_Right else 0)
+                dy = -step if event.key() == Qt.Key.Key_Up else (step if event.key() == Qt.Key.Key_Down else 0)
+                self.move_annotation(self.selected_item_idx, dx, dy)
+                event.accept()
+                return
             if event.modifiers() in (Qt.KeyboardModifier.NoModifier, Qt.KeyboardModifier.KeypadModifier):
                 preset = self._preset_by_key.get(event.text())
                 if preset is not None:
@@ -1406,6 +1847,8 @@ class EditorWindow(QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        self._ocr_pulse_timer.stop()
+        self._est_size_timer.stop()
         if self._ocr_thread is not None and self._ocr_thread.isRunning():
             self._ocr_thread.quit()
             self._ocr_thread.wait(3000)
@@ -1417,6 +1860,11 @@ class EditorWindow(QMainWindow):
         self.stroke_width = int(preset.get("width", 3))
         self.font_size = int(preset.get("font_size", 18))
         self.font_bold = bool(preset.get("bold", True))
+        if hasattr(self, "font_slider"):
+            self.font_slider.blockSignals(True)
+            self.font_slider.setValue(self.font_size)
+            self.font_slider.blockSignals(False)
+            self.font_lbl.setText(f"文字: {self.font_size} px")
         self._sync_width_ui(self.stroke_width)
         self._refresh_color_btn()
         self.select_tool(str(preset.get("tool", "arrow")))
@@ -1486,9 +1934,25 @@ class EditorWindow(QMainWindow):
         pct = int(round(self.canvas.zoom * 100))
         if hasattr(self, "zoom_pct_btn"):
             self.zoom_pct_btn.setText(f"{pct}%")
-        self.statusBar().showMessage(
-            f"サイズ: {img.width} × {img.height} px  |  表示: {pct}%  |  ツール: {self.active_tool}  |  注釈: {len(self.doc.items)}件  |  履歴: {self.doc.history_index + 1}/{self.doc.history_length}"
-        )
+        tool_labels = {
+            "select": "選択",
+            "arrow": "矢印",
+            "rect": "枠線",
+            "pen": "ペン",
+            "highlighter": "蛍光ペン",
+            "text": "テキスト",
+            "mosaic": "モザイク",
+            "blur": "ぼかし",
+            "black": "黒塗り",
+            "spotlight": "スポット",
+            "crop": "切り抜き",
+        }
+        if hasattr(self, "_chip_size"):
+            self._chip_size.setText(f"サイズ {img.width}×{img.height} px")
+            self._chip_zoom.setText(f"表示 {pct}%")
+            self._chip_tool.setText(f"ツール: {tool_labels.get(self.active_tool, self.active_tool)}")
+            self._chip_annot.setText(f"注釈 {len(self.doc.items)}件")
+            self._chip_hist.setText(f"履歴 {self.doc.history_index + 1}/{self.doc.history_length}")
 
     def undo(self) -> None:
         if self.doc.undo():
@@ -1545,6 +2009,26 @@ class EditorWindow(QMainWindow):
             text=text.strip(),
             font_size=self.font_size,
             bold=self.font_bold,
+            outline=self.text_outline,
+        )
+        idx = self.doc.add_item(item)
+        self.set_selected_item(idx)
+        self._refresh_canvas()
+
+    def commit_freehand_action(self, points: list[tuple[int, int]]) -> None:
+        if len(points) < 2:
+            return
+        xs = [p[0] for p in points]
+        ys = [p[1] for p in points]
+        item = AnnotationItem(
+            kind=self.active_tool,
+            x0=min(xs),
+            y0=min(ys),
+            x1=max(xs),
+            y1=max(ys),
+            color=self.stroke_color,
+            width=self.stroke_width,
+            points=points,
         )
         idx = self.doc.add_item(item)
         self.set_selected_item(idx)
@@ -1556,15 +2040,6 @@ class EditorWindow(QMainWindow):
             return
 
         tool = self.active_tool
-        if tool == "crop":
-            rect = Rect(min(p0[0], p1[0]), min(p0[1], p1[1]), max(1, w), max(1, h))
-            if self.doc.crop(rect):
-                self.selected_item_idx = None
-                self._refresh_canvas()
-                self.select_tool("select")
-                self._toast(f"切り抜き完了: {rect.w}×{rect.h} px")
-            return
-
         text_val = ""
         if tool == "rect_text":
             text, ok = QInputDialog.getMultiLineText(self, "枠＋太字テキスト", "ラベルテキスト:")
@@ -1582,6 +2057,7 @@ class EditorWindow(QMainWindow):
             text=text_val,
             font_size=self.font_size,
             bold=self.font_bold,
+            outline=self.text_outline,
             intensity=self.redact_intensity,
         )
         idx = self.doc.add_item(item)
@@ -1596,11 +2072,28 @@ class EditorWindow(QMainWindow):
         else:
             self._toast("トリム可能な単色余白は見つかりませんでした")
 
+    def _tick_ocr_pulse(self) -> None:
+        self._ocr_pulse_step = (self._ocr_pulse_step + 1) % 4
+        dots = "." * (self._ocr_pulse_step % 3 + 1)
+        target_btn = self.btn_auto_redact if self._ocr_active_kind == "redact" else self.btn_ocr
+        base = "機密解析中" if self._ocr_active_kind == "redact" else "OCR解析中"
+        target_btn.setText(f"{base}{dots}")
+        alpha = 90 if self._ocr_pulse_step % 2 == 0 else 45
+        target_btn.setStyleSheet(
+            f"background-color: rgba(56, 189, 248, {alpha}); border: 1px solid rgba(56, 189, 248, 190);"
+        )
+
     def _start_async_ocr(self, task_kind: str) -> None:
+        self._ocr_pulse_timer.stop()
+        self._est_size_timer.stop()
         if self._ocr_thread is not None and self._ocr_thread.isRunning():
             return
         self.btn_ocr.setEnabled(False)
         self.btn_auto_redact.setEnabled(False)
+        self._ocr_active_kind = task_kind
+        self._ocr_pulse_step = 0
+        self._tick_ocr_pulse()
+        self._ocr_pulse_timer.start()
         self.statusBar().showMessage("Windows OCR をバックグラウンド実行中...")
 
         lang_val = self.ocr_lang_combo.currentData()
@@ -1625,6 +2118,11 @@ class EditorWindow(QMainWindow):
             self._ocr_worker = None
             w.deleteLater()
 
+        self._ocr_pulse_timer.stop()
+        self.btn_ocr.setText("OCR / 表")
+        self.btn_ocr.setStyleSheet("")
+        self.btn_auto_redact.setText("自動機密マスク (OCR)")
+        self.btn_auto_redact.setStyleSheet("")
         self.btn_ocr.setEnabled(True)
         self.btn_auto_redact.setEnabled(True)
 
@@ -1738,6 +2236,8 @@ class EditorWindow(QMainWindow):
 
     def save_auto(self) -> None:
         preset_key = self.preset_combo.currentData()
+        if preset_key:
+            self.config.set("active_export_preset", preset_key)
         presets = self.config.get("export_presets", {})
         preset = presets.get(preset_key)
         out_path, data = save_image_auto(
@@ -1746,7 +2246,9 @@ class EditorWindow(QMainWindow):
             pattern=self.config.get("filename_pattern", "{date}_{time}_{app}"),
             app_name=self.app_name,
             preset=preset,
+            subfolder_mode=str(self.config.get("subfolder_mode", "none")),
         )
+        self._last_saved_path = out_path
         self._dirty_since_export = False
         kb = len(data) / 1024.0
         self._toast(f"保存完了: {out_path.name} ({kb:.1f} KB)")
@@ -1764,5 +2266,6 @@ class EditorWindow(QMainWindow):
         ext = p.suffix.lstrip(".").lower() or "png"
         data, _img, _ext = compress_and_resize(self.current_image, fmt=ext, quality=90)
         p.write_bytes(data)
+        self._last_saved_path = p
         self._dirty_since_export = False
         self._toast(f"保存完了: {p.name}")
