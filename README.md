@@ -66,3 +66,11 @@ python -m venv .venv
 ## 設定ファイルの保存先
 
 `%APPDATA%\Snipex\config.json` に自動保存されます。
+
+## GitHub Actions 自動化
+
+- **CI (`ci.yml`)**: `main` への push / PR 時に `windows-latest` + Python 3.12 で構文チェック・全ユニットテスト＆UIスモークテストを実行（任意で Discord 失敗通知）。
+- **CI Auto-Fix (`ci-autofix.yml` / `scripts/ci_autofix.py`)**: `main` の CI 失敗時に Gemini が原因を解析して修正パッチを作成し、全検証通過後に `autofix` PR ＆レビュー依頼を自動作成。
+- **Dependabot (`.github/dependabot.yml` / `dependabot-auto-merge.yml`)**: 毎日 09:00 JST（3日間クールダウン）で `pip` / `github-actions` の更新 PR を作成し、CI 通過済みの minor/patch 更新を自動マージ。
+- **セキュリティスキャン (`secret-scan.yml` / `codeql.yml` / `dependency-review.yml`)**: Gitleaks シークレット検出、CodeQL（Python / `security-extended`）、PR 時の `pip-audit` 依存脆弱性監査を実行。
+- **週次自動リリース＆タグ連動ビルド (`weekly-release.yml` / `release-on-tag.yml`)**: 毎週月曜 09:17 JST（前回タグ以降に変更がある場合のみ）に `snipex/__init__.py` のパッチバージョンを更新し、`Snipex.exe` をビルドして GitHub Release へ自動公開。手動 `v*` タグ push 時も自動で `Snipex.exe` をビルド・添付。

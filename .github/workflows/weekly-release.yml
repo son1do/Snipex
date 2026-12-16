@@ -1,0 +1,200 @@
+name: Weekly Release
+
+on:
+  schedule:
+    # Every Monday at 09:17 JST (00:17 UTC) — offset from 00:00 UTC peak
+    - cron: '17 0 * * 1'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Force release even if there are no new commits since the latest tag'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: weekly-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for changes since latest tag
+        id: check
+        shell: pwsh
+        run: |
+          git fetch --tags --force
+          $latestTag = git describe --tags --abbrev=0 2>$null
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($latestTag)) {
+            Write-Host "No existing tags found. Release will proceed."
+            "has_changes=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            "latest_tag=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+
+          $commitCount = [int](git rev-list --count "$latestTag..HEAD")
+          Write-Host "Latest tag: $latestTag, commits since tag: $commitCount"
+          "latest_tag=$latestTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+          $force = "${{ inputs.force }}" -eq "true"
+          if ($commitCount -gt 0 -or $force) {
+            "has_changes=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            Write-Host "No new commits since $latestTag. Skipping release."
+            "has_changes=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
+
+      - name: Setup Python
+        if: steps.check.outputs.has_changes == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        if: steps.check.outputs.has_changes == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Bump patch version in snipex/__init__.py
+        if: steps.check.outputs.has_changes == 'true'
+        id: version
+        shell: pwsh
+        run: |
+          $initPath = "snipex/__init__.py"
+          $initText = Get-Content $initPath -Raw
+          if ($initText -notmatch 'APP_VERSION\s*=\s*"(\d+\.\d+\.\d+)"') {
+            throw "Could not locate APP_VERSION in $initPath"
+          }
+          $baseVer = [version]$Matches[1]
+          $latestTagRaw = "${{ steps.check.outputs.latest_tag }}"
+          if ($latestTagRaw -match '^v?(\d+\.\d+\.\d+)$') {
+            $tagVer = [version]$Matches[1]
+            if ($tagVer -gt $baseVer) {
+              $baseVer = $tagVer
+            }
+          }
+          $nextVersion = "$($baseVer.Major).$($baseVer.Minor).$($baseVer.Build + 1)"
+          $updated = [regex]::Replace($initText, 'APP_VERSION\s*=\s*"\d+\.\d+\.\d+"', "APP_VERSION = `"$nextVersion`"")
+          Set-Content -Path $initPath -Value $updated -NoNewline -Encoding UTF8
+          $newTag = "v$nextVersion"
+          "version=$nextVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$newTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Prepared release version: $newTag"
+
+      - name: Verify and build Snipex.exe
+        if: steps.check.outputs.has_changes == 'true'
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m compileall -q snipex main.py tests
+          python -m pytest -v
+          pyinstaller --clean --noconfirm Snipex.spec
+
+      - name: Push release branch, tag, and open auto-merge PR
+        if: steps.check.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $version = "${{ steps.version.outputs.version }}"
+          $tag = "${{ steps.version.outputs.tag }}"
+          $branch = "release/$tag"
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b $branch
+          git add snipex/__init__.py
+          git commit -m "bump version to $version"
+          git tag -a $tag -m "Release $tag"
+          git push origin "HEAD:refs/heads/$branch" --force
+          git push origin $tag
+
+          $prBody = "Automated weekly release version bump to ``$tag``."
+          $prUrl = gh pr create `
+            --base main `
+            --head $branch `
+            --title "chore: bump version to $version" `
+            --body $prBody
+          if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($prUrl)) {
+            Write-Host "Created release PR: $prUrl"
+            gh pr merge --auto --squash $prUrl 2>$null
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "::notice::Auto-merge could not be enabled automatically; merge $prUrl after CI passes."
+            }
+          } else {
+            Write-Host "::warning::Failed to create version bump PR for $branch."
+          }
+
+      - name: Create GitHub Release
+        if: steps.check.outputs.has_changes == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.version.outputs.tag }}"
+          $latestTag = "${{ steps.check.outputs.latest_tag }}"
+          $repo = $env:GITHUB_REPOSITORY
+          $assets = @("dist/Snipex.exe")
+
+          $range = if ([string]::IsNullOrWhiteSpace($latestTag)) { "HEAD~1" } else { "$latestTag..HEAD~1" }
+          $rawCommits = @(git log --no-merges --first-parent --format="%H%x09%h%x09%an%x09%ae%x09%s" $range 2>$null)
+
+          $loginByEmail = @{}
+          $directLines = New-Object System.Collections.Generic.List[string]
+          foreach ($line in $rawCommits) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $parts = $line -split "`t", 5
+            if ($parts.Count -lt 5) { continue }
+            $sha, $shortSha, $authorName, $authorEmail, $subject = $parts
+
+            if ($authorName -match '\[bot\]$' -or $authorEmail -match '\[bot\]@') { continue }
+            if ($subject -match '^(bump version to |Bump |Merge pull request )') { continue }
+            if ($subject -match '\(#\d+\)$') { continue }
+
+            if (-not $loginByEmail.ContainsKey($authorEmail)) {
+              $resolved = (gh api "repos/$repo/commits/$sha" --jq '.author.login // empty' 2>$null)
+              if (-not [string]::IsNullOrWhiteSpace($resolved)) {
+                $loginByEmail[$authorEmail] = "@$($resolved.Trim())"
+              } elseif ($authorEmail -match '^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$') {
+                $loginByEmail[$authorEmail] = "@$($Matches[1])"
+              } elseif ($authorName -match '^[A-Za-z0-9-]+$') {
+                $loginByEmail[$authorEmail] = "@$authorName"
+              } else {
+                $loginByEmail[$authorEmail] = $authorName
+              }
+            }
+            $authorRef = $loginByEmail[$authorEmail]
+            $directLines.Add("* $subject by $authorRef ($shortSha)")
+          }
+
+          $genArgs = @("api", "repos/$repo/releases/generate-notes", "-f", "tag_name=$tag")
+          if (-not [string]::IsNullOrWhiteSpace($latestTag)) {
+            $genArgs += @("-f", "previous_tag_name=$latestTag")
+          }
+          $generatedNotes = (& gh @genArgs --jq '.body' 2>$null) -join "`n"
+
+          $sections = New-Object System.Collections.Generic.List[string]
+          if ($directLines.Count -gt 0) {
+            $sections.Add("## Commits`n" + ($directLines -join "`n"))
+          }
+          if (-not [string]::IsNullOrWhiteSpace($generatedNotes)) {
+            $sections.Add($generatedNotes.Trim())
+          }
+
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes-$tag.md"
+          ($sections -join "`n`n") | Set-Content -Path $notesFile -Encoding UTF8
+
+          gh release create $tag @assets --title $tag --notes-file $notesFile

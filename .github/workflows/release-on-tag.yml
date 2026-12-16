@@ -1,0 +1,134 @@
+name: Release on Tag
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Target tag name (e.g. v1.0.1)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-on-tag-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-attach:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - name: Resolve target tag
+        id: meta
+        shell: pwsh
+        run: |
+          $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            "${{ inputs.tag }}"
+          } else {
+            "${{ github.ref_name }}"
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Target tag: $tag"
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.meta.outputs.tag }}
+          fetch-depth: 0
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Verify and build Snipex.exe
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          python -m compileall -q snipex main.py tests
+          python -m pytest -v
+          pyinstaller --clean --noconfirm Snipex.spec
+
+      - name: Create or update GitHub Release with Snipex.exe
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $assets = @(Get-Item "dist/Snipex.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+
+          if ($assets.Count -eq 0) {
+            throw "Expected release artifact dist/Snipex.exe was not found."
+          }
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists. Uploading assets with --clobber..."
+            gh release upload $tag @assets --clobber
+          } else {
+            Write-Host "Creating new GitHub Release $tag..."
+            $repo = $env:GITHUB_REPOSITORY
+            $prevTag = (git describe --tags --abbrev=0 "$tag^" 2>$null)
+            if ($LASTEXITCODE -ne 0) { $prevTag = "" }
+
+            $range = if ([string]::IsNullOrWhiteSpace($prevTag)) { $tag } else { "$prevTag..$tag" }
+            $rawCommits = @(git log --no-merges --first-parent --format="%H%x09%h%x09%an%x09%ae%x09%s" $range 2>$null)
+
+            $loginByEmail = @{}
+            $directLines = New-Object System.Collections.Generic.List[string]
+            foreach ($line in $rawCommits) {
+              if ([string]::IsNullOrWhiteSpace($line)) { continue }
+              $parts = $line -split "`t", 5
+              if ($parts.Count -lt 5) { continue }
+              $sha, $shortSha, $authorName, $authorEmail, $subject = $parts
+
+              if ($authorName -match '\[bot\]$' -or $authorEmail -match '\[bot\]@') { continue }
+              if ($subject -match '^(bump version to |Bump |Merge pull request )') { continue }
+              if ($subject -match '\(#\d+\)$') { continue }
+
+              if (-not $loginByEmail.ContainsKey($authorEmail)) {
+                $resolved = (gh api "repos/$repo/commits/$sha" --jq '.author.login // empty' 2>$null)
+                if (-not [string]::IsNullOrWhiteSpace($resolved)) {
+                  $loginByEmail[$authorEmail] = "@$($resolved.Trim())"
+                } elseif ($authorEmail -match '^(?:\d+\+)?([^@]+)@users\.noreply\.github\.com$') {
+                  $loginByEmail[$authorEmail] = "@$($Matches[1])"
+                } elseif ($authorName -match '^[A-Za-z0-9-]+$') {
+                  $loginByEmail[$authorEmail] = "@$authorName"
+                } else {
+                  $loginByEmail[$authorEmail] = $authorName
+                }
+              }
+              $authorRef = $loginByEmail[$authorEmail]
+              $directLines.Add("* $subject by $authorRef ($shortSha)")
+            }
+
+            $genArgs = @("api", "repos/$repo/releases/generate-notes", "-f", "tag_name=$tag")
+            if (-not [string]::IsNullOrWhiteSpace($prevTag)) {
+              $genArgs += @("-f", "previous_tag_name=$prevTag")
+            }
+            $generatedNotes = (& gh @genArgs --jq '.body' 2>$null) -join "`n"
+
+            $sections = New-Object System.Collections.Generic.List[string]
+            if ($directLines.Count -gt 0) {
+              $sections.Add("## Commits`n" + ($directLines -join "`n"))
+            }
+            if (-not [string]::IsNullOrWhiteSpace($generatedNotes)) {
+              $sections.Add($generatedNotes.Trim())
+            }
+
+            $notesFile = Join-Path $env:RUNNER_TEMP "release-notes-$tag.md"
+            ($sections -join "`n`n") | Set-Content -Path $notesFile -Encoding UTF8
+
+            gh release create $tag @assets --title $tag --notes-file $notesFile
+          }
