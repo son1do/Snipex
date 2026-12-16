@@ -198,3 +198,38 @@ def apply_beautify_frame(
         )
         composed = Image.alpha_composite(composed, border_layer)
     return composed.convert("RGB")
+
+
+def extract_dominant_colors(img: Image.Image, count: int = 5) -> list[str]:
+    """Extract up to `count` visually distinct dominant HEX colors from `img`."""
+    n = max(1, min(12, int(count)))
+    thumb = img.convert("RGB")
+    thumb.thumbnail((160, 160), Image.Resampling.BILINEAR)
+    quant = thumb.quantize(colors=min(32, n * 4), method=Image.Quantize.MEDIANCUT)
+    palette = quant.getpalette() or []
+    color_counts = quant.getcolors() or []
+    color_counts.sort(key=lambda pair: pair[0], reverse=True)
+
+    picked: list[tuple[int, int, int]] = []
+    for _freq, idx in color_counts:
+        base = idx * 3
+        if base + 2 >= len(palette):
+            continue
+        rgb = (palette[base], palette[base + 1], palette[base + 2])
+        # Deduplicate overly similar shades
+        if any(
+            (rgb[0] - p[0]) ** 2 + (rgb[1] - p[1]) ** 2 + (rgb[2] - p[2]) ** 2 < 28 * 28
+            for p in picked
+        ):
+            continue
+        picked.append(rgb)
+        if len(picked) >= n:
+            break
+
+    # Fallback if image has very few distinct colors (e.g. solid fill)
+    if not picked and color_counts:
+        base = color_counts[0][1] * 3
+        if base + 2 < len(palette):
+            picked.append((palette[base], palette[base + 1], palette[base + 2]))
+
+    return [f"#{r:02X}{g:02X}{b:02X}" for r, g, b in picked]

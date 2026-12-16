@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
 from PIL import Image
 
 from .capture_engine import capture_region
-from .export_manager import generate_filename, resize_long_edge
+from .export_manager import generate_filename, resize_long_edge, sanitize_filename_part
 from .win32_utils import Rect
 
 
@@ -57,12 +58,17 @@ def save_animation(
     fmt: str = "webp",
     fps: int = 10,
     max_edge: int = 1280,
+    subfolder_mode: str = "none",
 ) -> Path:
     """Encode captured frames into an animated WebP or GIF file with auto-naming."""
     if not frames:
         raise ValueError("録画フレームがありません。")
 
     out_dir = Path(save_dir)
+    if subfolder_mode == "monthly":
+        out_dir = out_dir / datetime.now().strftime("%Y-%m")
+    elif subfolder_mode == "app":
+        out_dir = out_dir / sanitize_filename_part(app_name)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     ext = "gif" if fmt.lower() == "gif" else "webp"
@@ -74,7 +80,12 @@ def save_animation(
         out_path = out_dir / f"{base_stem}_{counter}.{ext}"
         counter += 1
 
-    processed = [resize_long_edge(f.convert("RGB"), max_edge) for f in frames]
+    processed = [
+        (f if f.mode == "RGB" else f.convert("RGB"))
+        if (max_edge <= 0 or max(f.size) <= max_edge)
+        else resize_long_edge(f.convert("RGB"), max_edge)
+        for f in frames
+    ]
     duration_ms = max(40, int(round(1000.0 / max(2, int(fps)))))
 
     if ext == "gif":

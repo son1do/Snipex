@@ -40,24 +40,46 @@ def find_vertical_overlap(prev_img: Image.Image, curr_img: Image.Image) -> int:
     x1 = max(x0 + 16, int(w * 0.90))
 
     # Check if frames are practically identical (scroll reached bottom)
+    top_skip = 0
+    bottom_skip = min(20, int(h * 0.05))
     if h1 == h2:
-        diff = np.mean(np.abs(prev_g[:, x0:x1].astype(np.float32) - curr_g[:, x0:x1].astype(np.float32)))
-        if diff < 1.2:
+        row_diff = np.mean(
+            np.abs(prev_g[:, x0:x1].astype(np.float32) - curr_g[:, x0:x1].astype(np.float32)),
+            axis=1,
+        )
+        if float(np.mean(row_diff)) < 1.2:
             return -1
 
-    # Take a template strip near the bottom of prev_img (avoiding fixed footer at very bottom)
-    strip_h = max(24, min(90, int(h * 0.18)))
-    bottom_margin = min(20, int(h * 0.05))
-    tpl_y1 = h1 - bottom_margin
-    tpl_y0 = max(0, tpl_y1 - strip_h)
+        # Automatically exclude static sticky header / footer bands where rows didn't move
+        max_header = int(h * 0.35)
+        while top_skip < max_header and row_diff[top_skip] < 1.2:
+            top_skip += 1
+
+        max_footer = int(h * 0.35)
+        dyn_bottom = 0
+        while dyn_bottom < max_footer and row_diff[h1 - 1 - dyn_bottom] < 1.2:
+            dyn_bottom += 1
+        if dyn_bottom > bottom_skip and (h1 - top_skip - dyn_bottom) >= 48:
+            bottom_skip = dyn_bottom
+
+    # Take a template strip near the bottom of the scrolling content (excluding sticky footer)
+    active_h = h1 - top_skip - bottom_skip
+    if active_h < 32:
+        top_skip = 0
+        bottom_skip = min(20, int(h * 0.05))
+        active_h = h1 - bottom_skip
+
+    strip_h = max(24, min(90, int(active_h * 0.22)))
+    tpl_y1 = h1 - bottom_skip
+    tpl_y0 = max(top_skip, tpl_y1 - strip_h)
     template = prev_g[tpl_y0:tpl_y1, x0:x1]
 
     if template.shape[0] < 16 or template.shape[1] < 16:
         return 0
 
-    # Search inside curr_img (from top down to tpl_y0 so we only detect downward scroll)
-    search_end = min(h2, max(template.shape[0] + 1, h2 - bottom_margin))
-    search_area = curr_g[:search_end, x0:x1]
+    # Search inside curr_img (from top_skip down to tpl_y1 so we only detect downward scroll)
+    search_end = min(h2, max(top_skip + template.shape[0] + 1, h2 - bottom_skip))
+    search_area = curr_g[top_skip:search_end, x0:x1]
     if search_area.shape[0] <= template.shape[0]:
         return 0
 
@@ -67,7 +89,7 @@ def find_vertical_overlap(prev_img: Image.Image, curr_img: Image.Image) -> int:
     if max_val < 0.72:
         return 0
 
-    match_y = max_loc[1]
+    match_y = top_skip + max_loc[1]
     # Shift = tpl_y0 - match_y (how many pixels scrolled down)
     shift = tpl_y0 - match_y
     if shift <= 2:

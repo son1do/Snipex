@@ -90,6 +90,40 @@ class AnnotationItem:
         if self.points:
             self.points = [(px + dx, py + dy) for (px, py) in self.points]
 
+    def transform_coords(self, op: str, w: int, h: int) -> None:
+        """Transform item coordinates to match an image rotate/flip operation on (w, h)."""
+        def _xf(x: int, y: int) -> tuple[int, int]:
+            if op == "rot_cw":
+                return (h - 1 - y, x)
+            if op == "rot_ccw":
+                return (y, w - 1 - x)
+            if op == "flip_h":
+                return (w - 1 - x, y)
+            if op == "flip_v":
+                return (x, h - 1 - y)
+            return (x, y)
+
+        if self.kind == "text":
+            b = self.bounds()
+            cx, cy = b.x + b.w // 2, b.y + b.h // 2
+            ncx, ncy = _xf(cx, cy)
+            nw, nh = (h, w) if op in ("rot_cw", "rot_ccw") else (w, h)
+            nx = max(0, min(max(0, nw - b.w), ncx - b.w // 2))
+            ny = max(0, min(max(0, nh - b.h), ncy - b.h // 2))
+            self.x0 = self.x1 = nx
+            self.y0 = self.y1 = ny
+            return
+
+        nx0, ny0 = _xf(self.x0, self.y0)
+        nx1, ny1 = _xf(self.x1, self.y1)
+        if self.kind == "arrow":
+            self.x0, self.y0, self.x1, self.y1 = nx0, ny0, nx1, ny1
+        else:
+            self.x0, self.y0 = min(nx0, nx1), min(ny0, ny1)
+            self.x1, self.y1 = max(nx0, nx1), max(ny0, ny1)
+        if self.points:
+            self.points = [_xf(px, py) for (px, py) in self.points]
+
     def hit_test(self, px: int, py: int, tolerance: int = 8) -> bool:
         if self.kind in ("pen", "highlighter") and len(self.points) >= 2:
             tol = max(tolerance, self.width + 6)
@@ -248,9 +282,7 @@ class _DocState:
     frame_enabled: bool
     frame_preset: str
     crop_box: Rect | None = None
-    rotation: int = 0  # 0 | 90 | 180 | 270
-    flip_h: bool = False
-    flip_v: bool = False
+    transforms: list[str] = field(default_factory=list)  # ordered "rot_cw"|"rot_ccw"|"flip_h"|"flip_v"
     watermark_enabled: bool = False
     watermark_text: str = ""
     frame_custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None
@@ -327,17 +359,15 @@ class AnnotationDocument:
     def active_base_image(self) -> Image.Image:
         cb = self.state.crop_box
         img = self.base_image if cb is None else self.base_image.crop((cb.x, cb.y, cb.right, cb.bottom))
-        if self.state.flip_h:
-            img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-        if self.state.flip_v:
-            img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
-        rot = self.state.rotation % 360
-        if rot == 90:
-            img = img.transpose(Image.Transpose.ROTATE_270)
-        elif rot == 180:
-            img = img.transpose(Image.Transpose.ROTATE_180)
-        elif rot == 270:
-            img = img.transpose(Image.Transpose.ROTATE_90)
+        for op in self.state.transforms:
+            if op == "rot_cw":
+                img = img.transpose(Image.Transpose.ROTATE_270)
+            elif op == "rot_ccw":
+                img = img.transpose(Image.Transpose.ROTATE_90)
+            elif op == "flip_h":
+                img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+            elif op == "flip_v":
+                img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
         return img
 
     @property
@@ -366,9 +396,7 @@ class AnnotationDocument:
             bool(s.items)
             or s.frame_enabled
             or s.crop_box is not None
-            or s.rotation != 0
-            or s.flip_h
-            or s.flip_v
+            or bool(s.transforms)
             or s.watermark_enabled
             or enhanced
         )
@@ -500,20 +528,22 @@ class AnnotationDocument:
         self._push_state(nxt)
         return len(nxt.items) - 1
 
-    def rotate_90(self, clockwise: bool = True) -> None:
+    def _apply_geometric_transform(self, op: str) -> None:
+        w, h = self.active_base_image.size
         nxt = self._clone_state()
-        nxt.rotation = (nxt.rotation + (90 if clockwise else 270)) % 360
+        nxt.transforms.append(op)
+        for it in nxt.items:
+            it.transform_coords(op, w, h)
         self._push_state(nxt)
+
+    def rotate_90(self, clockwise: bool = True) -> None:
+        self._apply_geometric_transform("rot_cw" if clockwise else "rot_ccw")
 
     def toggle_flip_h(self) -> None:
-        nxt = self._clone_state()
-        nxt.flip_h = not nxt.flip_h
-        self._push_state(nxt)
+        self._apply_geometric_transform("flip_h")
 
     def toggle_flip_v(self) -> None:
-        nxt = self._clone_state()
-        nxt.flip_v = not nxt.flip_v
-        self._push_state(nxt)
+        self._apply_geometric_transform("flip_v")
 
     def set_watermark(self, enabled: bool, text: str | None = None) -> None:
         target_text = self.state.watermark_text if text is None else text
@@ -648,6 +678,44 @@ class AnnotationDocument:
             saturation=1.0,
             sharpness=1.0,
         )
+
+    def apply_style_preset(self, preset: dict) -> None:
+        """Apply both image enhancement and frame settings in a single Undo step."""
+        self.clear_preview_overrides()
+        nxt = self._clone_state()
+        nxt.auto_enhance = bool(preset.get("auto_enhance", False))
+        nxt.brightness = float(preset.get("brightness", 1.0))
+        nxt.contrast = float(preset.get("contrast", 1.0))
+        nxt.saturation = float(preset.get("saturation", 1.0))
+        nxt.sharpness = float(preset.get("sharpness", 1.0))
+        nxt.frame_enabled = bool(preset.get("frame_enabled", False))
+        nxt.frame_backdrop = str(preset.get("frame_backdrop", "gradient"))
+        nxt.frame_preset = str(preset.get("frame_preset", "Lavender"))
+        nxt.frame_padding = int(preset.get("frame_padding", 48))
+        nxt.frame_radius = int(preset.get("frame_radius", 14))
+        nxt.frame_shadow = int(preset.get("frame_shadow", 24))
+        nxt.frame_border = bool(preset.get("frame_border", True))
+        nxt.frame_aspect = str(preset.get("frame_aspect", "auto"))
+        self._push_state(nxt)
+
+    def export_style_preset(self, label: str) -> dict:
+        s = self.state
+        return {
+            "label": label,
+            "auto_enhance": s.auto_enhance,
+            "brightness": s.brightness,
+            "contrast": s.contrast,
+            "saturation": s.saturation,
+            "sharpness": s.sharpness,
+            "frame_enabled": s.frame_enabled,
+            "frame_backdrop": s.frame_backdrop,
+            "frame_preset": s.frame_preset,
+            "frame_padding": s.frame_padding,
+            "frame_radius": s.frame_radius,
+            "frame_shadow": s.frame_shadow,
+            "frame_border": s.frame_border,
+            "frame_aspect": s.frame_aspect,
+        }
 
     def undo(self) -> bool:
         if self._idx > 0:

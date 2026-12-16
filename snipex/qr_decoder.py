@@ -58,6 +58,16 @@ def decode_qr_codes(img: Image.Image) -> list[QrResult]:
         padded = cv2.copyMakeBorder(thresh, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=255)
         raw = _try_decode(detector, cv2.cvtColor(padded, cv2.COLOR_GRAY2BGR))
 
+    # 4. Inverted colors (white QR modules on dark background) + padding
+    if not raw:
+        inv = cv2.bitwise_not(bgr)
+        inv_padded = cv2.copyMakeBorder(inv, 24, 24, 24, 24, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+        raw = _try_decode(detector, inv_padded)
+        if not raw:
+            inv_gray = cv2.cvtColor(inv_padded, cv2.COLOR_BGR2GRAY)
+            _, inv_thresh = cv2.threshold(inv_gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            raw = _try_decode(detector, cv2.cvtColor(inv_thresh, cv2.COLOR_GRAY2BGR))
+
     seen: set[str] = set()
     results: list[QrResult] = []
     for text in raw:
