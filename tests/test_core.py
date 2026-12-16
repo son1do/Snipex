@@ -193,12 +193,13 @@ def test_scroll_worker_finishes_on_main_thread(monkeypatch):
     import threading
     from PySide6.QtCore import QCoreApplication, QObject, QThread, Qt
     import snipex.ui.main_window as mw
+    import snipex.ui.record_dialogs as rd
 
     app = QCoreApplication.instance() or QCoreApplication([])
     main_tid = threading.get_ident()
     dummy_img = Image.new("RGB", (100, 120), (10, 20, 30))
 
-    monkeypatch.setattr(mw, "run_scroll_capture", lambda *args, **kwargs: dummy_img)
+    monkeypatch.setattr(rd, "run_scroll_capture", lambda *args, **kwargs: dummy_img)
 
     received: dict[str, object] = {}
 

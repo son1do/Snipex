@@ -1,25 +1,22 @@
 from __future__ import annotations
 
-import io
-import os
-import subprocess
-import sys
-import threading
-import webbrowser
 from datetime import datetime
+import io
+import sys
+import webbrowser
 from pathlib import Path
 
 from PIL import Image
 import shiboken6
-from PySide6.QtCore import QMimeData, QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
+from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import (
     QAction,
     QColor,
     QDragEnterEvent,
     QDropEvent,
+    QFont,
     QIcon,
     QKeySequence,
-    QMovie,
     QPainter,
     QPen,
     QPixmap,
@@ -38,7 +35,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
-    QScrollArea,
     QStackedWidget,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -48,20 +44,25 @@ from PySide6.QtWidgets import (
 from .. import APP_NAME, APP_VERSION
 from ..capture_engine import capture_region, capture_virtual_screen, detect_target_app_name
 from ..config import ConfigManager
-from ..ocr_engine import run_ocr
 from ..qr_decoder import decode_qr_codes
-from ..screen_recorder import (
-    convert_recording_format,
-    load_recording_frames,
-    record_region_frames,
-    save_animation,
-)
-from ..scroll_capture import run_scroll_capture
 from ..uia_snap import collect_ui_elements
 from ..win32_utils import Rect, create_global_hotkey_filter
+from .capture_guides import _CaptureFrameGuide, _CountdownBanner, _ShutterFlashOverlay
+from .clipboard_utils import (
+    copy_file_to_clipboard,
+    extract_dropped_image_paths,
+    read_clipboard_pil_image,
+)
 from .editor import EditorWindow, OcrResultDialog, _OcrWorker
+from .history_panel import HistoryDialog, HistoryListView, flash_copy_button
 from .icons import get_default_icon_color, svg_icon
 from .overlay import CaptureOverlaySession
+from .record_dialogs import (
+    _RecordDoneDialog,
+    _RecordWorker,
+    _ScrollCaptureWorker,
+    _ScrollProgressDialog,
+)
 from .settings_dialog import SettingsDialog
 from .theme import enable_clear_window, pil_to_qpixmap
 from .widgets import (
@@ -71,6 +72,7 @@ from .widgets import (
     GlassToast,
     handle_frameless_resize_native_event,
 )
+from .worker_utils import BackgroundTaskRunner
 
 
 def _resolve_asset_path(filename: str) -> Path:
@@ -103,484 +105,6 @@ def create_app_icon() -> QIcon:
     return QIcon(pm)
 
 
-class _ScrollCaptureWorker(QObject):
-    progress = Signal(int, int)
-    finished = Signal(object, str, str)  # (PIL.Image | None, str error, str app_name)
-
-    def __init__(
-        self,
-        region: Rect,
-        app_name: str,
-        max_pages: int,
-        delay_ms: int,
-        wheel_clicks: int,
-        auto_focus: bool = True,
-    ) -> None:
-        super().__init__()
-        self.region = region
-        self.app_name = app_name
-        self.max_pages = max_pages
-        self.delay_ms = delay_ms
-        self.wheel_clicks = wheel_clicks
-        self.auto_focus = auto_focus
-        self.stop_event = threading.Event()
-
-    def run(self) -> None:
-        try:
-            img = run_scroll_capture(
-                self.region,
-                max_pages=self.max_pages,
-                delay_ms=self.delay_ms,
-                wheel_clicks=self.wheel_clicks,
-                stop_event=self.stop_event,
-                progress_cb=lambda cur, tot: self.progress.emit(cur, tot),
-                auto_focus=self.auto_focus,
-            )
-            self.finished.emit(img, "", self.app_name)
-        except Exception as exc:
-            self.finished.emit(None, str(exc), self.app_name)
-
-
-class _RecordWorker(QObject):
-    progress = Signal(float, float, int)  # (elapsed, max_sec, frame_count)
-    encoding = Signal()
-    finished = Signal(str, str)  # (saved_path_str, error_str)
-
-    def __init__(
-        self,
-        region: Rect,
-        app_name: str,
-        save_dir: str,
-        pattern: str,
-        max_duration_sec: float,
-        fps: int,
-        fmt: str,
-        subfolder_mode: str = "none",
-    ) -> None:
-        super().__init__()
-        self.region = region
-        self.app_name = app_name
-        self.save_dir = save_dir
-        self.pattern = pattern
-        self.max_duration_sec = max_duration_sec
-        self.fps = fps
-        self.fmt = fmt
-        self.subfolder_mode = subfolder_mode
-        self.stop_event = threading.Event()
-
-    def run(self) -> None:
-        try:
-            stats: dict[str, float] = {}
-            frames = record_region_frames(
-                self.region,
-                max_duration_sec=self.max_duration_sec,
-                fps=self.fps,
-                stop_event=self.stop_event,
-                progress_cb=lambda el, mx, cnt: self.progress.emit(el, mx, cnt),
-                stats_out=stats,
-            )
-            self.encoding.emit()
-            eff_fps = stats.get("effective_fps", float(self.fps))
-            out_path = save_animation(
-                frames,
-                save_dir=self.save_dir,
-                pattern=self.pattern,
-                app_name=self.app_name,
-                fmt=self.fmt,
-                fps=eff_fps,
-                subfolder_mode=self.subfolder_mode,
-            )
-            self.finished.emit(str(out_path), "")
-        except Exception as exc:
-            self.finished.emit("", str(exc))
-
-
-class _ScrollProgressDialog(QDialog):
-    def __init__(self, stop_cb, title: str = "スクロール撮影中...", stop_label: str = "ここで終了して結合する", parent: QWidget | None = None) -> None:
-        super().__init__(
-            parent,
-            Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowDoesNotAcceptFocus,
-        )
-        self._stop_cb = stop_cb
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setWindowTitle(title)
-        self.setFixedSize(308, 108)
-        lay = QVBoxLayout(self)
-        self.lbl = QLabel(f"{title} (準備中)")
-        lay.addWidget(self.lbl)
-        self.btn_stop = QPushButton(stop_label)
-        self.btn_stop.setObjectName("dangerBtn")
-        self.btn_stop.clicked.connect(self._on_stop_clicked)
-        lay.addWidget(self.btn_stop)
-        enable_clear_window(self, mode="acrylic")
-
-    def _on_stop_clicked(self) -> None:
-        self.btn_stop.setEnabled(False)
-        self.btn_stop.setText("処理中...")
-        self.lbl.setText("書き出し中... しばらくお待ちください")
-        self._stop_cb()
-
-    def set_encoding_state(self) -> None:
-        self.btn_stop.setEnabled(False)
-        self.btn_stop.setText("書き出し中...")
-        self.lbl.setText("動画を書き出し中... しばらくお待ちください")
-
-    def update_progress(self, cur: int, tot: int) -> None:
-        self.lbl.setText(f"自動スクロール撮影中... ({cur} / {tot} ページ)")
-
-    def update_record_progress(self, elapsed: float, max_sec: float, frames: int) -> None:
-        self.lbl.setText(f"録画中... {elapsed:.1f}s / {max_sec:.0f}s ({frames} frames)")
-
-    def closeEvent(self, event) -> None:
-        self._stop_cb()
-        super().closeEvent(event)
-
-
-class _CountdownBanner(QWidget):
-    def __init__(self, cancel_cb) -> None:
-        super().__init__(
-            None,
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowDoesNotAcceptFocus,
-        )
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setObjectName("countdownBanner")
-        self.setFixedSize(296, 58)
-        root = QHBoxLayout(self)
-        root.setContentsMargins(14, 8, 10, 8)
-        root.setSpacing(8)
-
-        # Scoped strictly to #countdownBanner so child buttons keep their own clear QSS
-        self.setStyleSheet(
-            "QWidget#countdownBanner { background-color: rgba(16, 24, 40, 118); "
-            "border: 1.5px solid rgba(224, 242, 254, 195); border-radius: 14px; }"
-        )
-
-        self.lbl = QLabel("")
-        self.lbl.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
-        self.lbl.setStyleSheet(
-            "background: transparent; border: none; color: #f8fafc; font-size: 16px; font-weight: bold;"
-        )
-        root.addWidget(self.lbl, 1)
-
-        btn_cancel = QPushButton("中止")
-        btn_cancel.setIcon(svg_icon("close", "#fecaca", 14))
-        btn_cancel.setObjectName("dangerBtn")
-        btn_cancel.setFixedHeight(32)
-        btn_cancel.clicked.connect(cancel_cb)
-        root.addWidget(btn_cancel)
-        enable_clear_window(self, mode="acrylic")
-
-    def set_seconds(self, sec: int, action_label: str = "撮影") -> None:
-        self.lbl.setText(f"{sec} 秒後に{action_label}...")
-
-
-class _CaptureFrameGuide(QWidget):
-    """Click-through translucent border overlay showing the target capture region."""
-
-    def __init__(
-        self,
-        region: Rect,
-        border_pad: int = 4,
-        color: str = "#38bdf8",
-        pulse: bool = False,
-        show_rec_badge: bool = False,
-    ) -> None:
-        super().__init__(
-            None,
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-            | Qt.WindowType.WindowDoesNotAcceptFocus
-            | Qt.WindowType.WindowTransparentForInput,
-        )
-        self._region = region
-        self._pad = border_pad
-        self._color = QColor(color)
-        self._pulse = pulse
-        self._show_rec_badge = show_rec_badge
-        self._rec_elapsed = 0.0
-        self._pulse_hi = True
-        self._pulse_timer: QTimer | None = None
-        if pulse:
-            self._pulse_timer = QTimer(self)
-            self._pulse_timer.setInterval(450)
-            self._pulse_timer.timeout.connect(self._toggle_pulse)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAutoFillBackground(False)
-
-    def set_elapsed(self, elapsed_sec: float, _max_sec: float = 0.0, _frames: int = 0) -> None:
-        self._rec_elapsed = max(0.0, float(elapsed_sec))
-        self.update()
-
-    def _toggle_pulse(self) -> None:
-        self._pulse_hi = not self._pulse_hi
-        self.update()
-
-    def hideEvent(self, event) -> None:
-        if self._pulse_timer is not None:
-            self._pulse_timer.stop()
-        super().hideEvent(event)
-
-    def _compute_logical_geometry(self) -> QRect:
-        from ..win32_utils import get_monitors_info
-        from .overlay import match_screen_to_physical_rect
-
-        cx = self._region.x + self._region.w // 2
-        cy = self._region.y + self._region.h // 2
-        monitors = list(get_monitors_info())
-
-        for scr in QApplication.screens():
-            g = scr.geometry()
-            dpr = max(1.0, float(scr.devicePixelRatio()))
-            phys = match_screen_to_physical_rect(g.x(), g.y(), g.width(), g.height(), dpr, monitors)
-            monitors = [m for m in monitors if m.rect != phys]
-            if phys.contains(cx, cy):
-                lx = g.x() + int(round((self._region.x - self._pad - phys.x) / dpr))
-                ly = g.y() + int(round((self._region.y - self._pad - phys.y) / dpr))
-                lw = max(10, int(round((self._region.w + self._pad * 2) / dpr)))
-                lh = max(10, int(round((self._region.h + self._pad * 2) / dpr)))
-                return QRect(lx, ly, lw, lh)
-
-        return QRect(
-            self._region.x - self._pad,
-            self._region.y - self._pad,
-            max(10, self._region.w + self._pad * 2),
-            max(10, self._region.h + self._pad * 2),
-        )
-
-    def show_over_region(self) -> None:
-        geom = self._compute_logical_geometry()
-        self.setGeometry(geom)
-        self.show()
-        self.raise_()
-        if self._pulse_timer is not None:
-            self._pulse_timer.start()
-        self.update()
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        rect = QRectF(2.0, 2.0, max(2.0, self.width() - 4.0), max(2.0, self.height() - 4.0))
-        # Outer dark contrast halo so frame stays crisp on both white and dark backgrounds
-        painter.setPen(QPen(QColor(15, 23, 42, 180), 4.0))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 3.0, 3.0)
-
-        # Crisp dashed border (pulses when recording)
-        col = QColor(self._color)
-        if self._pulse and not self._pulse_hi:
-            col.setAlpha(125)
-        pen = QPen(col, 2.5 if (self._pulse and self._pulse_hi) else 2.0, Qt.PenStyle.DashLine)
-        painter.setPen(pen)
-        painter.drawRoundedRect(rect, 3.0, 3.0)
-
-        # Mini REC elapsed badge during screen recording (#21)
-        if self._show_rec_badge and self.width() >= 110 and self.height() >= 40:
-            secs = int(self._rec_elapsed)
-            badge_txt = f"● REC {secs // 60:02d}:{secs % 60:02d}"
-            f = painter.font()
-            f.setPointSize(8)
-            f.setBold(True)
-            painter.setFont(f)
-            fm = painter.fontMetrics()
-            bw = fm.horizontalAdvance(badge_txt) + 14
-            bh = fm.height() + 6
-            brect = QRectF(8.0, 8.0, float(bw), float(bh))
-            painter.setPen(QPen(QColor(248, 113, 113, 220), 1.0))
-            painter.setBrush(QColor(15, 23, 42, 210))
-            painter.drawRoundedRect(brect, 6.0, 6.0)
-            painter.setPen(QColor("#fca5a5") if self._pulse_hi else QColor("#f87171"))
-            painter.drawText(brect, Qt.AlignmentFlag.AlignCenter, badge_txt)
-        painter.end()
-
-
-class _ShutterFlashOverlay(_CaptureFrameGuide):
-    """Brief 120ms white shutter flash over the captured region for tactile feedback (#24)."""
-
-    def __init__(self, region: Rect) -> None:
-        super().__init__(region, border_pad=2, color="#ffffff", pulse=False)
-        self._alpha = 165
-        self._fade_timer = QTimer(self)
-        self._fade_timer.setInterval(24)
-        self._fade_timer.timeout.connect(self._step_fade)
-        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-
-    def flash(self) -> None:
-        self.show_over_region()
-        self._fade_timer.start()
-
-    def _step_fade(self) -> None:
-        self._alpha -= 36
-        if self._alpha <= 0:
-            self._fade_timer.stop()
-            self.close()
-        else:
-            self.update()
-
-    def paintEvent(self, _event) -> None:
-        painter = QPainter(self)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
-        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        rect = QRectF(1.0, 1.0, max(2.0, self.width() - 2.0), max(2.0, self.height() - 2.0))
-        painter.fillRect(rect, QColor(255, 255, 255, max(0, self._alpha // 2)))
-        painter.setPen(QPen(QColor(255, 255, 255, max(0, min(255, self._alpha + 40))), 3.0))
-        painter.drawRect(rect)
-        painter.end()
-
-
-class _RecordDoneDialog(QDialog):
-    """Quick action dialog with mini animated preview and one-click format conversion (#13)."""
-
-    def __init__(self, saved_path: Path, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.saved_path = saved_path
-        self._movie: QMovie | None = None
-        self._mp4_frames: list[QPixmap] = []
-        self._mp4_idx = 0
-        self._mp4_timer: QTimer | None = None
-
-        self.setWindowTitle("録画保存完了")
-        self.resize(480, 340)
-
-        lay = QVBoxLayout(self)
-        lay.setContentsMargins(16, 14, 16, 14)
-        lay.setSpacing(10)
-
-        self.info_lbl = QLabel(f"録画を保存しました（ファイル＆パスをコピー済み）:\n{saved_path.name}")
-        self.info_lbl.setWordWrap(True)
-        lay.addWidget(self.info_lbl)
-
-        # Mini animated preview area
-        self.preview_lbl = QLabel("プレビュー読込中...")
-        self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.preview_lbl.setMinimumHeight(170)
-        self.preview_lbl.setStyleSheet(
-            "background-color: rgba(10, 14, 24, 180); border: 1px solid rgba(148, 163, 184, 70); border-radius: 10px;"
-        )
-        lay.addWidget(self.preview_lbl, 1)
-        self._init_preview()
-
-        # One-click cross-format conversion row
-        ext = saved_path.suffix.lstrip(".").lower()
-        conv_row = QHBoxLayout()
-        conv_row.setSpacing(6)
-        conv_lbl = QLabel("別形式にも変換:")
-        conv_lbl.setStyleSheet("font-size: 11px; color: #94a3b8;")
-        conv_row.addWidget(conv_lbl)
-        for target_fmt, btn_txt in (("mp4", "MP4 変換"), ("gif", "GIF 変換"), ("webp", "WebP 変換")):
-            if target_fmt == ext:
-                continue
-            b_conv = QPushButton(btn_txt)
-            b_conv.setFixedHeight(26)
-            b_conv.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
-            b_conv.clicked.connect(lambda _c=False, tf=target_fmt, btn=b_conv: self._convert_to(tf, btn))
-            conv_row.addWidget(b_conv)
-        conv_row.addStretch()
-        lay.addLayout(conv_row)
-
-        row = QHBoxLayout()
-        btn_play = QPushButton("外部アプリで再生")
-        btn_play.setObjectName("primaryBtn")
-        btn_play.clicked.connect(self._open_file)
-
-        btn_folder = QPushButton("フォルダを開く")
-        btn_folder.clicked.connect(self._open_folder)
-
-        btn_close = QPushButton("閉じる")
-        btn_close.clicked.connect(self.accept)
-
-        row.addWidget(btn_play)
-        row.addWidget(btn_folder)
-        row.addStretch()
-        row.addWidget(btn_close)
-        lay.addLayout(row)
-        enable_clear_window(self, mode="acrylic")
-
-    def _init_preview(self) -> None:
-        ext = self.saved_path.suffix.lstrip(".").lower()
-        try:
-            if ext in ("gif", "webp"):
-                movie = QMovie(str(self.saved_path))
-                if movie.isValid():
-                    movie.setScaledSize(QSize(420, 180))
-                    self._movie = movie
-                    self.preview_lbl.setMovie(movie)
-                    movie.start()
-                    return
-            frames, fps = load_recording_frames(self.saved_path, max_frames=45)
-            if frames:
-                for f in frames:
-                    pm = pil_to_qpixmap(f).scaled(
-                        420, 176, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                    )
-                    self._mp4_frames.append(pm)
-                self.preview_lbl.setPixmap(self._mp4_frames[0])
-                if len(self._mp4_frames) > 1:
-                    self._mp4_timer = QTimer(self)
-                    self._mp4_timer.setInterval(max(50, int(round(1000.0 / max(2.0, fps)))))
-                    self._mp4_timer.timeout.connect(self._tick_mp4_preview)
-                    self._mp4_timer.start()
-                return
-        except Exception:
-            pass
-        self.preview_lbl.setText("プレビュー表示非対応の形式です（「外部アプリで再生」で確認できます）")
-
-    def _tick_mp4_preview(self) -> None:
-        if not self._mp4_frames:
-            return
-        self._mp4_idx = (self._mp4_idx + 1) % len(self._mp4_frames)
-        self.preview_lbl.setPixmap(self._mp4_frames[self._mp4_idx])
-
-    def _convert_to(self, target_fmt: str, btn: QPushButton) -> None:
-        btn.setEnabled(False)
-        btn.setText("変換中...")
-        QApplication.processEvents()
-        try:
-            new_path = convert_recording_format(self.saved_path, target_fmt)
-            mime = QMimeData()
-            mime.setUrls([QUrl.fromLocalFile(str(new_path))])
-            mime.setText(str(new_path))
-            QApplication.clipboard().setMimeData(mime)
-            btn.setText(f"✓ {target_fmt.upper()}保存済")
-            GlassToast(self, f"{new_path.name} を保存＆コピーしました")
-        except Exception as exc:
-            btn.setEnabled(True)
-            btn.setText(f"{target_fmt.upper()} 変換")
-            QMessageBox.warning(self, "変換エラー", str(exc))
-
-    def closeEvent(self, event) -> None:
-        if self._movie is not None:
-            self._movie.stop()
-        if self._mp4_timer is not None:
-            self._mp4_timer.stop()
-        super().closeEvent(event)
-
-    def _open_file(self) -> None:
-        try:
-            os.startfile(str(self.saved_path))
-        except Exception:
-            pass
-
-    def _open_folder(self) -> None:
-        try:
-            subprocess.Popen(["explorer", "/select,", str(self.saved_path)])
-        except Exception:
-            pass
-
-
 class LauncherWindow(QMainWindow):
     def __init__(self, config: ConfigManager) -> None:
         super().__init__()
@@ -596,18 +120,15 @@ class LauncherWindow(QMainWindow):
         self._editors: list[EditorWindow] = []
         self._hidden_editor_for_capture: EditorWindow | None = None
         self._tray_notified = False
-        self._capture_history: list[dict] = []  # recent 20 captures: {image, thumb, app, time}
-        self._scroll_thread: QThread | None = None
-        self._scroll_worker: _ScrollCaptureWorker | None = None
+        self._capture_history: list[dict] = []  # recent 20 captures: {bytes, thumb, app, size, time}
+        self._scroll_runner = BackgroundTaskRunner(self)
         self._scroll_dialog: _ScrollProgressDialog | None = None
 
-        self._rec_thread: QThread | None = None
-        self._rec_worker: _RecordWorker | None = None
+        self._rec_runner = BackgroundTaskRunner(self)
         self._rec_dialog: _ScrollProgressDialog | None = None
         self._rec_guide: _CaptureFrameGuide | None = None
 
-        self._ocr_thread: QThread | None = None
-        self._ocr_worker: _OcrWorker | None = None
+        self._ocr_runner = BackgroundTaskRunner(self)
         self._themed_buttons: list[tuple[QPushButton, str, int, str | None]] = []
 
         self._countdown_banner: _CountdownBanner | None = None
@@ -763,10 +284,10 @@ class LauncherWindow(QMainWindow):
         root.addLayout(grid)
 
         self.status_lbl = QLabel("待機中 — 画像ファイルのD&Dや Ctrl+V でもエディタを開けます")
-        self.status_lbl.setStyleSheet("color: #94a3b8; font-size: 11px;")
+        self.status_lbl.setObjectName("mutedLabel")
         root.addWidget(self.status_lbl)
 
-        # Collapsible capture history drawer (recent 20 captures) (#13)
+        # Collapsible capture history drawer (recent 20 captures)
         self.history_drawer = QFrame()
         self.history_drawer.setObjectName("historyDrawer")
         h_lay = QVBoxLayout(self.history_drawer)
@@ -782,28 +303,24 @@ class LauncherWindow(QMainWindow):
         self.history_search_edit.setPlaceholderText("アプリ名で検索...")
         self.history_search_edit.setFixedSize(140, 22)
         self.history_search_edit.setStyleSheet("QLineEdit { font-size: 11px; padding: 1px 6px; border-radius: 6px; }")
-        self.history_search_edit.textChanged.connect(lambda _t: self._refresh_history_ui())
         h_hdr.addWidget(self.history_search_edit)
         btn_clear_hist = QPushButton("履歴クリア")
+        btn_clear_hist.setObjectName("compactBtn")
         btn_clear_hist.setFixedHeight(22)
-        btn_clear_hist.setStyleSheet("QPushButton { font-size: 10.5px; padding: 1px 8px; }")
         btn_clear_hist.clicked.connect(self._clear_history)
         h_hdr.addWidget(btn_clear_hist)
         h_lay.addLayout(h_hdr)
 
-        self.history_scroll = QScrollArea()
-        self.history_scroll.setWidgetResizable(True)
-        self.history_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self.history_scroll.setFixedHeight(148)
-        self.history_scroll.setStyleSheet("background: transparent;")
-        self.history_list_host = QWidget()
-        self.history_list_host.setStyleSheet("background: transparent;")
-        self.history_list_lay = QVBoxLayout(self.history_list_host)
-        self.history_list_lay.setContentsMargins(0, 0, 0, 0)
-        self.history_list_lay.setSpacing(4)
-        self.history_list_lay.addStretch()
-        self.history_scroll.setWidget(self.history_list_host)
-        h_lay.addWidget(self.history_scroll)
+        self.history_list_view = HistoryListView(
+            get_entries=lambda: self._capture_history,
+            on_open=self._reopen_history_item,
+            on_copy=self._copy_history_item,
+            on_delete=self._delete_history_item,
+            compact=True,
+            search_edit=self.history_search_edit,
+            parent=self.history_drawer,
+        )
+        h_lay.addWidget(self.history_list_view)
 
         self.history_drawer.setVisible(False)
         root.addWidget(self.history_drawer)
@@ -893,74 +410,10 @@ class LauncherWindow(QMainWindow):
             self._refresh_history_ui()
 
     def _refresh_history_ui(self) -> None:
-        if not hasattr(self, "history_list_lay"):
+        if not hasattr(self, "history_list_view"):
             return
         self.history_title_lbl.setText(f"撮影履歴 ({len(self._capture_history)}/20)")
-        while self.history_list_lay.count() > 0:
-            it = self.history_list_lay.takeAt(0)
-            w = it.widget()
-            if w is not None:
-                w.deleteLater()
-
-        query = self.history_search_edit.text().strip().lower() if hasattr(self, "history_search_edit") else ""
-        filtered = [
-            (idx, e)
-            for idx, e in enumerate(self._capture_history)
-            if not query or query in str(e.get("app", "")).lower() or query in str(e.get("time", "")).lower()
-        ]
-
-        if not filtered:
-            empty = QLabel("一致する撮影履歴がありません" if query else "まだ撮影履歴がありません")
-            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            empty.setStyleSheet("color: #64748b; font-size: 11px; padding: 18px;")
-            self.history_list_lay.addWidget(empty)
-            self.history_list_lay.addStretch()
-            return
-
-        for idx, entry in filtered:
-            row_card = QFrame()
-            row_card.setObjectName("historyRowCard")
-            rl = QHBoxLayout(row_card)
-            rl.setContentsMargins(6, 4, 6, 4)
-            rl.setSpacing(6)
-
-            th_lbl = QLabel()
-            th_lbl.setFixedSize(56, 36)
-            th_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
-            th_lbl.setPixmap(
-                entry["thumb"].scaled(
-                    56, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                )
-            )
-            th_lbl.setStyleSheet("border: none; background: rgba(0,0,0,70); border-radius: 4px;")
-            rl.addWidget(th_lbl)
-
-            info_lbl = QLabel(f"<b>{entry['app']}</b><br><span style='color:#94a3b8;'>{entry['time']} · {entry['size']}</span>")
-            info_lbl.setStyleSheet("border: none; background: transparent; font-size: 11px;")
-            rl.addWidget(info_lbl, 1)
-
-            btn_open = QPushButton("編集")
-            btn_open.setFixedHeight(24)
-            btn_open.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 8px; }")
-            btn_open.clicked.connect(lambda _c=False, i=idx: self._reopen_history_item(i))
-            rl.addWidget(btn_open)
-
-            btn_copy = QPushButton("コピー")
-            btn_copy.setFixedHeight(24)
-            btn_copy.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 8px; }")
-            btn_copy.clicked.connect(lambda _c=False, i=idx: self._copy_history_item(i))
-            rl.addWidget(btn_copy)
-
-            btn_del = QPushButton("×")
-            btn_del.setFixedSize(22, 24)
-            btn_del.setToolTip("この履歴を削除")
-            btn_del.setStyleSheet("QPushButton { font-size: 11px; padding: 0; }")
-            btn_del.clicked.connect(lambda _c=False, i=idx: self._delete_history_item(i))
-            rl.addWidget(btn_del)
-
-            self.history_list_lay.addWidget(row_card)
-
-        self.history_list_lay.addStretch()
+        self.history_list_view.refresh()
 
     def _reopen_history_item(self, idx: int) -> None:
         if 0 <= idx < len(self._capture_history):
@@ -973,15 +426,7 @@ class LauncherWindow(QMainWindow):
             QApplication.clipboard().setPixmap(pil_to_qpixmap(self._decode_history_image(entry)))
             target = toast_parent if (toast_parent is not None and shiboken6.isValid(toast_parent)) else self
             GlassToast(target, f"{entry['app']} をクリップボードにコピーしました")
-            if button is not None and shiboken6.isValid(button):
-                orig = button.text()
-                button.setText("✓ コピー済み")
-
-                def _restore() -> None:
-                    if shiboken6.isValid(button):
-                        button.setText(orig)
-
-                QTimer.singleShot(1400, target, _restore)
+            flash_copy_button(button, target)
 
     def _apply_dock_layout(self, dock: bool, restore_pos: bool) -> None:
         if hasattr(self, "_resize_helper"):
@@ -1011,15 +456,10 @@ class LauncherWindow(QMainWindow):
         self.config.set("window_geometries", geoms, auto_save=True)
 
     def dragEnterEvent(self, event: QDragEnterEvent) -> None:
-        if event.mimeData().hasUrls():
-            for url in event.mimeData().urls():
-                if url.isLocalFile() and Path(url.toLocalFile()).suffix.lower() in (
-                    ".png", ".jpg", ".jpeg", ".webp", ".bmp",
-                ):
-                    event.acceptProposedAction()
-                    if hasattr(self, "_drop_overlay"):
-                        self._drop_overlay.show_over_parent()
-                    return
+        if extract_dropped_image_paths(event.mimeData()):
+            event.acceptProposedAction()
+            if hasattr(self, "_drop_overlay"):
+                self._drop_overlay.show_over_parent()
 
     def dragLeaveEvent(self, event) -> None:
         if hasattr(self, "_drop_overlay"):
@@ -1029,25 +469,18 @@ class LauncherWindow(QMainWindow):
     def dropEvent(self, event: QDropEvent) -> None:
         if hasattr(self, "_drop_overlay"):
             self._drop_overlay.hide()
-        for url in event.mimeData().urls():
-            if not url.isLocalFile():
-                continue
-            p = Path(url.toLocalFile())
-            if p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".bmp"):
-                try:
-                    img = Image.open(p).convert("RGB")
-                    self._open_editor(img, p.stem)
-                except Exception as exc:
-                    QMessageBox.warning(self, "画像読込エラー", str(exc))
+        for p in extract_dropped_image_paths(event.mimeData()):
+            try:
+                img = Image.open(p).convert("RGB")
+                self._open_editor(img, p.stem)
+            except Exception as exc:
+                QMessageBox.warning(self, "画像読込エラー", str(exc))
 
     def open_from_clipboard(self) -> None:
-        qimg = QApplication.clipboard().image()
-        if qimg.isNull():
+        img = read_clipboard_pil_image()
+        if img is None:
             GlassToast(self, "クリップボードに画像がありません")
             return
-        qimg = qimg.convertToFormat(qimg.Format.Format_RGBA8888)
-        ptr = qimg.constBits()
-        img = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(ptr)).convert("RGB")
         self._open_editor(img, "Clipboard")
 
     def _setup_tray(self) -> None:
@@ -1168,14 +601,13 @@ class LauncherWindow(QMainWindow):
         if self._active_overlay is not None:
             self._active_overlay.cancel()
         self._cancel_countdown()
-        if self._scroll_worker is not None:
-            self._scroll_worker.stop_event.set()
-        if self._rec_worker is not None:
-            self._rec_worker.stop_event.set()
-        for t in (self._scroll_thread, self._rec_thread, self._ocr_thread):
-            if t is not None and t.isRunning():
-                t.quit()
-                t.wait(3000)
+        if isinstance(self._scroll_runner.worker, _ScrollCaptureWorker):
+            self._scroll_runner.worker.stop_event.set()
+        if isinstance(self._rec_runner.worker, _RecordWorker):
+            self._rec_runner.worker.stop_event.set()
+        self._scroll_runner.cleanup()
+        self._rec_runner.cleanup()
+        self._ocr_runner.cleanup()
         self._save_launcher_geometry()
         self._hotkey_filter.unregister_all()
         self.tray.hide()
@@ -1198,124 +630,14 @@ class LauncherWindow(QMainWindow):
 
     def open_history_dialog(self, parent_widget: QWidget | None = None) -> None:
         owner = parent_widget if isinstance(parent_widget, QWidget) else self
-        dlg = QDialog(owner)
-        dlg.setWindowTitle(f"撮影履歴 ({len(self._capture_history)}/20)")
-        dlg.resize(460, 420)
-        lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(12, 10, 12, 10)
-        lay.setSpacing(8)
-
-        hdr = QHBoxLayout()
-        hdr_lbl = QLabel(f"最近の撮影履歴 ({len(self._capture_history)}/20)")
-        hdr_lbl.setObjectName("sectionTitle")
-        hdr.addWidget(hdr_lbl)
-        hdr.addStretch()
-
-        search_edit = QLineEdit()
-        search_edit.setPlaceholderText("アプリ名・時刻で絞り込み...")
-        search_edit.setFixedHeight(26)
-
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setFrameShape(QFrame.Shape.NoFrame)
-        host = QWidget()
-        host.setStyleSheet("background: transparent;")
-        list_lay = QVBoxLayout(host)
-        list_lay.setContentsMargins(0, 0, 0, 0)
-        list_lay.setSpacing(5)
-        scroll.setWidget(host)
-
-        def _populate() -> None:
-            hdr_lbl.setText(f"最近の撮影履歴 ({len(self._capture_history)}/20)")
-            dlg.setWindowTitle(f"撮影履歴 ({len(self._capture_history)}/20)")
-            while list_lay.count() > 0:
-                it = list_lay.takeAt(0)
-                w = it.widget()
-                if w is not None:
-                    w.deleteLater()
-            q = search_edit.text().strip().lower()
-            filtered = [
-                (i, e)
-                for i, e in enumerate(self._capture_history)
-                if not q or q in str(e.get("app", "")).lower() or q in str(e.get("time", "")).lower()
-            ]
-            if not filtered:
-                empty = QLabel("一致する撮影履歴がありません" if q else "まだ撮影履歴がありません")
-                empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                empty.setStyleSheet("color: #94a3b8; font-size: 12px; padding: 28px;")
-                list_lay.addWidget(empty)
-                list_lay.addStretch()
-                return
-            for idx, entry in filtered:
-                card = QFrame()
-                card.setObjectName("historyRowCard")
-                rl = QHBoxLayout(card)
-                rl.setContentsMargins(8, 6, 8, 6)
-                rl.setSpacing(6)
-
-                th = QLabel()
-                th.setFixedSize(64, 40)
-                th.setAlignment(Qt.AlignmentFlag.AlignCenter)
-                th.setPixmap(
-                    entry["thumb"].scaled(
-                        64, 40, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
-                    )
-                )
-                th.setStyleSheet("border: none; background: rgba(0,0,0,70); border-radius: 4px;")
-                rl.addWidget(th)
-
-                info = QLabel(
-                    f"<b>{entry['app']}</b><br><span style='color:#94a3b8;'>{entry['time']} · {entry['size']}</span>"
-                )
-                info.setStyleSheet("border: none; background: transparent; font-size: 11.5px;")
-                rl.addWidget(info, 1)
-
-                b_open = QPushButton("編集")
-                b_open.setObjectName("primaryBtn")
-                b_open.setFixedHeight(26)
-                b_open.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
-                b_open.clicked.connect(lambda _c=False, i=idx: (dlg.accept(), self._reopen_history_item(i)))
-                rl.addWidget(b_open)
-
-                b_copy = QPushButton("コピー")
-                b_copy.setFixedHeight(26)
-                b_copy.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
-                b_copy.clicked.connect(
-                    lambda _c=False, i=idx, btn=b_copy: self._copy_history_item(i, toast_parent=dlg, button=btn)
-                )
-                rl.addWidget(b_copy)
-
-                b_del = QPushButton("×")
-                b_del.setFixedSize(24, 26)
-                b_del.setToolTip("この履歴を削除")
-                b_del.setStyleSheet("QPushButton { font-size: 11px; padding: 0; }")
-                b_del.clicked.connect(lambda _c=False, i=idx: (self._delete_history_item(i), _populate()))
-                rl.addWidget(b_del)
-
-                list_lay.addWidget(card)
-            list_lay.addStretch()
-
-        search_edit.textChanged.connect(lambda _t: _populate())
-
-        btn_clear = QPushButton("履歴クリア")
-        btn_clear.setFixedHeight(24)
-        btn_clear.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 8px; }")
-        btn_clear.clicked.connect(lambda: (self._clear_history(), _populate()))
-        hdr.addWidget(btn_clear)
-
-        lay.addLayout(hdr)
-        lay.addWidget(search_edit)
-        lay.addWidget(scroll, 1)
-
-        btn_close = QPushButton("閉じる")
-        btn_close.clicked.connect(dlg.accept)
-        foot = QHBoxLayout()
-        foot.addStretch()
-        foot.addWidget(btn_close)
-        lay.addLayout(foot)
-
-        _populate()
-        enable_clear_window(dlg, mode="acrylic")
+        dlg = HistoryDialog(
+            get_entries=lambda: self._capture_history,
+            on_open=self._reopen_history_item,
+            on_copy=self._copy_history_item,
+            on_delete=self._delete_history_item,
+            on_clear=self._clear_history,
+            parent=owner,
+        )
         dlg.exec()
 
     def open_settings(self, parent_widget: QWidget | None = None) -> None:
@@ -1528,29 +850,17 @@ class LauncherWindow(QMainWindow):
         self._open_editor(img, app_name)
 
     def _start_async_quick_ocr(self, img: Image.Image) -> None:
-        if self._ocr_thread is not None and self._ocr_thread.isRunning():
+        if self._ocr_runner.is_running:
             return
         lang_val = str(self.config.get("ocr_language", "auto"))
         lang_tag = None if lang_val == "auto" else lang_val
 
-        self._ocr_thread = QThread(self)
-        self._ocr_worker = _OcrWorker(img, lang_tag=lang_tag, task_kind="quick")
-        self._ocr_worker.moveToThread(self._ocr_thread)
-        self._ocr_worker.finished.connect(self._on_quick_ocr_finished, Qt.ConnectionType.QueuedConnection)
-        self._ocr_thread.started.connect(self._ocr_worker.run)
-        self._ocr_thread.start()
+        worker = _OcrWorker(img, lang_tag=lang_tag, task_kind="quick")
+        BackgroundTaskRunner.connect_queued(worker.finished, self._on_quick_ocr_finished)
+        self._ocr_runner.start(worker)
 
     def _on_quick_ocr_finished(self, res, _task_kind: str) -> None:
-        if self._ocr_thread is not None:
-            t = self._ocr_thread
-            self._ocr_thread = None
-            t.quit()
-            t.wait(3000)
-            t.deleteLater()
-        if self._ocr_worker is not None:
-            w = self._ocr_worker
-            self._ocr_worker = None
-            w.deleteLater()
+        self._ocr_runner.cleanup()
 
         self._restore_hidden_editor()
         if res.error:
@@ -1589,11 +899,10 @@ class LauncherWindow(QMainWindow):
             QMessageBox.warning(self, "再撮影エラー", str(exc))
 
     def _start_scroll_capture(self, region: Rect, app_name: str) -> None:
-        if self._scroll_thread is not None and self._scroll_thread.isRunning():
+        if self._scroll_runner.is_running:
             return
 
-        self._scroll_thread = QThread(self)
-        self._scroll_worker = _ScrollCaptureWorker(
+        worker = _ScrollCaptureWorker(
             region=region,
             app_name=app_name,
             max_pages=int(self.config.get("scroll_max_pages", 25)),
@@ -1601,23 +910,15 @@ class LauncherWindow(QMainWindow):
             wheel_clicks=int(self.config.get("scroll_wheel_clicks", -5)),
             auto_focus=bool(self.config.get("scroll_auto_focus", True)),
         )
-        self._scroll_worker.moveToThread(self._scroll_thread)
 
-        self._scroll_dialog = _ScrollProgressDialog(self._scroll_worker.stop_event.set)
+        self._scroll_dialog = _ScrollProgressDialog(worker.stop_event.set)
         scr = QApplication.primaryScreen().availableGeometry()
         self._scroll_dialog.move(scr.right() - 320, scr.top() + 24)
         self._scroll_dialog.show()
 
-        self._scroll_worker.progress.connect(
-            self._scroll_dialog.update_progress,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._scroll_worker.finished.connect(
-            self._on_scroll_finished,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._scroll_thread.started.connect(self._scroll_worker.run)
-        self._scroll_thread.start()
+        BackgroundTaskRunner.connect_queued(worker.progress, self._scroll_dialog.update_progress)
+        BackgroundTaskRunner.connect_queued(worker.finished, self._on_scroll_finished)
+        self._scroll_runner.start(worker)
 
     def _on_scroll_finished(self, img: Image.Image | None, err: str, app_name: str) -> None:
         if self._scroll_dialog is not None:
@@ -1626,17 +927,7 @@ class LauncherWindow(QMainWindow):
             dlg.hide()
             dlg.deleteLater()
 
-        if self._scroll_thread is not None:
-            thread = self._scroll_thread
-            self._scroll_thread = None
-            thread.quit()
-            thread.wait(3000)
-            thread.deleteLater()
-
-        if self._scroll_worker is not None:
-            worker = self._scroll_worker
-            self._scroll_worker = None
-            worker.deleteLater()
+        self._scroll_runner.cleanup()
 
         if err:
             self._restore_hidden_editor()
@@ -1648,15 +939,14 @@ class LauncherWindow(QMainWindow):
             self._restore_hidden_editor()
 
     def _start_screen_record(self, region: Rect, app_name: str) -> None:
-        if self._rec_thread is not None and self._rec_thread.isRunning():
+        if self._rec_runner.is_running:
             return
 
         self._rec_guide = _CaptureFrameGuide(region, color="#f87171", pulse=True, show_rec_badge=True)
         self._rec_guide.show_over_region()
         self._set_tray_badge("#ef4444")
 
-        self._rec_thread = QThread(self)
-        self._rec_worker = _RecordWorker(
+        worker = _RecordWorker(
             region=region,
             app_name=app_name,
             save_dir=str(self.config.get("save_dir")),
@@ -1666,10 +956,9 @@ class LauncherWindow(QMainWindow):
             fmt=str(self.config.get("record_format", "webp")),
             subfolder_mode=str(self.config.get("subfolder_mode", "none")),
         )
-        self._rec_worker.moveToThread(self._rec_thread)
 
         self._rec_dialog = _ScrollProgressDialog(
-            self._rec_worker.stop_event.set,
+            worker.stop_event.set,
             title="短尺録画中 (MP4/WebP/GIF)",
             stop_label="録画を停止して保存",
         )
@@ -1677,24 +966,11 @@ class LauncherWindow(QMainWindow):
         self._rec_dialog.move(scr.right() - 320, scr.top() + 24)
         self._rec_dialog.show()
 
-        self._rec_worker.progress.connect(
-            self._rec_dialog.update_record_progress,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._rec_worker.progress.connect(
-            self._rec_guide.set_elapsed,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._rec_worker.encoding.connect(
-            self._rec_dialog.set_encoding_state,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._rec_worker.finished.connect(
-            self._on_record_finished,
-            Qt.ConnectionType.QueuedConnection,
-        )
-        self._rec_thread.started.connect(self._rec_worker.run)
-        self._rec_thread.start()
+        BackgroundTaskRunner.connect_queued(worker.progress, self._rec_dialog.update_record_progress)
+        BackgroundTaskRunner.connect_queued(worker.progress, self._rec_guide.set_elapsed)
+        BackgroundTaskRunner.connect_queued(worker.encoding, self._rec_dialog.set_encoding_state)
+        BackgroundTaskRunner.connect_queued(worker.finished, self._on_record_finished)
+        self._rec_runner.start(worker)
 
     def _on_record_finished(self, saved_path: str, err: str) -> None:
         if self._rec_guide is not None:
@@ -1707,16 +983,7 @@ class LauncherWindow(QMainWindow):
             self._rec_dialog = None
             d.hide()
             d.deleteLater()
-        if self._rec_thread is not None:
-            t = self._rec_thread
-            self._rec_thread = None
-            t.quit()
-            t.wait(5000)
-            t.deleteLater()
-        if self._rec_worker is not None:
-            w = self._rec_worker
-            self._rec_worker = None
-            w.deleteLater()
+        self._rec_runner.cleanup(wait_ms=5000)
 
         self._set_tray_badge(None)
         self._restore_hidden_editor()
@@ -1724,11 +991,7 @@ class LauncherWindow(QMainWindow):
             QMessageBox.warning(self, "録画エラー", err)
             return
         if saved_path:
-            # Copy both file URL (so Ctrl+V pastes the video file into Discord/Explorer) and path text
-            mime = QMimeData()
-            mime.setUrls([QUrl.fromLocalFile(saved_path)])
-            mime.setText(saved_path)
-            QApplication.clipboard().setMimeData(mime)
+            copy_file_to_clipboard(saved_path, include_text_path=True)
             dlg = _RecordDoneDialog(Path(saved_path), None)
             dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
             dlg.raise_()
