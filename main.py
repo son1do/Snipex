@@ -125,7 +125,7 @@ def main() -> int:
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    from snipex.ui.main_window import LauncherWindow
+    from snipex.ui.main_window import LauncherWindow, create_app_icon
     from snipex.ui.theme import apply_app_tone
 
     QApplication.setHighDpiScaleFactorRoundingPolicy(
@@ -134,6 +134,7 @@ def main() -> int:
 
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(create_app_icon())
 
     # Single-instance guard: bring existing launcher to front instead of spawning duplicate
     if notify_existing_instance():

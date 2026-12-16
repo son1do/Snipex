@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import threading
 import webbrowser
 from pathlib import Path
@@ -55,7 +56,19 @@ from .theme import enable_clear_window
 from .widgets import GlassTitleBar, GlassToast, handle_frameless_resize_native_event
 
 
+def _resolve_asset_path(filename: str) -> Path:
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parents[2]))
+    return base / "assets" / filename
+
+
 def create_app_icon() -> QIcon:
+    for fname in ("snipex.ico", "snipex.png"):
+        p = _resolve_asset_path(fname)
+        if p.exists():
+            ic = QIcon(str(p))
+            if not ic.isNull():
+                return ic
+
     pm = QPixmap(64, 64)
     pm.fill(Qt.GlobalColor.transparent)
     p = QPainter(pm)
