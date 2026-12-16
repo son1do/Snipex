@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
 from .win32_utils import Rect
 
@@ -58,6 +58,86 @@ def _create_gradient(width: int, height: int, c1: tuple[int, int, int], c2: tupl
     return Image.fromarray(arr, mode="RGB")
 
 
+def apply_image_enhance(
+    img: Image.Image,
+    auto_enhance: bool = False,
+    brightness: float = 1.0,
+    contrast: float = 1.0,
+    saturation: float = 1.0,
+    sharpness: float = 1.0,
+) -> Image.Image:
+    """Apply non-destructive image quality enhancements (auto-level, brightness, contrast, saturation, sharpness)."""
+    if (
+        not auto_enhance
+        and abs(brightness - 1.0) < 1e-3
+        and abs(contrast - 1.0) < 1e-3
+        and abs(saturation - 1.0) < 1e-3
+        and abs(sharpness - 1.0) < 1e-3
+    ):
+        return img
+
+    out = img.convert("RGB")
+    if auto_enhance:
+        out = ImageOps.autocontrast(out, cutoff=0.5)
+        out = ImageEnhance.Color(out).enhance(1.06)
+        out = out.filter(ImageFilter.UnsharpMask(radius=1.2, percent=55, threshold=3))
+
+    if abs(brightness - 1.0) >= 1e-3:
+        out = ImageEnhance.Brightness(out).enhance(max(0.3, min(2.0, brightness)))
+    if abs(contrast - 1.0) >= 1e-3:
+        out = ImageEnhance.Contrast(out).enhance(max(0.3, min(2.0, contrast)))
+    if abs(saturation - 1.0) >= 1e-3:
+        out = ImageEnhance.Color(out).enhance(max(0.0, min(2.2, saturation)))
+    if abs(sharpness - 1.0) >= 1e-3:
+        if sharpness > 1.0:
+            pct = int(min(260, round((sharpness - 1.0) * 140)))
+            out = out.filter(ImageFilter.UnsharpMask(radius=1.4, percent=pct, threshold=2))
+        else:
+            out = ImageEnhance.Sharpness(out).enhance(max(0.0, sharpness))
+    return out
+
+
+_ASPECT_RATIOS: dict[str, float] = {
+    "16:9": 16.0 / 9.0,
+    "4:3": 4.0 / 3.0,
+    "1:1": 1.0,
+}
+
+
+def compute_beautify_layout(
+    win_w: int,
+    win_h: int,
+    padding: int = 48,
+    aspect_fit: str = "auto",
+) -> tuple[int, int, int, int]:
+    """Return (canvas_w, canvas_h, offset_x, offset_y) for beautify frame layout."""
+    pad = max(0, int(padding))
+    canvas_w = win_w + pad * 2
+    canvas_h = win_h + pad * 2
+    target_ratio = _ASPECT_RATIOS.get(aspect_fit)
+    if target_ratio is not None and canvas_w > 0 and canvas_h > 0:
+        cur_ratio = canvas_w / float(canvas_h)
+        if cur_ratio < target_ratio:
+            canvas_w = int(round(canvas_h * target_ratio))
+        elif cur_ratio > target_ratio:
+            canvas_h = int(round(canvas_w / target_ratio))
+    off_x = (canvas_w - win_w) // 2
+    off_y = (canvas_h - win_h) // 2
+    return canvas_w, canvas_h, off_x, off_y
+
+
+def _create_blur_backdrop(img: Image.Image, canvas_w: int, canvas_h: int) -> Image.Image:
+    """Create a frosted blurred backdrop derived from the screenshot itself."""
+    # Downscale first for fast, smooth high-radius blur, then upscale
+    small_w = max(32, min(320, canvas_w // 4))
+    small_h = max(32, min(320, canvas_h // 4))
+    bg = img.convert("RGB").resize((small_w, small_h), Image.Resampling.BILINEAR)
+    bg = bg.filter(ImageFilter.GaussianBlur(radius=14))
+    bg = ImageEnhance.Color(bg).enhance(1.18)
+    bg = ImageEnhance.Brightness(bg).enhance(0.86)
+    return bg.resize((canvas_w, canvas_h), Image.Resampling.BICUBIC).convert("RGBA")
+
+
 def apply_beautify_frame(
     img: Image.Image,
     preset_name: str = "Lavender",
@@ -65,47 +145,56 @@ def apply_beautify_frame(
     corner_radius: int = 14,
     shadow_blur: int = 24,
     custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None,
+    backdrop_mode: str = "gradient",
+    inner_border: bool = True,
+    aspect_fit: str = "auto",
 ) -> Image.Image:
-    """Wrap image with rounded corners, drop shadow, and gradient background."""
+    """Wrap image with rounded corners, drop shadow, and gradient or blurred backdrop."""
     card = img.convert("RGBA")
     win_w, win_h = card.size
 
     # Rounded corner mask
-    radius = max(0, min(corner_radius, min(win_w, win_h) // 4))
+    radius = max(0, min(int(corner_radius), min(win_w, win_h) // 4))
     mask = Image.new("L", (win_w, win_h), 0)
     mdraw = ImageDraw.Draw(mask)
     mdraw.rounded_rectangle((0, 0, win_w - 1, win_h - 1), radius=radius, fill=255)
     card.putalpha(mask)
 
-    # Gradient background canvas
-    pad = max(16, int(padding))
-    canvas_w = win_w + pad * 2
-    canvas_h = win_h + pad * 2
-    if custom_colors is not None:
-        c1, c2 = custom_colors
+    # Background canvas
+    canvas_w, canvas_h, off_x, off_y = compute_beautify_layout(win_w, win_h, padding=padding, aspect_fit=aspect_fit)
+    if backdrop_mode == "blur":
+        bg = _create_blur_backdrop(img, canvas_w, canvas_h)
     else:
-        c1, c2 = GRADIENT_PRESETS.get(preset_name, GRADIENT_PRESETS["Lavender"])
-    bg = _create_gradient(canvas_w, canvas_h, c1, c2).convert("RGBA")
+        if custom_colors is not None:
+            c1, c2 = custom_colors
+        else:
+            c1, c2 = GRADIENT_PRESETS.get(preset_name, GRADIENT_PRESETS["Lavender"])
+        bg = _create_gradient(canvas_w, canvas_h, c1, c2).convert("RGBA")
 
     # Drop shadow layer
-    shadow_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-    shadow_offset_y = max(6, shadow_blur // 3)
-    shadow_box = (pad, pad + shadow_offset_y, pad + win_w - 1, pad + shadow_offset_y + win_h - 1)
-    sdraw = ImageDraw.Draw(shadow_layer)
-    sdraw.rounded_rectangle(shadow_box, radius=radius, fill=(0, 0, 0, 150))
-    shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(4, shadow_blur)))
+    composed = bg
+    sblur = max(0, int(shadow_blur))
+    if sblur > 0:
+        shadow_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        shadow_offset_y = max(4, sblur // 3)
+        shadow_box = (off_x, off_y + shadow_offset_y, off_x + win_w - 1, off_y + shadow_offset_y + win_h - 1)
+        sdraw = ImageDraw.Draw(shadow_layer)
+        shadow_alpha = min(195, 90 + sblur * 3)
+        sdraw.rounded_rectangle(shadow_box, radius=radius, fill=(0, 0, 0, shadow_alpha))
+        shadow_layer = shadow_layer.filter(ImageFilter.GaussianBlur(radius=max(3, sblur)))
+        composed = Image.alpha_composite(composed, shadow_layer)
 
-    composed = Image.alpha_composite(bg, shadow_layer)
-    composed.paste(card, (pad, pad), card)
+    composed.paste(card, (off_x, off_y), card)
 
-    # Subtle 1px highlight border around card
-    border_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
-    bdraw = ImageDraw.Draw(border_layer)
-    bdraw.rounded_rectangle(
-        (pad, pad, pad + win_w - 1, pad + win_h - 1),
-        radius=radius,
-        outline=(255, 255, 255, 55),
-        width=1,
-    )
-    composed = Image.alpha_composite(composed, border_layer)
+    # Subtle highlight inner border around card
+    if inner_border:
+        border_layer = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
+        bdraw = ImageDraw.Draw(border_layer)
+        bdraw.rounded_rectangle(
+            (off_x, off_y, off_x + win_w - 1, off_y + win_h - 1),
+            radius=radius,
+            outline=(255, 255, 255, 78),
+            width=1,
+        )
+        composed = Image.alpha_composite(composed, border_layer)
     return composed.convert("RGB")

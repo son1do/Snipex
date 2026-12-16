@@ -9,7 +9,12 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .image_effects import apply_beautify_frame, apply_spotlight
+from .image_effects import (
+    apply_beautify_frame,
+    apply_image_enhance,
+    apply_spotlight,
+    compute_beautify_layout,
+)
 from .privacy_redact import apply_redaction
 from .win32_utils import Rect
 
@@ -249,6 +254,19 @@ class _DocState:
     watermark_enabled: bool = False
     watermark_text: str = ""
     frame_custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None
+    # Non-destructive image quality enhancements
+    auto_enhance: bool = False
+    brightness: float = 1.0
+    contrast: float = 1.0
+    saturation: float = 1.0
+    sharpness: float = 1.0
+    # Extended beautify frame options
+    frame_backdrop: str = "gradient"  # "gradient" | "blur"
+    frame_padding: int = 48
+    frame_radius: int = 14
+    frame_shadow: int = 24
+    frame_border: bool = True
+    frame_aspect: str = "auto"  # "auto" | "16:9" | "4:3" | "1:1"
 
 
 class AnnotationDocument:
@@ -258,10 +276,22 @@ class AnnotationDocument:
         self.base_image: Image.Image = base_image.convert("RGB")
         self.max_history: int = max(2, int(max_history))
         self.frame_padding: int = 48
+        self._preview_overrides: dict[str, object] = {}
         self._history: list[_DocState] = [
             _DocState(items=[], frame_enabled=False, frame_preset="Lavender", crop_box=None)
         ]
         self._idx: int = 0
+
+    def _effective(self, field_name: str):
+        if field_name in self._preview_overrides:
+            return self._preview_overrides[field_name]
+        return getattr(self.state, field_name)
+
+    def set_preview_overrides(self, **kwargs) -> None:
+        self._preview_overrides.update(kwargs)
+
+    def clear_preview_overrides(self) -> None:
+        self._preview_overrides.clear()
 
     @property
     def state(self) -> _DocState:
@@ -319,14 +349,38 @@ class AnnotationDocument:
         return len(self._history)
 
     @property
+    def frame_custom_colors(self) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
+        return self.state.frame_custom_colors
+
+    @property
     def is_modified(self) -> bool:
         s = self.state
-        return bool(s.items) or s.frame_enabled or s.crop_box is not None or s.rotation != 0 or s.flip_h or s.flip_v or s.watermark_enabled
+        enhanced = (
+            s.auto_enhance
+            or abs(s.brightness - 1.0) >= 1e-3
+            or abs(s.contrast - 1.0) >= 1e-3
+            or abs(s.saturation - 1.0) >= 1e-3
+            or abs(s.sharpness - 1.0) >= 1e-3
+        )
+        return (
+            bool(s.items)
+            or s.frame_enabled
+            or s.crop_box is not None
+            or s.rotation != 0
+            or s.flip_h
+            or s.flip_v
+            or s.watermark_enabled
+            or enhanced
+        )
 
     @property
     def content_offset(self) -> tuple[int, int]:
         if self.frame_enabled:
-            return (self.frame_padding, self.frame_padding)
+            w, h = self.active_base_image.size
+            pad = int(self._effective("frame_padding"))
+            aspect = str(self._effective("frame_aspect"))
+            _, _, ox, oy = compute_beautify_layout(w, h, padding=pad, aspect_fit=aspect)
+            return (ox, oy)
         return (0, 0)
 
     def _push_state(self, new_state: _DocState) -> None:
@@ -499,6 +553,7 @@ class AnnotationDocument:
         preset: str | None = None,
         custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None,
     ) -> None:
+        self.clear_preview_overrides()
         target_preset = preset or self.frame_preset
         use_custom = custom_colors if preset == "Custom" else (self.state.frame_custom_colors if target_preset == "Custom" else None)
         if (
@@ -511,7 +566,88 @@ class AnnotationDocument:
         nxt.frame_enabled = enabled
         nxt.frame_preset = target_preset
         nxt.frame_custom_colors = use_custom
+        if preset is not None:
+            nxt.frame_backdrop = "gradient"
         self._push_state(nxt)
+
+    def set_frame_style(
+        self,
+        backdrop: str | None = None,
+        padding: int | None = None,
+        radius: int | None = None,
+        shadow: int | None = None,
+        border: bool | None = None,
+        aspect: str | None = None,
+        enable_frame: bool = False,
+    ) -> bool:
+        self.clear_preview_overrides()
+        s = self.state
+        nxt = self._clone_state()
+        changed = False
+        if enable_frame and not s.frame_enabled:
+            nxt.frame_enabled = True
+            changed = True
+        if backdrop is not None and backdrop != s.frame_backdrop:
+            nxt.frame_backdrop = backdrop
+            changed = True
+        if padding is not None and int(padding) != s.frame_padding:
+            nxt.frame_padding = max(0, min(140, int(padding)))
+            changed = True
+        if radius is not None and int(radius) != s.frame_radius:
+            nxt.frame_radius = max(0, min(48, int(radius)))
+            changed = True
+        if shadow is not None and int(shadow) != s.frame_shadow:
+            nxt.frame_shadow = max(0, min(48, int(shadow)))
+            changed = True
+        if border is not None and bool(border) != s.frame_border:
+            nxt.frame_border = bool(border)
+            changed = True
+        if aspect is not None and aspect != s.frame_aspect:
+            nxt.frame_aspect = aspect
+            changed = True
+        if changed:
+            self._push_state(nxt)
+        return changed
+
+    def set_enhance(
+        self,
+        auto_enhance: bool | None = None,
+        brightness: float | None = None,
+        contrast: float | None = None,
+        saturation: float | None = None,
+        sharpness: float | None = None,
+    ) -> bool:
+        self.clear_preview_overrides()
+        s = self.state
+        nxt = self._clone_state()
+        changed = False
+        if auto_enhance is not None and bool(auto_enhance) != s.auto_enhance:
+            nxt.auto_enhance = bool(auto_enhance)
+            changed = True
+        if brightness is not None and abs(float(brightness) - s.brightness) >= 1e-3:
+            nxt.brightness = round(float(brightness), 2)
+            changed = True
+        if contrast is not None and abs(float(contrast) - s.contrast) >= 1e-3:
+            nxt.contrast = round(float(contrast), 2)
+            changed = True
+        if saturation is not None and abs(float(saturation) - s.saturation) >= 1e-3:
+            nxt.saturation = round(float(saturation), 2)
+            changed = True
+        if sharpness is not None and abs(float(sharpness) - s.sharpness) >= 1e-3:
+            nxt.sharpness = round(float(sharpness), 2)
+            changed = True
+        if changed:
+            self._push_state(nxt)
+        return changed
+
+    def reset_enhance(self) -> bool:
+        return self.set_enhance(
+            auto_enhance=False,
+            brightness=1.0,
+            contrast=1.0,
+            saturation=1.0,
+            sharpness=1.0,
+        )
 
     def undo(self) -> bool:
         if self._idx > 0:
@@ -542,6 +678,16 @@ class AnnotationDocument:
 
     def render(self) -> Image.Image:
         out = self.active_base_image.copy()
+
+        # 0. Non-destructive image quality enhancement (only affects screenshot, not annotations)
+        out = apply_image_enhance(
+            out,
+            auto_enhance=bool(self._effective("auto_enhance")),
+            brightness=float(self._effective("brightness")),
+            contrast=float(self._effective("contrast")),
+            saturation=float(self._effective("saturation")),
+            sharpness=float(self._effective("sharpness")),
+        )
 
         # 1. Privacy redactions
         for item in self.items:
@@ -598,13 +744,18 @@ class AnnotationDocument:
         if self.state.watermark_enabled and self.state.watermark_text.strip():
             out = _draw_watermark_pil(out, self.state.watermark_text)
 
-        # 6. Non-destructive gradient frame + rounded corners + drop shadow
+        # 6. Non-destructive gradient / blur frame + rounded corners + drop shadow
         if self.frame_enabled:
             out = apply_beautify_frame(
                 out,
                 preset_name=self.frame_preset,
-                padding=self.frame_padding,
+                padding=int(self._effective("frame_padding")),
+                corner_radius=int(self._effective("frame_radius")),
+                shadow_blur=int(self._effective("frame_shadow")),
                 custom_colors=self.state.frame_custom_colors,
+                backdrop_mode=str(self._effective("frame_backdrop")),
+                inner_border=bool(self._effective("frame_border")),
+                aspect_fit=str(self._effective("frame_aspect")),
             )
 
         return out
