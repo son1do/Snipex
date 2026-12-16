@@ -240,7 +240,16 @@ class _RecordDoneDialog(QDialog):
             if ext in ("gif", "webp"):
                 movie = QMovie(str(self.saved_path))
                 if movie.isValid():
-                    movie.setScaledSize(QSize(420, 180))
+                    movie.jumpToFrame(0)
+                    orig_sz = movie.currentImage().size()
+                    if not orig_sz.isValid():
+                        orig_sz = movie.frameRect().size()
+                    if orig_sz.isValid() and orig_sz.width() > 0 and orig_sz.height() > 0:
+                        if orig_sz.width() > 420 or orig_sz.height() > 176:
+                            scaled_sz = orig_sz.scaled(420, 176, Qt.AspectRatioMode.KeepAspectRatio)
+                        else:
+                            scaled_sz = orig_sz
+                        movie.setScaledSize(scaled_sz)
                     self._movie = movie
                     self.preview_lbl.setMovie(movie)
                     movie.start()
