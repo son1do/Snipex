@@ -715,3 +715,49 @@ def test_ocr_chunks_tall_scroll_image(monkeypatch):
     assert len(calls) == 2
     assert len(res.lines) == 2
     assert res.lines[1].y > 3000
+
+
+def test_expand_canvas_then_crop_keeps_exact_coordinates():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (200, 100), (255, 255, 255))
+    doc = AnnotationDocument(base)
+    idx = doc.add_item(AnnotationItem(kind="rect", x0=20, y0=10, x1=80, y1=50, color="#FF3B30"))
+
+    doc.expand_canvas(40)
+    assert doc.render().size == (280, 180)
+    # Crop back to the original image region inside the expanded canvas: (40, 40, 200, 100)
+    assert doc.crop(Rect(40, 40, 200, 100)) is True
+    assert doc.render().size == (200, 100)
+    it = doc.items[idx]
+    assert (it.x0, it.y0, it.x1, it.y1) == (20, 10, 80, 50)
+
+
+def test_brush_modes_callout_tail_dirs_and_recorder_effective_fps(monkeypatch):
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+    import snipex.screen_recorder as sr
+
+    base = Image.new("RGB", (200, 140), (200, 200, 200))
+    doc = AnnotationDocument(base)
+    for mode in ("mosaic", "blur", "black"):
+        doc.add_item(
+            AnnotationItem(kind="mosaic_brush", x0=20, y0=20, x1=90, y1=60, width=4, intensity=10, brush_mode=mode, points=[(25, 30), (85, 50)])
+        )
+    for tdir in ("bl", "br", "tl", "tr"):
+        doc.add_item(
+            AnnotationItem(kind="callout", x0=30, y0=30, x1=150, y1=110, color="#0A84FF", text="Hi", tail_dir=tdir)
+        )
+    assert doc.render().size == (200, 140)
+
+    small = Image.new("RGB", (160, 100), (20, 40, 60))
+    monkeypatch.setattr(sr, "capture_region", lambda _r: small)
+    stats: dict[str, float] = {}
+    stop = __import__("threading").Event()
+
+    def _p(_e, _m, c):
+        if c >= 2:
+            stop.set()
+
+    frames = sr.record_region_frames(Rect(0, 0, 160, 100), max_duration_sec=2.0, fps=10, stop_event=stop, progress_cb=_p, stats_out=stats)
+    assert len(frames) == 2
+    assert 2.0 <= stats.get("effective_fps", 0.0) <= 10.0

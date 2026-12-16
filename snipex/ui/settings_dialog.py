@@ -53,14 +53,17 @@ class SettingsDialog(QDialog):
         self.nav_list.setIconSize(QSize(16, 16))
         self.nav_list.setStyleSheet(
             "QListWidget { border-radius: 10px; padding: 6px; outline: none; }"
-            "QListWidget::item { padding: 9px 10px; border-radius: 8px; margin-bottom: 3px; }"
-            "QListWidget::item:selected { background-color: rgba(14, 165, 233, 210); color: #ffffff; font-weight: 600; }"
+            "QListWidget::item { padding: 9px 10px; border-radius: 8px; margin-bottom: 3px; border-left: 3px solid transparent; }"
+            "QListWidget::item:selected { background-color: rgba(14, 165, 233, 210); color: #ffffff; "
+            "font-weight: 600; border-left: 3px solid #e0f2fe; }"
         )
         self.pages = QStackedWidget()
+        self._nav_items: list[tuple[QListWidgetItem, str]] = []
 
         def _add_nav_page(widget: QWidget, label: str, icon_name: str) -> None:
             it = QListWidgetItem(svg_icon(icon_name, None, 16), label)
             self.nav_list.addItem(it)
+            self._nav_items.append((it, icon_name))
             self.pages.addWidget(widget)
 
         self.nav_list.currentRowChanged.connect(self.pages.setCurrentIndex)
@@ -77,9 +80,7 @@ class SettingsDialog(QDialog):
         tidx = self.tone_combo.findData(self._initial_tone)
         if tidx >= 0:
             self.tone_combo.setCurrentIndex(tidx)
-        self.tone_combo.currentIndexChanged.connect(
-            lambda: apply_app_tone(str(self.tone_combo.currentData()))
-        )
+        self.tone_combo.currentIndexChanged.connect(self._on_tone_preview_changed)
         form_ui.addRow("クリアデザイントーン:", self.tone_combo)
 
         self.chk_unsaved = QCheckBox("未保存・未コピーの編集があるときに確認ダイアログを表示")
@@ -331,6 +332,11 @@ class SettingsDialog(QDialog):
             self.pattern_preview.setText(f"例: {sample}  (利用可能: {{date}}, {{time}}, {{app}})")
         except Exception:
             self.pattern_preview.setText("プレースホルダの書式を確認してください: {date}, {time}, {app}")
+
+    def _on_tone_preview_changed(self) -> None:
+        apply_app_tone(str(self.tone_combo.currentData()))
+        for it, icon_name in self._nav_items:
+            it.setIcon(svg_icon(icon_name, None, 16))
 
     def reject(self) -> None:
         apply_app_tone(self._initial_tone)

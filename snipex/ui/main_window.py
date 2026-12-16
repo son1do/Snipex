@@ -136,6 +136,7 @@ class _ScrollCaptureWorker(QObject):
 
 class _RecordWorker(QObject):
     progress = Signal(float, float, int)  # (elapsed, max_sec, frame_count)
+    encoding = Signal()
     finished = Signal(str, str)  # (saved_path_str, error_str)
 
     def __init__(
@@ -162,20 +163,24 @@ class _RecordWorker(QObject):
 
     def run(self) -> None:
         try:
+            stats: dict[str, float] = {}
             frames = record_region_frames(
                 self.region,
                 max_duration_sec=self.max_duration_sec,
                 fps=self.fps,
                 stop_event=self.stop_event,
                 progress_cb=lambda el, mx, cnt: self.progress.emit(el, mx, cnt),
+                stats_out=stats,
             )
+            self.encoding.emit()
+            eff_fps = stats.get("effective_fps", float(self.fps))
             out_path = save_animation(
                 frames,
                 save_dir=self.save_dir,
                 pattern=self.pattern,
                 app_name=self.app_name,
                 fmt=self.fmt,
-                fps=self.fps,
+                fps=eff_fps,
                 subfolder_mode=self.subfolder_mode,
             )
             self.finished.emit(str(out_path), "")
@@ -194,15 +199,26 @@ class _ScrollProgressDialog(QDialog):
         self._stop_cb = stop_cb
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setWindowTitle(title)
-        self.setFixedSize(300, 108)
+        self.setFixedSize(308, 108)
         lay = QVBoxLayout(self)
         self.lbl = QLabel(f"{title} (準備中)")
         lay.addWidget(self.lbl)
-        btn_stop = QPushButton(stop_label)
-        btn_stop.setObjectName("dangerBtn")
-        btn_stop.clicked.connect(stop_cb)
-        lay.addWidget(btn_stop)
+        self.btn_stop = QPushButton(stop_label)
+        self.btn_stop.setObjectName("dangerBtn")
+        self.btn_stop.clicked.connect(self._on_stop_clicked)
+        lay.addWidget(self.btn_stop)
         enable_clear_window(self, mode="acrylic")
+
+    def _on_stop_clicked(self) -> None:
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.setText("処理中...")
+        self.lbl.setText("書き出し中... しばらくお待ちください")
+        self._stop_cb()
+
+    def set_encoding_state(self) -> None:
+        self.btn_stop.setEnabled(False)
+        self.btn_stop.setText("書き出し中...")
+        self.lbl.setText("動画を書き出し中... しばらくお待ちください")
 
     def update_progress(self, cur: int, tot: int) -> None:
         self.lbl.setText(f"自動スクロール撮影中... ({cur} / {tot} ページ)")
@@ -259,7 +275,14 @@ class _CountdownBanner(QWidget):
 class _CaptureFrameGuide(QWidget):
     """Click-through translucent border overlay showing the target capture region."""
 
-    def __init__(self, region: Rect, border_pad: int = 4, color: str = "#38bdf8", pulse: bool = False) -> None:
+    def __init__(
+        self,
+        region: Rect,
+        border_pad: int = 4,
+        color: str = "#38bdf8",
+        pulse: bool = False,
+        show_rec_badge: bool = False,
+    ) -> None:
         super().__init__(
             None,
             Qt.WindowType.FramelessWindowHint
@@ -272,6 +295,8 @@ class _CaptureFrameGuide(QWidget):
         self._pad = border_pad
         self._color = QColor(color)
         self._pulse = pulse
+        self._show_rec_badge = show_rec_badge
+        self._rec_elapsed = 0.0
         self._pulse_hi = True
         self._pulse_timer: QTimer | None = None
         if pulse:
@@ -282,6 +307,10 @@ class _CaptureFrameGuide(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAutoFillBackground(False)
+
+    def set_elapsed(self, elapsed_sec: float, _max_sec: float = 0.0, _frames: int = 0) -> None:
+        self._rec_elapsed = max(0.0, float(elapsed_sec))
+        self.update()
 
     def _toggle_pulse(self) -> None:
         self._pulse_hi = not self._pulse_hi
@@ -348,6 +377,24 @@ class _CaptureFrameGuide(QWidget):
         pen = QPen(col, 2.5 if (self._pulse and self._pulse_hi) else 2.0, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         painter.drawRoundedRect(rect, 3.0, 3.0)
+
+        # Mini REC elapsed badge during screen recording (#21)
+        if self._show_rec_badge and self.width() >= 110 and self.height() >= 40:
+            secs = int(self._rec_elapsed)
+            badge_txt = f"● REC {secs // 60:02d}:{secs % 60:02d}"
+            f = painter.font()
+            f.setPointSize(8)
+            f.setBold(True)
+            painter.setFont(f)
+            fm = painter.fontMetrics()
+            bw = fm.horizontalAdvance(badge_txt) + 14
+            bh = fm.height() + 6
+            brect = QRectF(8.0, 8.0, float(bw), float(bh))
+            painter.setPen(QPen(QColor(248, 113, 113, 220), 1.0))
+            painter.setBrush(QColor(15, 23, 42, 210))
+            painter.drawRoundedRect(brect, 6.0, 6.0)
+            painter.setPen(QColor("#fca5a5") if self._pulse_hi else QColor("#f87171"))
+            painter.drawText(brect, Qt.AlignmentFlag.AlignCenter, badge_txt)
         painter.end()
 
 
@@ -924,7 +971,17 @@ class LauncherWindow(QMainWindow):
             }
         )
         QApplication.instance().installNativeEventFilter(self._hotkey_filter)
-        self._hotkey_filter.register_all(self.config.get("hotkeys", {}))
+        self._register_hotkeys_with_feedback(show_toast=False)
+
+    def _register_hotkeys_with_feedback(self, show_toast: bool = False, toast_parent: QWidget | None = None) -> None:
+        hks = self.config.get("hotkeys", {}) or {}
+        res = self._hotkey_filter.register_all(hks)
+        failed = [f"{k} ({hks.get(k, '')})" for k, ok in res.items() if not ok and hks.get(k)]
+        if failed:
+            msg = f"ホットキー競合（他アプリと重複）: {', '.join(failed)}"
+            self.status_lbl.setText(msg)
+            if show_toast:
+                GlassToast(toast_parent or self, msg, duration_ms=3600)
 
     def show_and_raise(self) -> None:
         self.showNormal()
@@ -1080,14 +1137,15 @@ class LauncherWindow(QMainWindow):
         owner = parent_widget if isinstance(parent_widget, QWidget) else self
         dlg = SettingsDialog(self.config, owner)
         if dlg.exec() == QDialog.DialogCode.Accepted:
-            self._hotkey_filter.register_all(self.config.get("hotkeys", {}))
+            toast_parent = owner if shiboken6.isValid(owner) else self
+            self._register_hotkeys_with_feedback(show_toast=True, toast_parent=toast_parent)
             self.refresh_theme_icons()
             for ed in list(self._editors):
                 if shiboken6.isValid(ed):
                     ed.reload_presets()
-            self.status_lbl.setText("設定を保存しました。")
-            toast_parent = owner if shiboken6.isValid(owner) else self
-            GlassToast(toast_parent, "設定を保存しました")
+            if "競合" not in self.status_lbl.text():
+                self.status_lbl.setText("設定を保存しました。")
+                GlassToast(toast_parent, "設定を保存しました")
 
     def trigger_capture(self, mode: str = "normal", force_delay: int | None = None) -> None:
         self._cancel_countdown()
@@ -1402,7 +1460,7 @@ class LauncherWindow(QMainWindow):
         if self._rec_thread is not None and self._rec_thread.isRunning():
             return
 
-        self._rec_guide = _CaptureFrameGuide(region, color="#f87171", pulse=True)
+        self._rec_guide = _CaptureFrameGuide(region, color="#f87171", pulse=True, show_rec_badge=True)
         self._rec_guide.show_over_region()
 
         self._rec_thread = QThread(self)
@@ -1429,6 +1487,14 @@ class LauncherWindow(QMainWindow):
 
         self._rec_worker.progress.connect(
             self._rec_dialog.update_record_progress,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._rec_worker.progress.connect(
+            self._rec_guide.set_elapsed,
+            Qt.ConnectionType.QueuedConnection,
+        )
+        self._rec_worker.encoding.connect(
+            self._rec_dialog.set_encoding_state,
             Qt.ConnectionType.QueuedConnection,
         )
         self._rec_worker.finished.connect(
