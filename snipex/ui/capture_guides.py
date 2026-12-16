@@ -59,7 +59,6 @@ class _CaptureFrameGuide(QWidget):
         border_pad: int = 4,
         color: str = "#38bdf8",
         pulse: bool = False,
-        show_rec_badge: bool = False,
     ) -> None:
         super().__init__(
             None,
@@ -73,8 +72,6 @@ class _CaptureFrameGuide(QWidget):
         self._pad = border_pad
         self._color = QColor(color)
         self._pulse = pulse
-        self._show_rec_badge = show_rec_badge
-        self._rec_elapsed = 0.0
         self._pulse_hi = True
         self._pulse_timer: QTimer | None = None
         if pulse:
@@ -85,10 +82,6 @@ class _CaptureFrameGuide(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAutoFillBackground(False)
-
-    def set_elapsed(self, elapsed_sec: float, _max_sec: float = 0.0, _frames: int = 0) -> None:
-        self._rec_elapsed = max(0.0, float(elapsed_sec))
-        self.update()
 
     def _toggle_pulse(self) -> None:
         self._pulse_hi = not self._pulse_hi
@@ -155,24 +148,6 @@ class _CaptureFrameGuide(QWidget):
         pen = QPen(col, 2.5 if (self._pulse and self._pulse_hi) else 2.0, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         painter.drawRoundedRect(rect, 3.0, 3.0)
-
-        # Mini REC elapsed badge during screen recording (#21)
-        if self._show_rec_badge and self.width() >= 110 and self.height() >= 40:
-            secs = int(self._rec_elapsed)
-            badge_txt = f"● REC {secs // 60:02d}:{secs % 60:02d}"
-            f = painter.font()
-            f.setPointSize(8)
-            f.setBold(True)
-            painter.setFont(f)
-            fm = painter.fontMetrics()
-            bw = fm.horizontalAdvance(badge_txt) + 14
-            bh = fm.height() + 6
-            brect = QRectF(8.0, 8.0, float(bw), float(bh))
-            painter.setPen(QPen(QColor(248, 113, 113, 220), 1.0))
-            painter.setBrush(QColor(15, 23, 42, 210))
-            painter.drawRoundedRect(brect, 6.0, 6.0)
-            painter.setPen(QColor("#fca5a5") if self._pulse_hi else QColor("#f87171"))
-            painter.drawText(brect, Qt.AlignmentFlag.AlignCenter, badge_txt)
         painter.end()
 
 
