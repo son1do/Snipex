@@ -113,17 +113,37 @@ class _OcrWorker(QObject):
 
 
 class _DotGridViewport(QWidget):
-    """Subtle dot-grid backdrop behind the canvas so dark screenshots remain clearly framed."""
+    """Switchable backdrop (dots / checkerboard / solid dark) behind the canvas (#23)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.pattern = "dots"  # "dots" | "checker" | "solid"
+
+    def cycle_pattern(self) -> str:
+        order = ("dots", "checker", "solid")
+        self.pattern = order[(order.index(self.pattern) + 1) % len(order)]
+        self.update()
+        return self.pattern
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
         painter = QPainter(self)
-        painter.setPen(QColor(255, 255, 255, 22))
-        step = 20
         w, h = self.width(), self.height()
-        for y in range(10, h, step):
-            for x in range(10, w, step):
-                painter.drawPoint(x, y)
+        if self.pattern == "checker":
+            cell = 16
+            c1 = QColor(42, 48, 62, 180)
+            c2 = QColor(28, 34, 46, 180)
+            for row, y in enumerate(range(0, h, cell)):
+                for col, x in enumerate(range(0, w, cell)):
+                    painter.fillRect(x, y, cell, cell, c1 if (row + col) % 2 == 0 else c2)
+        elif self.pattern == "solid":
+            painter.fillRect(0, 0, w, h, QColor(15, 19, 28, 220))
+        else:
+            painter.setPen(QColor(255, 255, 255, 22))
+            step = 20
+            for y in range(10, h, step):
+                for x in range(10, w, step):
+                    painter.drawPoint(x, y)
         painter.end()
 
 
@@ -200,6 +220,14 @@ class _ImageCanvas(QWidget):
         zx = (vp.width() - 36) / float(self.pixmap.width())
         zy = (vp.height() - 36) / float(self.pixmap.height())
         self.set_zoom(min(1.0, max(0.15, min(zx, zy))))
+
+    def fit_width_to_viewport(self) -> None:
+        """Fit image width to viewport (ideal for tall scroll captures #19)."""
+        vp = self.editor.scroll_area.viewport().size()
+        if self.pixmap.width() <= 0:
+            return
+        zx = (vp.width() - 36) / float(self.pixmap.width())
+        self.set_zoom(min(2.0, max(0.15, zx)))
 
     def _update_size(self) -> None:
         w = max(1, int(round(self.pixmap.width() * self.zoom)))
@@ -959,8 +987,8 @@ class EditorWindow(QMainWindow):
     def current_image(self) -> Image.Image:
         return self._rendered_image
 
-    def _toast(self, message: str) -> None:
-        GlassToast(self, message)
+    def _toast(self, message: str, action_text: str | None = None, on_action=None) -> None:
+        GlassToast(self, message, action_text=action_text, on_action=on_action)
         self.statusBar().showMessage(message, 4000)
 
     def _update_dirty_indicator(self) -> None:
@@ -1155,6 +1183,8 @@ class EditorWindow(QMainWindow):
             return line
 
         self._tool_buttons: dict[str, QPushButton] = {}
+        self._tool_labels: dict[str, str] = {}
+        self._compact_toolbar = False
         tools = [
             ("select", "select", "選択", "選択・移動・リサイズ"),
             ("arrow", "arrow", "矢印", "矢印を描画"),
@@ -1184,6 +1214,7 @@ class EditorWindow(QMainWindow):
             btn.clicked.connect(lambda _c=False, t=tid: self.select_tool(t))
             tb_lay.addWidget(btn)
             self._tool_buttons[tid] = btn
+            self._tool_labels[tid] = label
             self._themed_icon_buttons.append((btn, icon_name))
 
         tb_lay.addWidget(_sep())
@@ -1247,7 +1278,8 @@ class EditorWindow(QMainWindow):
         host_lay.setSpacing(0)
 
         self.scroll_area = QScrollArea()
-        self.scroll_area.setViewport(_DotGridViewport())
+        self._viewport_bg = _DotGridViewport()
+        self.scroll_area.setViewport(self._viewport_bg)
         self.scroll_area.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.canvas = _ImageCanvas(self)
         self.scroll_area.setWidget(self.canvas)
@@ -1353,7 +1385,17 @@ class EditorWindow(QMainWindow):
         b_fit.setToolTip("ウィンドウに収める")
         b_fit.clicked.connect(self.canvas.fit_to_viewport)
 
-        for w in (b_out, self.zoom_pct_btn, b_in, b_fit):
+        b_fit_w = QPushButton("W")
+        b_fit_w.setFixedSize(26, 24)
+        b_fit_w.setToolTip("横幅に合わせる（縦長スクロール画像向け）")
+        b_fit_w.clicked.connect(self.canvas.fit_width_to_viewport)
+
+        b_bg = QPushButton("背景")
+        b_bg.setFixedHeight(24)
+        b_bg.setToolTip("背景パターン切替（ドット / 市松 / ダーク単色）")
+        b_bg.clicked.connect(self._cycle_canvas_backdrop)
+
+        for w in (b_out, self.zoom_pct_btn, b_in, b_fit, b_fit_w, b_bg):
             lay.addWidget(w)
 
         pill.adjustSize()
@@ -1372,9 +1414,26 @@ class EditorWindow(QMainWindow):
             self.zoom_pill.move(x, y)
             self.zoom_pill.raise_()
 
+    def _cycle_canvas_backdrop(self) -> None:
+        if hasattr(self, "_viewport_bg"):
+            mode = self._viewport_bg.cycle_pattern()
+            names = {"dots": "ドットグリッド", "checker": "市松模様", "solid": "ダーク単色"}
+            self._toast(f"キャンバス背景: {names.get(mode, mode)}")
+
+    def _update_responsive_toolbar(self) -> None:
+        if not hasattr(self, "_tool_buttons"):
+            return
+        compact = self.width() < 1040
+        if compact == getattr(self, "_compact_toolbar", False):
+            return
+        self._compact_toolbar = compact
+        for tid, btn in self._tool_buttons.items():
+            btn.setText("" if compact else self._tool_labels.get(tid, ""))
+
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
         self._reposition_zoom_pill()
+        self._update_responsive_toolbar()
 
     def _on_section_toggled(self, key: str, collapsed: bool) -> None:
         cur = list(self.config.get("editor_collapsed_sections", []) or [])
@@ -1908,7 +1967,7 @@ class EditorWindow(QMainWindow):
             if w is not None:
                 w.deleteLater()
         self._palette_buttons.clear()
-        colors = extract_dominant_colors(self.doc.active_base_image, count=5)
+        colors = extract_dominant_colors(self.doc.enhanced_base_image, count=5)
         for hex_col in colors:
             btn = QPushButton("")
             btn.setMinimumWidth(0)
@@ -2889,7 +2948,7 @@ class EditorWindow(QMainWindow):
         self._dirty_since_export = False
         self._update_dirty_indicator()
         kb = len(data) / 1024.0
-        self._toast(f"保存完了: {out_path.name} ({kb:.1f} KB)")
+        self._toast(f"保存完了: {out_path.name} ({kb:.1f} KB)", action_text="開く", on_action=self.open_save_folder)
 
     def save_as(self) -> None:
         path_str, _ = QFileDialog.getSaveFileName(
@@ -2911,4 +2970,4 @@ class EditorWindow(QMainWindow):
         self._last_saved_path = p
         self._dirty_since_export = False
         self._update_dirty_indicator()
-        self._toast(f"保存完了: {p.name}")
+        self._toast(f"保存完了: {p.name}", action_text="開く", on_action=self.open_save_folder)
