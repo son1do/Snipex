@@ -87,11 +87,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "annotation_presets": [
         {
             "key": "1",
-            "name": "赤枠＋太字テキスト",
-            "tool": "rect_text",
+            "name": "赤太字テキスト",
+            "tool": "text",
             "color": "#FF3B30",
             "width": 3,
-            "font_size": 18,
+            "font_size": 20,
             "bold": True,
         },
         {

@@ -62,8 +62,8 @@ class AnnotationItem:
             font = load_pil_font(self.font_size, bold=self.bold)
             sample = self.text.strip() or "Text"
             bbox = _MEASURE_DRAW.multiline_textbbox((0, 0), sample, font=font)
-            tw = max(16, int(bbox[2] - bbox[0])) + 16
-            th = max(16, int(bbox[3] - bbox[1])) + 10
+            tw = max(12, int(bbox[2] - bbox[0])) + 4
+            th = max(12, int(bbox[3] - bbox[1])) + 4
             return Rect(self.x0, self.y0, tw, th)
         lx0, ly0 = min(self.x0, self.x1), min(self.y0, self.y1)
         lx1, ly1 = max(self.x0, self.x1), max(self.y0, self.y1)
@@ -115,7 +115,7 @@ def _draw_arrow_pil(
     return out
 
 
-def _draw_text_badge_pil(
+def _draw_plain_text_pil(
     img: Image.Image,
     pos: tuple[int, int],
     text: str,
@@ -123,24 +123,16 @@ def _draw_text_badge_pil(
     font_size: int = 18,
     bold: bool = True,
 ) -> Image.Image:
-    out = img.convert("RGBA")
+    out = img.copy()
     draw = ImageDraw.Draw(out)
     font = load_pil_font(font_size, bold=bold)
     bbox = draw.multiline_textbbox((0, 0), text, font=font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    pad_x, pad_y = 8, 5
-    x = max(2, min(out.width - tw - pad_x * 2 - 2, pos[0]))
-    y = max(2, min(out.height - th - pad_y * 2 - 2, pos[1]))
-    draw.rounded_rectangle(
-        (x, y, x + tw + pad_x * 2, y + th + pad_y * 2),
-        radius=6,
-        fill=(18, 20, 28, 215),
-        outline=(*color, 255),
-        width=2,
-    )
-    draw.multiline_text((x + pad_x, y + pad_y - bbox[1]), text, font=font, fill=(255, 255, 255, 255))
-    return out.convert("RGB")
+    x = max(2, min(max(2, out.width - tw - 2), pos[0]))
+    y = max(2, min(max(2, out.height - th - 2), pos[1]))
+    draw.multiline_text((x - bbox[0], y - bbox[1]), text, font=font, fill=color)
+    return out
 
 
 def detect_solid_margin_crop(img: Image.Image, tolerance: int = 12) -> Rect | None:
@@ -434,16 +426,16 @@ class AnnotationDocument:
                 draw = ImageDraw.Draw(out)
                 draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
                 if item.text.strip():
-                    out = _draw_text_badge_pil(
+                    out = _draw_plain_text_pil(
                         out,
-                        (b.x, max(2, b.y - item.font_size - 16)),
+                        (b.x, max(2, b.y - item.font_size - 8)),
                         item.text.strip(),
                         rgb,
                         font_size=item.font_size,
                         bold=item.bold,
                     )
             elif item.kind == "text" and item.text.strip():
-                out = _draw_text_badge_pil(
+                out = _draw_plain_text_pil(
                     out,
                     (item.x0, item.y0),
                     item.text.strip(),

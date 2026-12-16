@@ -326,7 +326,7 @@ def test_annotation_style_resize_zorder_duplicate_and_text_bounds():
 
     # Exact text bbox measurement should yield sensible positive dimensions
     tb = doc.items[i2].bounds()
-    assert tb.w > 60 and tb.h > 20
+    assert tb.w > 60 and tb.h >= 16
 
     # Live style & intensity update
     assert doc.update_item_style(i0, color="#0A84FF", width=6) is True

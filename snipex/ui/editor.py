@@ -679,7 +679,6 @@ class EditorWindow(QMainWindow):
             ("select", "select", "選択"),
             ("arrow", "arrow", "矢印"),
             ("rect", "rect", "枠線"),
-            ("rect_text", "rect_text", "枠+文字"),
             ("text", "text", "テキスト"),
             ("mosaic", "mosaic", "モザイク"),
             ("blur", "blur", "ぼかし"),
