@@ -57,7 +57,13 @@ from .icons import get_default_icon_color, svg_icon
 from .overlay import CaptureOverlaySession
 from .settings_dialog import SettingsDialog
 from .theme import enable_clear_window, pil_to_qpixmap
-from .widgets import GlassTitleBar, GlassToast, handle_frameless_resize_native_event
+from .widgets import (
+    DropZoneOverlay,
+    FramelessResizeHelper,
+    GlassTitleBar,
+    GlassToast,
+    handle_frameless_resize_native_event,
+)
 
 
 def _resolve_asset_path(filename: str) -> Path:
@@ -467,6 +473,8 @@ class LauncherWindow(QMainWindow):
         self._pending_region: Rect | None = None
 
         self._build_ui()
+        self._drop_overlay = DropZoneOverlay(self, "ここに画像ファイルをドロップして編集")
+        self._resize_helper = FramelessResizeHelper(self, edge_thickness=6, corner_size=12)
         self._restore_mode_and_geometry()
         self._setup_tray()
         self._setup_hotkeys()
@@ -785,13 +793,25 @@ class LauncherWindow(QMainWindow):
             entry = self._capture_history[idx]
             self._open_editor(self._decode_history_image(entry), entry["app"], add_to_history=False)
 
-    def _copy_history_item(self, idx: int) -> None:
+    def _copy_history_item(self, idx: int, toast_parent: QWidget | None = None, button: QPushButton | None = None) -> None:
         if 0 <= idx < len(self._capture_history):
             entry = self._capture_history[idx]
             QApplication.clipboard().setPixmap(pil_to_qpixmap(self._decode_history_image(entry)))
-            GlassToast(self, f"{entry['app']} をクリップボードにコピーしました")
+            target = toast_parent if (toast_parent is not None and shiboken6.isValid(toast_parent)) else self
+            GlassToast(target, f"{entry['app']} をクリップボードにコピーしました")
+            if button is not None and shiboken6.isValid(button):
+                orig = button.text()
+                button.setText("✓ コピー済み")
+
+                def _restore() -> None:
+                    if shiboken6.isValid(button):
+                        button.setText(orig)
+
+                QTimer.singleShot(1400, target, _restore)
 
     def _apply_dock_layout(self, dock: bool, restore_pos: bool) -> None:
+        if hasattr(self, "_resize_helper"):
+            self._resize_helper.set_enabled(not dock)
         if dock:
             self.stack.setCurrentIndex(1)
             self.setMinimumSize(390, 92)
@@ -823,9 +843,18 @@ class LauncherWindow(QMainWindow):
                     ".png", ".jpg", ".jpeg", ".webp", ".bmp",
                 ):
                     event.acceptProposedAction()
+                    if hasattr(self, "_drop_overlay"):
+                        self._drop_overlay.show_over_parent()
                     return
 
+    def dragLeaveEvent(self, event) -> None:
+        if hasattr(self, "_drop_overlay"):
+            self._drop_overlay.hide()
+        super().dragLeaveEvent(event)
+
     def dropEvent(self, event: QDropEvent) -> None:
+        if hasattr(self, "_drop_overlay"):
+            self._drop_overlay.hide()
         for url in event.mimeData().urls():
             if not url.isLocalFile():
                 continue
@@ -1019,7 +1048,9 @@ class LauncherWindow(QMainWindow):
                 b_copy = QPushButton("コピー")
                 b_copy.setFixedHeight(26)
                 b_copy.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
-                b_copy.clicked.connect(lambda _c=False, i=idx: self._copy_history_item(i))
+                b_copy.clicked.connect(
+                    lambda _c=False, i=idx, btn=b_copy: self._copy_history_item(i, toast_parent=dlg, button=btn)
+                )
                 rl.addWidget(b_copy)
 
                 list_lay.addWidget(card)

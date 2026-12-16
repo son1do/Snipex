@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import re
 
+from PySide6.QtCore import QSize
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -19,13 +20,14 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QSpinBox,
-    QTabWidget,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ..config import ConfigManager
 from ..export_manager import generate_filename
+from .icons import svg_icon
 from .theme import UI_TONE_LABELS, apply_app_tone, enable_clear_window
 
 
@@ -36,13 +38,32 @@ class SettingsDialog(QDialog):
         self._presets: dict[str, dict] = copy.deepcopy(config.get("export_presets", {}))
         self._initial_tone = str(config.get("ui_tone", "clear_dark"))
         self.setWindowTitle("Snipex 設定")
-        self.resize(600, 620)
+        self.resize(700, 620)
         self._build_ui()
         enable_clear_window(self, mode="acrylic")
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
-        tabs = QTabWidget()
+        body = QHBoxLayout()
+        body.setSpacing(12)
+
+        # Left side navigation list (#28)
+        self.nav_list = QListWidget()
+        self.nav_list.setFixedWidth(158)
+        self.nav_list.setIconSize(QSize(16, 16))
+        self.nav_list.setStyleSheet(
+            "QListWidget { border-radius: 10px; padding: 6px; outline: none; }"
+            "QListWidget::item { padding: 9px 10px; border-radius: 8px; margin-bottom: 3px; }"
+            "QListWidget::item:selected { background-color: rgba(14, 165, 233, 210); color: #ffffff; font-weight: 600; }"
+        )
+        self.pages = QStackedWidget()
+
+        def _add_nav_page(widget: QWidget, label: str, icon_name: str) -> None:
+            it = QListWidgetItem(svg_icon(icon_name, None, 16), label)
+            self.nav_list.addItem(it)
+            self.pages.addWidget(widget)
+
+        self.nav_list.currentRowChanged.connect(self.pages.setCurrentIndex)
 
         # Tab 1: General, Appearance, Save Naming
         tab_general = QWidget()
@@ -64,6 +85,10 @@ class SettingsDialog(QDialog):
         self.chk_unsaved = QCheckBox("未保存・未コピーの編集があるときに確認ダイアログを表示")
         self.chk_unsaved.setChecked(bool(self.config.get("confirm_unsaved_close", True)))
         form_ui.addRow("", self.chk_unsaved)
+
+        self.chk_auto_fit = QCheckBox("エディタ起動時にウィンドウへ自動フィット表示")
+        self.chk_auto_fit.setChecked(bool(self.config.get("editor_auto_fit", False)))
+        form_ui.addRow("", self.chk_auto_fit)
         vgen.addWidget(grp_ui)
 
         grp_save = QGroupBox("自動保存・ファイル命名ルール")
@@ -109,7 +134,7 @@ class SettingsDialog(QDialog):
         form_hk.addRow("即QRコード読取:", self.hk_qr)
         vgen.addWidget(grp_hk)
         vgen.addStretch()
-        tabs.addTab(tab_general, "一般・外観")
+        _add_nav_page(tab_general, "一般・外観", "settings")
 
         # Tab 2: Privacy, Scroll & Short Recording
         tab_cap = QWidget()
@@ -190,7 +215,7 @@ class SettingsDialog(QDialog):
         form_rec.addRow("出力形式:", self.rec_fmt_combo)
         vcap.addWidget(grp_rec)
         vcap.addStretch()
-        tabs.addTab(tab_cap, "保護・スクロール・録画")
+        _add_nav_page(tab_cap, "保護・録画", "shield")
 
         # Tab 3: Custom Export Presets
         tab_presets = QWidget()
@@ -236,9 +261,12 @@ class SettingsDialog(QDialog):
         pre_btns.addWidget(btn_del_pre)
         fadd.addRow("", pre_btns)
         vpre.addWidget(grp_add)
-        tabs.addTab(tab_presets, "圧縮プリセット")
+        _add_nav_page(tab_presets, "圧縮プリセット", "save")
 
-        layout.addWidget(tabs, 1)
+        self.nav_list.setCurrentRow(0)
+        body.addWidget(self.nav_list)
+        body.addWidget(self.pages, 1)
+        layout.addLayout(body, 1)
 
         # Save / Cancel
         btn_row = QHBoxLayout()
@@ -314,6 +342,7 @@ class SettingsDialog(QDialog):
         tone = str(self.tone_combo.currentData())
         self.config.set("ui_tone", tone, auto_save=False)
         self.config.set("confirm_unsaved_close", self.chk_unsaved.isChecked(), auto_save=False)
+        self.config.set("editor_auto_fit", self.chk_auto_fit.isChecked(), auto_save=False)
         self.config.set("save_dir", self.save_dir_edit.text().strip(), auto_save=False)
         self.config.set("filename_pattern", self.pattern_edit.text().strip() or "{date}_{time}_{app}", auto_save=False)
         self.config.set("subfolder_mode", str(self.subfolder_combo.currentData() or "none"), auto_save=False)

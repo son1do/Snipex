@@ -643,3 +643,73 @@ def test_single_instance_win32_mutex_blocks_duplicate():
         assert h3 != 0 and exists3 is False
     finally:
         app_main.release_single_instance_mutex(h3)
+
+
+def test_ellipse_callout_mosaic_brush_and_canvas_expand():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (200, 160), (240, 240, 240))
+    draw = ImageDraw.Draw(base)
+    draw.rectangle((40, 40, 120, 100), fill=(30, 80, 200))
+    doc = AnnotationDocument(base)
+
+    doc.add_item(AnnotationItem(kind="ellipse", x0=20, y0=20, x1=100, y1=80, color="#FF3B30", width=3))
+    doc.add_item(AnnotationItem(kind="callout", x0=60, y0=70, x1=180, y1=140, color="#0A84FF", width=2, text="注目!"))
+    doc.add_item(
+        AnnotationItem(
+            kind="mosaic_brush",
+            x0=40,
+            y0=40,
+            x1=120,
+            y1=90,
+            width=4,
+            intensity=12,
+            points=[(45, 50), (80, 65), (115, 85)],
+        )
+    )
+    out = doc.render()
+    assert out.size == (200, 160)
+
+    # Non-destructive canvas expand (+40px all sides) shifts annotations too
+    old_x0 = doc.items[0].x0
+    doc.expand_canvas(40)
+    assert doc.render().size == (280, 240)
+    assert doc.items[0].x0 == old_x0 + 40
+    assert doc.undo() is True
+    assert doc.render().size == (200, 160)
+
+
+def test_filename_invalid_placeholder_and_windows_reserved_names():
+    from snipex.export_manager import generate_filename, sanitize_filename_part
+
+    # Invalid placeholders must safely fall back instead of raising KeyError/ValueError
+    fn1 = generate_filename(pattern="{date}_{invalid_key}", app_name="App", ext="png")
+    fn2 = generate_filename(pattern="{broken_brace", app_name="App", ext="png")
+    assert fn1.endswith("_App.png")
+    assert fn2.endswith("_App.png")
+
+    # Windows reserved device names must be neutralized
+    assert sanitize_filename_part("CON").upper() != "CON"
+    assert sanitize_filename_part("nul").upper() != "NUL"
+    assert sanitize_filename_part("COM1").upper() != "COM1"
+
+
+def test_ocr_chunks_tall_scroll_image(monkeypatch):
+    import snipex.ocr_engine as oe
+
+    calls: list[tuple[int, int]] = []
+
+    def _fake_single(img: Image.Image, lang_tag=None):
+        calls.append(img.size)
+        return oe.OcrResult(
+            full_text=f"chunk_{len(calls)}",
+            lines=[oe.OcrLine(text=f"chunk_{len(calls)}", words=[oe.OcrWord(f"chunk_{len(calls)}", 10, 20, 80, 20)], x=10, y=20, w=80, h=20)],
+            language="ja-JP",
+        )
+
+    monkeypatch.setattr(oe, "_run_ocr_single", _fake_single)
+    tall = Image.new("RGB", (400, 5000), (255, 255, 255))
+    res = oe.run_ocr(tall)
+    assert len(calls) == 2
+    assert len(res.lines) == 2
+    assert res.lines[1].y > 3000
