@@ -1,0 +1,450 @@
+from __future__ import annotations
+
+import math
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from .export_manager import resolve_unique_output_path
+
+SEGMENT_SECONDS = 10
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+_LOOPBACK_AUDIO_KEYWORDS = (
+    "virtual-audio-capturer",
+    "stereo mix",
+    "ステレオ ミキサー",
+    "ステレオミキサー",
+    "what u hear",
+    "cable output",
+    "voicemeeter",
+    "loopback",
+)
+
+
+def find_ffmpeg(custom_path: str = "") -> str | None:
+    """Locate ffmpeg executable from custom path, PATH, or common Windows install directories."""
+    if custom_path:
+        p = Path(custom_path.strip().strip('"'))
+        if p.is_file():
+            return str(p)
+
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+
+    candidates = [
+        Path(r"C:\ffmpeg\bin\ffmpeg.exe"),
+        Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "ffmpeg" / "bin" / "ffmpeg.exe",
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Links" / "ffmpeg.exe",
+    ]
+    for c in candidates:
+        if c.is_file():
+            return str(c)
+
+    winget_pkgs = Path(os.environ.get("LOCALAPPDATA", "")) / "Microsoft" / "WinGet" / "Packages"
+    if winget_pkgs.is_dir():
+        for exe in winget_pkgs.glob("Gyan.FFmpeg*/*/bin/ffmpeg.exe"):
+            if exe.is_file():
+                return str(exe)
+        for exe in winget_pkgs.glob("*FFmpeg*/**/ffmpeg.exe"):
+            if exe.is_file():
+                return str(exe)
+
+    return None
+
+
+def detect_best_h264_encoder(ffmpeg_path: str) -> str:
+    """Select the fastest available H.264 encoder (preferring GPU hardware encoders)."""
+    try:
+        proc = subprocess.run(
+            [ffmpeg_path, "-hide_banner", "-encoders"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        out = proc.stdout + "\n" + proc.stderr
+    except Exception:
+        return "libx264"
+
+    for enc in ("h264_nvenc", "h264_qsv", "h264_amf", "libx264"):
+        if re.search(rf"\b{re.escape(enc)}\b", out):
+            return enc
+    return "libx264"
+
+
+def list_dshow_audio_devices(ffmpeg_path: str) -> list[str]:
+    """Return DirectShow audio input device names reported by ffmpeg."""
+    try:
+        proc = subprocess.run(
+            [ffmpeg_path, "-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=8,
+            creationflags=_CREATE_NO_WINDOW,
+        )
+        text = proc.stderr + "\n" + proc.stdout
+    except Exception:
+        return []
+
+    devices: list[str] = []
+    in_audio_section = False
+    for line in text.splitlines():
+        low = line.lower()
+        if "directshow audio devices" in low:
+            in_audio_section = True
+            continue
+        if "directshow video devices" in low:
+            in_audio_section = False
+            continue
+        m = re.search(r'"([^"]+)"\s*(\(audio\))?', line)
+        if not m:
+            continue
+        name = m.group(1).strip()
+        is_audio_tag = bool(m.group(2))
+        if not name or name.startswith("@device_"):
+            continue
+        if is_audio_tag or in_audio_section:
+            if name not in devices:
+                devices.append(name)
+    return devices
+
+
+def detect_audio_input_args(
+    ffmpeg_path: str,
+    audio_enabled: bool = True,
+    audio_device: str = "auto",
+) -> tuple[list[str], str]:
+    """Resolve ffmpeg audio input arguments and a human-readable status label."""
+    if not audio_enabled or audio_device.strip().lower() == "none":
+        return [], "オフ"
+
+    custom = audio_device.strip()
+    if custom and custom.lower() != "auto":
+        return ["-f", "dshow", "-i", f"audio={custom}"], custom
+
+    devices = list_dshow_audio_devices(ffmpeg_path)
+    for dev in devices:
+        low = dev.lower()
+        if any(kw in low for kw in _LOOPBACK_AUDIO_KEYWORDS):
+            return ["-f", "dshow", "-i", f"audio={dev}"], dev
+
+    return [], "未検出 (映像のみ)"
+
+
+def _encoder_args(encoder: str, fps: int) -> list[str]:
+    gop = str(max(15, fps * 2))
+    if encoder == "h264_nvenc":
+        return ["-c:v", "h264_nvenc", "-preset", "p4", "-tune", "ll", "-rc", "vbr", "-cq", "24", "-g", gop]
+    if encoder == "h264_qsv":
+        return ["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "24", "-g", gop]
+    if encoder == "h264_amf":
+        return ["-c:v", "h264_amf", "-quality", "speed", "-g", gop]
+    return ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "25", "-g", gop]
+
+
+def build_segment_command(
+    ffmpeg_path: str,
+    segment_dir: Path,
+    duration_sec: int = 300,
+    fps: int = 30,
+    encoder: str = "libx264",
+    audio_args: list[str] | None = None,
+    segment_seconds: int = SEGMENT_SECONDS,
+) -> list[str]:
+    """Build the ffmpeg command for circular ring-buffer segment recording."""
+    fps = max(10, min(60, int(fps)))
+    seg_sec = max(5, int(segment_seconds))
+    wrap_count = max(4, math.ceil(max(30, int(duration_sec)) / seg_sec) + 2)
+
+    cmd = [
+        ffmpeg_path,
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-y",
+        "-f",
+        "gdigrab",
+        "-framerate",
+        str(fps),
+        "-draw_mouse",
+        "1",
+        "-i",
+        "desktop",
+    ]
+    if audio_args:
+        cmd.extend(audio_args)
+
+    # Ensure even dimensions for H.264 yuv420p encoding across any monitor resolution
+    cmd.extend(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
+    cmd.extend(_encoder_args(encoder, fps))
+    cmd.extend(["-pix_fmt", "yuv420p"])
+
+    if audio_args:
+        cmd.extend(["-c:a", "aac", "-b:a", "128k", "-ac", "2"])
+    else:
+        cmd.append("-an")
+
+    out_pattern = str(segment_dir / "seg_%04d.ts")
+    cmd.extend(
+        [
+            "-f",
+            "segment",
+            "-segment_time",
+            str(seg_sec),
+            "-segment_wrap",
+            str(wrap_count),
+            "-reset_timestamps",
+            "1",
+            "-mpegts_flags",
+            "+initial_discontinuity",
+            out_pattern,
+        ]
+    )
+    return cmd
+
+
+def select_recent_segments(
+    segment_dir: Path,
+    duration_sec: int,
+    segment_seconds: int = SEGMENT_SECONDS,
+    now_ts: float | None = None,
+) -> list[Path]:
+    """Return completed .ts segments sorted oldest-to-newest covering the last `duration_sec`."""
+    now = time.time() if now_ts is None else now_ts
+    segs: list[tuple[float, Path]] = []
+    if not segment_dir.is_dir():
+        return []
+    for p in segment_dir.glob("seg_*.ts"):
+        try:
+            st = p.stat()
+        except OSError:
+            continue
+        if st.st_size < 1024:
+            continue
+        # Skip the actively-written file if it was modified within the last 0.35s and older segments exist
+        segs.append((st.st_mtime, p))
+
+    if not segs:
+        return []
+    segs.sort(key=lambda item: item[0])
+
+    if len(segs) > 1 and (now - segs[-1][0]) < 0.35:
+        segs = segs[:-1]
+
+    max_count = max(1, math.ceil(max(10, int(duration_sec)) / max(5, int(segment_seconds))) + 1)
+    return [p for _, p in segs[-max_count:]]
+
+
+class ReplayBufferManager:
+    """ShadowPlay-style background ring-buffer recorder powered by external ffmpeg."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen | None = None
+        self._segment_dir: Path | None = None
+        self._ffmpeg_path: str | None = None
+        self._duration_sec: int = 300
+        self._fps: int = 30
+        self.active_encoder: str = ""
+        self.active_audio_label: str = "オフ"
+
+    @property
+    def is_running(self) -> bool:
+        with self._lock:
+            return self._proc is not None and self._proc.poll() is None
+
+    def start(
+        self,
+        *,
+        duration_sec: int = 300,
+        fps: int = 30,
+        audio_enabled: bool = True,
+        audio_device: str = "auto",
+        ffmpeg_path: str = "",
+    ) -> tuple[bool, str]:
+        with self._lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return True, "リプレイ待機はすでに実行中です"
+
+            ff = find_ffmpeg(ffmpeg_path)
+            if not ff:
+                return False, "FFMPEG_NOT_FOUND"
+
+            encoder = detect_best_h264_encoder(ff)
+            audio_args, audio_label = detect_audio_input_args(
+                ff,
+                audio_enabled=audio_enabled,
+                audio_device=audio_device,
+            )
+
+            seg_dir = Path(tempfile.gettempdir()) / "SnipexReplay" / f"buf_{int(time.time() * 1000)}"
+            seg_dir.mkdir(parents=True, exist_ok=True)
+
+            cmd = build_segment_command(
+                ff,
+                seg_dir,
+                duration_sec=duration_sec,
+                fps=fps,
+                encoder=encoder,
+                audio_args=audio_args,
+            )
+            try:
+                proc = subprocess.Popen(
+                    cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+            except Exception as exc:
+                shutil.rmtree(seg_dir, ignore_errors=True)
+                return False, f"FFmpeg の起動に失敗しました: {exc}"
+
+            # Brief health check so immediate hardware-encoder failures fall back to libx264
+            time.sleep(0.6)
+            if proc.poll() is not None and encoder != "libx264":
+                encoder = "libx264"
+                cmd = build_segment_command(
+                    ff,
+                    seg_dir,
+                    duration_sec=duration_sec,
+                    fps=fps,
+                    encoder=encoder,
+                    audio_args=audio_args,
+                )
+                try:
+                    proc = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.PIPE,
+                        creationflags=_CREATE_NO_WINDOW,
+                    )
+                    time.sleep(0.5)
+                except Exception as exc:
+                    shutil.rmtree(seg_dir, ignore_errors=True)
+                    return False, f"FFmpeg の起動に失敗しました: {exc}"
+
+            if proc.poll() is not None:
+                err_tail = ""
+                try:
+                    err_tail = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()[-400:]
+                except Exception:
+                    pass
+                shutil.rmtree(seg_dir, ignore_errors=True)
+                return False, f"リプレイ録画の開始に失敗しました:\n{err_tail or 'FFmpeg exited immediately'}"
+
+            self._proc = proc
+            self._segment_dir = seg_dir
+            self._ffmpeg_path = ff
+            self._duration_sec = int(duration_sec)
+            self._fps = int(fps)
+            self.active_encoder = encoder
+            self.active_audio_label = audio_label
+            return True, f"リプレイ待機開始 ({duration_sec // 60}分 / {fps}fps / {encoder} / 音声: {audio_label})"
+
+    def stop(self) -> None:
+        with self._lock:
+            proc = self._proc
+            seg_dir = self._segment_dir
+            self._proc = None
+            self._segment_dir = None
+
+        if proc is not None and proc.poll() is None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.write(b"q\n")
+                    proc.stdin.flush()
+                proc.wait(timeout=2.5)
+            except Exception:
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=2.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+        if seg_dir is not None and seg_dir.exists():
+            shutil.rmtree(seg_dir, ignore_errors=True)
+
+    def save_replay(
+        self,
+        save_dir: str | Path,
+        pattern: str = "{date}_{time}_{app}",
+        subfolder_mode: str = "none",
+        app_name: str = "Replay",
+    ) -> Path:
+        """Losslessly concatenate recent ring-buffer segments into a single MP4 file."""
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None or self._segment_dir is None or not self._ffmpeg_path:
+                raise RuntimeError("リプレイ待機が開始されていません。先に「リプレイ待機」を ON にしてください。")
+            seg_dir = self._segment_dir
+            ff = self._ffmpeg_path
+            duration_sec = self._duration_sec
+
+        segments = select_recent_segments(seg_dir, duration_sec)
+        if not segments:
+            raise RuntimeError("保存可能なリプレイ映像がまだ蓄積されていません（開始から10秒以上お待ちください）。")
+
+        out_path = resolve_unique_output_path(
+            save_dir,
+            pattern,
+            app_name=app_name,
+            ext="mp4",
+            subfolder_mode=subfolder_mode,
+        )
+
+        list_file = seg_dir / f"concat_{int(time.time() * 1000)}.txt"
+        lines = []
+        for s in segments:
+            escaped = str(s).replace("\\", "/").replace("'", "'\\''")
+            lines.append(f"file '{escaped}'")
+        list_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+        try:
+            proc = subprocess.run(
+                [
+                    ff,
+                    "-hide_banner",
+                    "-loglevel",
+                    "error",
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    str(list_file),
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    str(out_path),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=60,
+                creationflags=_CREATE_NO_WINDOW,
+            )
+            if proc.returncode != 0 or not out_path.exists():
+                raise RuntimeError(f"リプレイ MP4 結合に失敗しました:\n{proc.stderr.strip()}")
+        finally:
+            try:
+                list_file.unlink()
+            except OSError:
+                pass
+
+        return out_path
