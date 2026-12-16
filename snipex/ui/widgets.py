@@ -6,10 +6,13 @@ from ctypes import wintypes
 from PySide6.QtCore import QEvent, QObject, QPointF, QPropertyAnimation, QRect, QSize, Qt, QTimer
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import (
+    QFrame,
     QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
+    QSlider,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -298,6 +301,7 @@ class FramelessResizeHelper(QObject):
         self._win = win
         self._edge = max(4, int(edge_thickness))
         self._corner = max(8, int(corner_size))
+        self._enabled = True
 
         self._handles: dict[str, _ResizeEdgeHandle] = {
             "l": _ResizeEdgeHandle(win, Qt.Edge.LeftEdge, Qt.CursorShape.SizeHorCursor),
@@ -321,9 +325,13 @@ class FramelessResizeHelper(QObject):
             self.update_geometry()
         return False
 
+    def set_enabled(self, enabled: bool) -> None:
+        self._enabled = bool(enabled)
+        self.update_geometry()
+
     def update_geometry(self) -> None:
         w, h = self._win.width(), self._win.height()
-        if w <= 0 or h <= 0 or self._win.isMaximized():
+        if not self._enabled or w <= 0 or h <= 0 or self._win.isMaximized():
             for hd in self._handles.values():
                 hd.hide()
             return
@@ -347,3 +355,135 @@ class FramelessResizeHelper(QObject):
             hd.setGeometry(rect)
             hd.show()
             hd.raise_()
+
+
+class CollapsibleSection(QWidget):
+    """Accordion section with clickable header chevron and collapsible content layout (#20)."""
+
+    def __init__(
+        self,
+        section_key: str,
+        title: str,
+        collapsed: bool = False,
+        on_toggled=None,
+        parent: QWidget | None = None,
+    ) -> None:
+        super().__init__(parent)
+        self.section_key = section_key
+        self._title = title
+        self._collapsed = bool(collapsed)
+        self._on_toggled = on_toggled
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 2, 0, 2)
+        outer.setSpacing(6)
+
+        self.header_btn = QPushButton()
+        self.header_btn.setFlat(True)
+        self.header_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.header_btn.setFixedHeight(22)
+        self.header_btn.setStyleSheet(
+            "QPushButton { text-align: left; padding: 0 2px; border: none; background: transparent; "
+            "color: #7dd3fc; font-size: 11px; font-weight: 700; }"
+            "QPushButton:hover { color: #e0f2fe; }"
+        )
+        self.header_btn.clicked.connect(self.toggle)
+        outer.addWidget(self.header_btn)
+
+        self.body = QWidget()
+        self.body.setStyleSheet("background: transparent;")
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(0, 0, 0, 2)
+        self.body_layout.setSpacing(7)
+        outer.addWidget(self.body)
+
+        self._apply_state()
+
+    def _apply_state(self) -> None:
+        arrow = "▸" if self._collapsed else "▾"
+        self.header_btn.setText(f"{arrow}  {self._title}")
+        self.body.setVisible(not self._collapsed)
+
+    def toggle(self) -> None:
+        self._collapsed = not self._collapsed
+        self._apply_state()
+        if self._on_toggled is not None:
+            self._on_toggled(self.section_key, self._collapsed)
+
+
+def attach_slider_value_bubble(slider: QSlider, fmt_fn=None) -> QLabel:
+    """Attach a floating value pill that follows the slider thumb while dragging (#21)."""
+    bubble = QLabel(
+        None,
+        Qt.WindowType.ToolTip
+        | Qt.WindowType.FramelessWindowHint
+        | Qt.WindowType.WindowTransparentForInput,
+    )
+    bubble.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    bubble.setStyleSheet(
+        "background-color: rgba(15, 23, 42, 235); color: #f8fafc; "
+        "border: 1px solid rgba(56, 189, 248, 200); border-radius: 7px; "
+        "padding: 2px 7px; font-size: 11px; font-weight: 700;"
+    )
+    bubble.hide()
+
+    def _update_pos() -> None:
+        val = slider.value()
+        text = fmt_fn(val) if fmt_fn is not None else str(val)
+        bubble.setText(text)
+        bubble.adjustSize()
+        span = max(1, slider.maximum() - slider.minimum())
+        ratio = (val - slider.minimum()) / float(span)
+        x_local = int(round(7 + ratio * max(1, slider.width() - 14)))
+        gp = slider.mapToGlobal(slider.rect().topLeft())
+        bx = gp.x() + x_local - bubble.width() // 2
+        by = gp.y() - bubble.height() - 6
+        bubble.move(bx, by)
+
+    def _on_press() -> None:
+        _update_pos()
+        bubble.show()
+        bubble.raise_()
+
+    def _on_change(_val: int) -> None:
+        if slider.isSliderDown():
+            _update_pos()
+            if not bubble.isVisible():
+                bubble.show()
+
+    def _on_release() -> None:
+        bubble.hide()
+
+    slider.sliderPressed.connect(_on_press)
+    slider.valueChanged.connect(_on_change)
+    slider.sliderReleased.connect(_on_release)
+    slider.destroyed.connect(bubble.deleteLater)
+    return bubble
+
+
+class DropZoneOverlay(QFrame):
+    """Dashed translucent glass drop-zone feedback shown during image file drag (#22)."""
+
+    def __init__(self, parent: QWidget, text: str = "ここに画像をドロップして開く") -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setStyleSheet(
+            "QFrame { background-color: rgba(15, 23, 42, 170); "
+            "border: 2.5px dashed rgba(56, 189, 248, 225); border-radius: 14px; }"
+        )
+        lay = QVBoxLayout(self)
+        lay.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl = QLabel(text)
+        lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        lbl.setStyleSheet(
+            "color: #e0f2fe; font-size: 15px; font-weight: 700; border: none; background: transparent;"
+        )
+        lay.addWidget(lbl)
+        self.hide()
+
+    def show_over_parent(self) -> None:
+        p = self.parentWidget()
+        if p is not None:
+            self.setGeometry(14, 46, max(40, p.width() - 28), max(40, p.height() - 60))
+        self.show()
+        self.raise_()
