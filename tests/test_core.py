@@ -622,3 +622,24 @@ def test_qr_decoder_handles_inverted_dark_mode_qr():
     dark = Image.new("RGB", (120, 120), (15, 15, 20))
     res = decode_qr_codes(dark)
     assert res == []
+
+
+def test_single_instance_win32_mutex_blocks_duplicate():
+    import uuid
+    import main as app_main
+
+    mname = f"Local\\SnipexTestMutex_{uuid.uuid4().hex}"
+    h1, exists1 = app_main.acquire_single_instance_mutex(mname)
+    try:
+        assert h1 != 0 and exists1 is False
+        h2, exists2 = app_main.acquire_single_instance_mutex(mname)
+        assert h2 == 0 and exists2 is True
+    finally:
+        app_main.release_single_instance_mutex(h1)
+
+    # After release, mutex can be acquired again cleanly
+    h3, exists3 = app_main.acquire_single_instance_mutex(mname)
+    try:
+        assert h3 != 0 and exists3 is False
+    finally:
+        app_main.release_single_instance_mutex(h3)

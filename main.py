@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import ctypes
+from ctypes import wintypes
 import datetime
 import os
 import sys
@@ -14,6 +16,8 @@ from snipex.config import ConfigManager, get_config_dir
 from snipex.win32_utils import enable_dpi_awareness
 
 SINGLE_INSTANCE_KEY = "SnipexSingleInstanceServer_v1"
+SINGLE_INSTANCE_MUTEX = "Local\\SnipexSingleInstanceMutex_v1"
+_ERROR_ALREADY_EXISTS = 183
 
 
 def cleanup_clipboard_temp_files(max_age_seconds: int = 86400, keep_recent: int = 5) -> int:
@@ -80,18 +84,58 @@ def install_crash_handler() -> None:
     threading.excepthook = _thread_hook
 
 
-def notify_existing_instance(server_name: str = SINGLE_INSTANCE_KEY) -> bool:
-    """Return True if another Snipex instance is already running and was signaled to show."""
+def acquire_single_instance_mutex(mutex_name: str = SINGLE_INSTANCE_MUTEX) -> tuple[int, bool]:
+    """Acquire an OS-level Win32 Named Mutex atomically.
+
+    Returns (handle, already_running). When already_running is True, another
+    instance owns the mutex (even if it is still starting up) and handle is 0.
+    """
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+    kernel32.CreateMutexW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.CloseHandle.restype = wintypes.BOOL
+
+    handle = kernel32.CreateMutexW(None, False, mutex_name)
+    err = ctypes.get_last_error()
+    if not handle:
+        return 0, False
+    if err == _ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(handle)
+        return 0, True
+    return int(handle), False
+
+
+def release_single_instance_mutex(handle: int) -> None:
+    if handle:
+        try:
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+            kernel32.CloseHandle(wintypes.HANDLE(handle))
+        except Exception:
+            pass
+
+
+def notify_existing_instance(
+    server_name: str = SINGLE_INSTANCE_KEY,
+    retries: int = 8,
+    retry_delay_sec: float = 0.15,
+) -> bool:
+    """Signal an already-running Snipex instance to raise its launcher window."""
     from PySide6.QtNetwork import QLocalSocket
 
-    sock = QLocalSocket()
-    sock.connectToServer(server_name)
-    if sock.waitForConnected(200):
-        sock.write(b"SHOW")
-        sock.flush()
-        sock.waitForBytesWritten(200)
-        sock.disconnectFromServer()
-        return True
+    for attempt in range(max(1, retries)):
+        sock = QLocalSocket()
+        sock.connectToServer(server_name)
+        if sock.waitForConnected(250):
+            sock.write(b"SHOW")
+            sock.flush()
+            sock.waitForBytesWritten(250)
+            sock.disconnectFromServer()
+            return True
+        if attempt + 1 < retries:
+            time.sleep(retry_delay_sec)
     return False
 
 
@@ -117,40 +161,48 @@ def start_single_instance_server(on_activate, server_name: str = SINGLE_INSTANCE
 
 
 def main() -> int:
-    enable_dpi_awareness()
-    install_crash_handler()
-    cleanup_clipboard_temp_files()
-    os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
-
-    from PySide6.QtCore import Qt
-    from PySide6.QtWidgets import QApplication
-
-    from snipex.ui.main_window import LauncherWindow, create_app_icon
-    from snipex.ui.theme import apply_app_tone
-
-    QApplication.setHighDpiScaleFactorRoundingPolicy(
-        Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
-    )
-
-    app = QApplication(sys.argv)
-    app.setQuitOnLastWindowClosed(False)
-    app.setWindowIcon(create_app_icon())
-
-    # Single-instance guard: bring existing launcher to front instead of spawning duplicate
-    if notify_existing_instance():
+    # Atomic OS-level single-instance guard before heavy Qt/PySide6 startup
+    mutex_handle, already_running = acquire_single_instance_mutex()
+    if already_running:
+        try:
+            notify_existing_instance()
+        except Exception:
+            pass
         return 0
 
-    config = ConfigManager()
-    apply_app_tone(str(config.get("ui_tone", "clear_dark")))
+    try:
+        enable_dpi_awareness()
+        install_crash_handler()
+        cleanup_clipboard_temp_files()
+        os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 
-    win = LauncherWindow(config)
-    server = start_single_instance_server(win.show_and_raise)
-    win.show()
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
 
-    exit_code = app.exec()
-    server.close()
-    cleanup_clipboard_temp_files(max_age_seconds=86400, keep_recent=3)
-    return exit_code
+        from snipex.ui.main_window import LauncherWindow, create_app_icon
+        from snipex.ui.theme import apply_app_tone
+
+        QApplication.setHighDpiScaleFactorRoundingPolicy(
+            Qt.HighDpiScaleFactorRoundingPolicy.PassThrough
+        )
+
+        app = QApplication(sys.argv)
+        app.setQuitOnLastWindowClosed(False)
+        app.setWindowIcon(create_app_icon())
+
+        config = ConfigManager()
+        apply_app_tone(str(config.get("ui_tone", "clear_dark")))
+
+        win = LauncherWindow(config)
+        server = start_single_instance_server(win.show_and_raise)
+        win.show()
+
+        exit_code = app.exec()
+        server.close()
+        cleanup_clipboard_temp_files(max_age_seconds=86400, keep_recent=3)
+        return exit_code
+    finally:
+        release_single_instance_mutex(mutex_handle)
 
 
 if __name__ == "__main__":
