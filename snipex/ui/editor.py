@@ -655,10 +655,24 @@ class EditorWindow(QMainWindow):
         )
         root_v.addWidget(self.title_bar)
 
-        # Top minimal drawing toolbar
-        tb = QToolBar("ツールバー")
-        tb.setMovable(False)
-        tb.setIconSize(QSize(17, 17))
+        # Top drawing toolbar (QFrame + QHBoxLayout so all buttons stay expanded with no '...' overflow)
+        tb = QFrame()
+        tb.setObjectName("editorToolbar")
+        tb.setStyleSheet(
+            "QFrame#editorToolbar { background-color: rgba(255, 255, 255, 8); "
+            "border-bottom: 1px solid rgba(148, 163, 184, 52); }"
+            "QFrame#editorToolbar QPushButton { padding: 4px 8px; font-size: 12px; border-radius: 7px; }"
+        )
+        tb_lay = QHBoxLayout(tb)
+        tb_lay.setContentsMargins(8, 5, 8, 5)
+        tb_lay.setSpacing(4)
+        icon_sz = QSize(15, 15)
+
+        def _sep() -> QFrame:
+            line = QFrame()
+            line.setFixedSize(1, 20)
+            line.setStyleSheet("background-color: rgba(148, 163, 184, 70); border: none;")
+            return line
 
         self._tool_buttons: dict[str, QPushButton] = {}
         tools = [
@@ -675,72 +689,50 @@ class EditorWindow(QMainWindow):
         ]
         for tid, icon_name, label in tools:
             btn = QPushButton(label)
-            btn.setIcon(svg_icon(icon_name))
+            btn.setIcon(svg_icon(icon_name, None, 15))
+            btn.setIconSize(icon_sz)
+            btn.setFixedHeight(28)
             btn.setCheckable(True)
             btn.clicked.connect(lambda _c=False, t=tid: self.select_tool(t))
-            tb.addWidget(btn)
+            tb_lay.addWidget(btn)
             self._tool_buttons[tid] = btn
             self._themed_icon_buttons.append((btn, icon_name))
 
-        tb.addSeparator()
+        tb_lay.addWidget(_sep())
 
-        self.btn_dup = QPushButton("")
-        self.btn_dup.setIcon(svg_icon("duplicate"))
-        self.btn_dup.setToolTip("選択注釈を複製 (Ctrl+D)")
-        self.btn_dup.setEnabled(False)
-        self.btn_dup.clicked.connect(self.duplicate_selected_annotation)
-        tb.addWidget(self.btn_dup)
-        self._themed_icon_buttons.append((self.btn_dup, "duplicate"))
+        def _icon_btn(icon_name: str, tip: str, slot, enabled: bool = True) -> QPushButton:
+            b = QPushButton("")
+            b.setIcon(svg_icon(icon_name, None, 15))
+            b.setIconSize(icon_sz)
+            b.setFixedSize(30, 28)
+            b.setToolTip(tip)
+            b.setEnabled(enabled)
+            b.clicked.connect(slot)
+            tb_lay.addWidget(b)
+            self._themed_icon_buttons.append((b, icon_name))
+            return b
 
-        self.btn_front = QPushButton("")
-        self.btn_front.setIcon(svg_icon("layers_up"))
-        self.btn_front.setToolTip("最前面へ移動")
-        self.btn_front.setEnabled(False)
-        self.btn_front.clicked.connect(self.bring_selected_front)
-        tb.addWidget(self.btn_front)
-        self._themed_icon_buttons.append((self.btn_front, "layers_up"))
+        self.btn_dup = _icon_btn("duplicate", "選択注釈を複製 (Ctrl+D)", self.duplicate_selected_annotation, enabled=False)
+        self.btn_front = _icon_btn("layers_up", "最前面へ移動", self.bring_selected_front, enabled=False)
+        self.btn_back = _icon_btn("layers_down", "最背面へ移動", self.send_selected_back, enabled=False)
+        self.btn_delete_sel = _icon_btn("trash", "選択注釈を削除 (Delete)", self.delete_selected_annotation, enabled=False)
 
-        self.btn_back = QPushButton("")
-        self.btn_back.setIcon(svg_icon("layers_down"))
-        self.btn_back.setToolTip("最背面へ移動")
-        self.btn_back.setEnabled(False)
-        self.btn_back.clicked.connect(self.send_selected_back)
-        tb.addWidget(self.btn_back)
-        self._themed_icon_buttons.append((self.btn_back, "layers_down"))
+        tb_lay.addWidget(_sep())
 
-        self.btn_delete_sel = QPushButton("")
-        self.btn_delete_sel.setIcon(svg_icon("trash"))
-        self.btn_delete_sel.setToolTip("選択注釈を削除 (Delete)")
-        self.btn_delete_sel.setEnabled(False)
-        self.btn_delete_sel.clicked.connect(self.delete_selected_annotation)
-        tb.addWidget(self.btn_delete_sel)
-        self._themed_icon_buttons.append((self.btn_delete_sel, "trash"))
+        _icon_btn("undo", "元に戻す (Ctrl+Z)", self.undo)
+        _icon_btn("redo", "やり直し (Ctrl+Y)", self.redo)
 
-        tb.addSeparator()
-
-        btn_undo = QPushButton("")
-        btn_undo.setIcon(svg_icon("undo"))
-        btn_undo.setToolTip("元に戻す (Ctrl+Z)")
-        btn_undo.clicked.connect(self.undo)
-        tb.addWidget(btn_undo)
-        self._themed_icon_buttons.append((btn_undo, "undo"))
-
-        btn_redo = QPushButton("")
-        btn_redo.setIcon(svg_icon("redo"))
-        btn_redo.setToolTip("やり直し (Ctrl+Y)")
-        btn_redo.clicked.connect(self.redo)
-        tb.addWidget(btn_redo)
-        self._themed_icon_buttons.append((btn_redo, "redo"))
-
-        tb.addSeparator()
+        tb_lay.addStretch()
 
         self.btn_toggle_panel = QPushButton("パネル")
-        self.btn_toggle_panel.setIcon(svg_icon("panel"))
+        self.btn_toggle_panel.setIcon(svg_icon("panel", None, 15))
+        self.btn_toggle_panel.setIconSize(icon_sz)
+        self.btn_toggle_panel.setFixedHeight(28)
         self.btn_toggle_panel.setCheckable(True)
         panel_open = bool(self.config.get("editor_inspector_open", True))
         self.btn_toggle_panel.setChecked(panel_open)
         self.btn_toggle_panel.clicked.connect(self._toggle_inspector)
-        tb.addWidget(self.btn_toggle_panel)
+        tb_lay.addWidget(self.btn_toggle_panel)
         self._themed_icon_buttons.append((self.btn_toggle_panel, "panel"))
 
         root_v.addWidget(tb)
