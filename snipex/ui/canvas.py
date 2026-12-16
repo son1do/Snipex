@@ -1,0 +1,731 @@
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
+from PySide6.QtWidgets import QWidget
+
+from ..annotations import AnnotationItem
+from .theme import pil_to_qpixmap
+
+if TYPE_CHECKING:
+    from .editor import EditorWindow
+
+
+class _DotGridViewport(QWidget):
+    """Switchable backdrop (dots / checkerboard / solid dark) behind the canvas (#23)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.pattern = "dots"  # "dots" | "checker" | "solid"
+
+    def cycle_pattern(self) -> str:
+        order = ("dots", "checker", "solid")
+        self.pattern = order[(order.index(self.pattern) + 1) % len(order)]
+        self.update()
+        return self.pattern
+
+    def paintEvent(self, event) -> None:
+        super().paintEvent(event)
+        painter = QPainter(self)
+        w, h = self.width(), self.height()
+        if self.pattern == "checker":
+            cell = 16
+            c1 = QColor(42, 48, 62, 180)
+            c2 = QColor(28, 34, 46, 180)
+            for row, y in enumerate(range(0, h, cell)):
+                for col, x in enumerate(range(0, w, cell)):
+                    painter.fillRect(x, y, cell, cell, c1 if (row + col) % 2 == 0 else c2)
+        elif self.pattern == "solid":
+            painter.fillRect(0, 0, w, h, QColor(15, 19, 28, 220))
+        else:
+            painter.setPen(QColor(255, 255, 255, 22))
+            step = 20
+            for y in range(10, h, step):
+                for x in range(10, w, step):
+                    painter.drawPoint(x, y)
+        painter.end()
+
+
+class _ImageCanvas(QWidget):
+    """Interactive canvas with vector handles, live ghost preview, Ctrl+wheel zoom, and panning."""
+
+    HANDLE_R = 6
+
+    def __init__(self, editor: "EditorWindow") -> None:
+        super().__init__()
+        self.editor = editor
+        self.pixmap = pil_to_qpixmap(editor.current_image)
+        self.zoom = 1.0
+
+        self.drag_start: QPoint | None = None
+        self.drag_end: QPoint | None = None
+        self._freehand_points: list[tuple[int, int]] = []
+
+        self.moving_item_idx: int | None = None
+        self.move_start_base: tuple[int, int] | None = None
+        self.move_delta_base: tuple[int, int] = (0, 0)
+
+        self.resizing_item_idx: int | None = None
+        self.resizing_handle: str | None = None  # "tl"|"tr"|"bl"|"br"|"p0"|"p1"
+        self.resize_preview_coords: tuple[int, int, int, int] | None = None
+
+        # Interactive crop state (in active base image coordinates)
+        self.crop_rect_base: list[int] | None = None  # [x0, y0, x1, y1]
+        self._crop_drag_mode: str | None = None
+        self._crop_drag_anchor: tuple[int, int] | None = None
+        self._crop_drag_orig: list[int] | None = None
+
+        self._panning = False
+        self._pan_last_global: QPointF | None = None
+        self.space_held = False
+
+        self.setMouseTracking(True)
+        self._update_size()
+
+    def set_image(self, img: Image.Image) -> None:
+        self.pixmap = pil_to_qpixmap(img)
+        self._update_size()
+        self.update()
+
+    def set_zoom(self, zoom: float, anchor_viewport: QPointF | None = None) -> None:
+        old_zoom = self.zoom
+        new_zoom = max(0.15, min(5.0, zoom))
+        if abs(new_zoom - old_zoom) < 1e-4:
+            return
+
+        scroll = self.editor.scroll_area
+        hbar = scroll.horizontalScrollBar()
+        vbar = scroll.verticalScrollBar()
+        if anchor_viewport is not None:
+            content_x = (hbar.value() + anchor_viewport.x()) / old_zoom
+            content_y = (vbar.value() + anchor_viewport.y()) / old_zoom
+        else:
+            content_x = content_y = None
+
+        self.zoom = new_zoom
+        self._update_size()
+
+        if anchor_viewport is not None and content_x is not None and content_y is not None:
+            hbar.setValue(int(round(content_x * new_zoom - anchor_viewport.x())))
+            vbar.setValue(int(round(content_y * new_zoom - anchor_viewport.y())))
+
+        self.update()
+        self.editor._update_status()
+
+    def fit_to_viewport(self) -> None:
+        vp = self.editor.scroll_area.viewport().size()
+        if self.pixmap.width() <= 0 or self.pixmap.height() <= 0:
+            return
+        zx = (vp.width() - 36) / float(self.pixmap.width())
+        zy = (vp.height() - 36) / float(self.pixmap.height())
+        self.set_zoom(min(1.0, max(0.15, min(zx, zy))))
+
+    def fit_width_to_viewport(self) -> None:
+        """Fit image width to viewport (ideal for tall scroll captures #19)."""
+        vp = self.editor.scroll_area.viewport().size()
+        if self.pixmap.width() <= 0:
+            return
+        zx = (vp.width() - 36) / float(self.pixmap.width())
+        self.set_zoom(min(2.0, max(0.15, zx)))
+
+    def _update_size(self) -> None:
+        w = max(1, int(round(self.pixmap.width() * self.zoom)))
+        h = max(1, int(round(self.pixmap.height() * self.zoom)))
+        self.setFixedSize(w, h)
+
+    def _to_rendered_pt(self, pt: QPoint) -> tuple[int, int]:
+        ix = int(round(pt.x() / self.zoom))
+        iy = int(round(pt.y() / self.zoom))
+        ix = max(0, min(self.pixmap.width() - 1, ix))
+        iy = max(0, min(self.pixmap.height() - 1, iy))
+        return ix, iy
+
+    def _base_to_widget_pt(self, bx: float, by: float) -> QPointF:
+        ox, oy = self.editor.doc.content_offset
+        return QPointF((bx + ox) * self.zoom, (by + oy) * self.zoom)
+
+    def _get_item_handles(self, item: AnnotationItem) -> dict[str, QPointF]:
+        if item.kind == "arrow":
+            return {
+                "p0": self._base_to_widget_pt(item.x0, item.y0),
+                "p1": self._base_to_widget_pt(item.x1, item.y1),
+            }
+        if item.kind in ("text", "pen", "highlighter", "mosaic_brush"):
+            return {}
+        b = item.bounds()
+        return {
+            "tl": self._base_to_widget_pt(b.x, b.y),
+            "tr": self._base_to_widget_pt(b.right, b.y),
+            "bl": self._base_to_widget_pt(b.x, b.bottom),
+            "br": self._base_to_widget_pt(b.right, b.bottom),
+        }
+
+    def _hit_handle(self, item: AnnotationItem, pos: QPointF) -> str | None:
+        for name, hpt in self._get_item_handles(item).items():
+            if math.hypot(pos.x() - hpt.x(), pos.y() - hpt.y()) <= self.HANDLE_R + 4:
+                return name
+        return None
+
+    def start_crop_mode(self) -> None:
+        w, h = self.editor.doc.active_base_image.size
+        self.crop_rect_base = [0, 0, w, h]
+        self._crop_drag_mode = None
+        self.update()
+
+    def clear_crop_mode(self) -> None:
+        self.crop_rect_base = None
+        self._crop_drag_mode = None
+        self._crop_drag_anchor = None
+        self._crop_drag_orig = None
+        self.update()
+
+    def _crop_widget_rect(self) -> QRectF | None:
+        if self.crop_rect_base is None:
+            return None
+        x0, y0, x1, y1 = self.crop_rect_base
+        p0 = self._base_to_widget_pt(x0, y0)
+        p1 = self._base_to_widget_pt(x1, y1)
+        return QRectF(p0, p1).normalized()
+
+    def _apply_crop_aspect(self, x0: int, y0: int, x1: int, y1: int, mode: str, max_w: int, max_h: int) -> list[int]:
+        ratio = self.editor.crop_aspect_ratio
+        if ratio is None or ratio <= 0:
+            return [x0, y0, x1, y1]
+        w = max(8, x1 - x0)
+        h = max(8, y1 - y0)
+        if mode in ("t", "b"):
+            w = max(8, int(round(h * ratio)))
+            cx = (x0 + x1) // 2
+            nx0 = max(0, min(max_w - w, cx - w // 2))
+            nx1 = min(max_w, nx0 + w)
+            h = max(8, int(round((nx1 - nx0) / ratio)))
+            if mode == "t":
+                ny0 = max(0, y1 - h)
+                return [nx0, ny0, nx1, y1]
+            return [nx0, y0, nx1, min(max_h, y0 + h)]
+        # Width-driven adjustment (handles "new", "l", "r", and 4 corners)
+        target_h = max(8, int(round(w / ratio)))
+        if target_h > max_h:
+            target_h = max_h
+            w = max(8, int(round(target_h * ratio)))
+        if "t" in mode:
+            ny0 = max(0, y1 - target_h)
+            ny1 = y1
+            actual_h = ny1 - ny0
+            actual_w = max(8, int(round(actual_h * ratio)))
+            if "l" in mode:
+                nx0 = max(0, x1 - actual_w)
+                return [nx0, ny0, x1, ny1]
+            nx1 = min(max_w, x0 + actual_w)
+            return [x0, ny0, nx1, ny1]
+        ny0 = y0
+        ny1 = min(max_h, y0 + target_h)
+        actual_h = ny1 - ny0
+        actual_w = max(8, int(round(actual_h * ratio)))
+        if "l" in mode:
+            nx0 = max(0, x1 - actual_w)
+            return [nx0, ny0, x1, ny1]
+        nx1 = min(max_w, x0 + actual_w)
+        return [x0, ny0, nx1, ny1]
+
+    def snap_crop_to_aspect(self) -> None:
+        if self.crop_rect_base is None:
+            return
+        ratio = self.editor.crop_aspect_ratio
+        if ratio is None or ratio <= 0:
+            return
+        cb_w, cb_h = self.editor.doc.active_base_image.size
+        x0, y0, x1, y1 = self.crop_rect_base
+        cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+        w, h = max(8, x1 - x0), max(8, y1 - y0)
+        if w / h > ratio:
+            w = max(8, int(round(h * ratio)))
+        else:
+            h = max(8, int(round(w / ratio)))
+        w = min(w, cb_w)
+        h = min(h, cb_h)
+        nx0 = max(0, min(cb_w - w, int(round(cx - w / 2.0))))
+        ny0 = max(0, min(cb_h - h, int(round(cy - h / 2.0))))
+        self.crop_rect_base = [nx0, ny0, nx0 + w, ny0 + h]
+        self.update()
+
+    def _hit_crop_handle(self, pos: QPointF) -> str | None:
+        r = self._crop_widget_rect()
+        if r is None:
+            return None
+        mx, my = r.center().x(), r.center().y()
+        handles = {
+            "tl": r.topLeft(),
+            "tr": r.topRight(),
+            "bl": r.bottomLeft(),
+            "br": r.bottomRight(),
+            "t": QPointF(mx, r.top()),
+            "b": QPointF(mx, r.bottom()),
+            "l": QPointF(r.left(), my),
+            "r": QPointF(r.right(), my),
+        }
+        for name, hpt in handles.items():
+            if math.hypot(pos.x() - hpt.x(), pos.y() - hpt.y()) <= 11.0:
+                return name
+        if r.contains(pos):
+            return "move"
+        return "new"
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.drawPixmap(self.rect(), self.pixmap)
+
+        # Selected annotation outline, handles, and live ghost preview during move/resize
+        sel_idx = self.editor.selected_item_idx
+        if sel_idx is not None and 0 <= sel_idx < len(self.editor.doc.items):
+            item = self.editor.doc.items[sel_idx]
+            if self.resizing_item_idx == sel_idx and self.resize_preview_coords is not None:
+                x0, y0, x1, y1 = self.resize_preview_coords
+            else:
+                dx, dy = self.move_delta_base if self.moving_item_idx == sel_idx else (0, 0)
+                if item.kind in ("text", "pen", "highlighter", "mosaic_brush"):
+                    b = item.bounds()
+                    x0, y0, x1, y1 = b.x + dx, b.y + dy, b.right + dx, b.bottom + dy
+                else:
+                    x0, y0, x1, y1 = item.x0 + dx, item.y0 + dy, item.x1 + dx, item.y1 + dy
+
+            p0 = self._base_to_widget_pt(x0, y0)
+            p1 = self._base_to_widget_pt(x1, y1)
+            is_dragging_live = (self.moving_item_idx == sel_idx) or (self.resizing_item_idx == sel_idx)
+
+            if item.kind == "arrow":
+                if is_dragging_live:
+                    ghost_col = QColor(item.color)
+                    ghost_col.setAlpha(200)
+                    painter.setPen(QPen(ghost_col, max(2.0, item.width * self.zoom)))
+                    painter.drawLine(p0, p1)
+                painter.setPen(QPen(QColor("#38bdf8"), 1.6, Qt.PenStyle.DashLine))
+                painter.drawLine(p0, p1)
+                for hpt in (p0, p1):
+                    painter.setPen(QPen(QColor("#0f172a"), 1.5))
+                    painter.setBrush(QColor("#38bdf8"))
+                    painter.drawEllipse(hpt, self.HANDLE_R, self.HANDLE_R)
+            else:
+                r = QRectF(p0, p1).normalized()
+                if is_dragging_live:
+                    ghost_col = QColor(item.color)
+                    ghost_col.setAlpha(185)
+                    painter.setPen(QPen(ghost_col, max(2.0, item.width * self.zoom)))
+                    painter.setBrush(QColor(56, 189, 248, 42))
+                    painter.drawRect(r)
+                painter.setPen(QPen(QColor("#38bdf8"), 1.8, Qt.PenStyle.DashLine))
+                painter.setBrush(QColor(56, 189, 248, 22))
+                painter.drawRect(r)
+                if item.kind not in ("text", "pen", "highlighter", "mosaic_brush"):
+                    for hpt in (r.topLeft(), r.topRight(), r.bottomLeft(), r.bottomRight()):
+                        painter.setPen(QPen(QColor("#0f172a"), 1.5))
+                        painter.setBrush(QColor("#e0f2fe"))
+                        painter.drawRect(
+                            QRectF(
+                                hpt.x() - self.HANDLE_R / 2,
+                                hpt.y() - self.HANDLE_R / 2,
+                                self.HANDLE_R,
+                                self.HANDLE_R,
+                            )
+                        )
+
+        # Interactive crop overlay (dim outside + rule-of-thirds + 8 resize handles + dimension badge)
+        if self.editor.active_tool == "crop" and self.crop_rect_base is not None:
+            cr = self._crop_widget_rect()
+            if cr is not None:
+                # Dim 4 regions outside crop box
+                dim = QColor(0, 0, 0, 145)
+                w_all, h_all = float(self.width()), float(self.height())
+                painter.fillRect(QRectF(0, 0, w_all, max(0.0, cr.top())), dim)
+                painter.fillRect(QRectF(0, cr.bottom(), w_all, max(0.0, h_all - cr.bottom())), dim)
+                painter.fillRect(QRectF(0, cr.top(), max(0.0, cr.left()), cr.height()), dim)
+                painter.fillRect(QRectF(cr.right(), cr.top(), max(0.0, w_all - cr.right()), cr.height()), dim)
+
+                # Composition guide overlay inside crop box (#19: thirds / golden / cross / none)
+                gmode = getattr(self.editor, "crop_guide_mode", "thirds")
+                if gmode != "none":
+                    painter.setPen(QPen(QColor(255, 255, 255, 85), 1.0))
+                    if gmode == "thirds":
+                        ratios = (1.0 / 3.0, 2.0 / 3.0)
+                    elif gmode == "golden":
+                        ratios = (0.382, 0.618)
+                    else:  # cross
+                        ratios = (0.5,)
+                    for rv in ratios:
+                        gx = cr.left() + cr.width() * rv
+                        gy = cr.top() + cr.height() * rv
+                        painter.drawLine(QPointF(gx, cr.top()), QPointF(gx, cr.bottom()))
+                        painter.drawLine(QPointF(cr.left(), gy), QPointF(cr.right(), gy))
+
+                # Crisp crop border
+                painter.setPen(QPen(QColor("#38bdf8"), 2.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(cr)
+
+                # 8 handles (corners + edge midpoints)
+                mx, my = cr.center().x(), cr.center().y()
+                for hpt in (
+                    cr.topLeft(),
+                    cr.topRight(),
+                    cr.bottomLeft(),
+                    cr.bottomRight(),
+                    QPointF(mx, cr.top()),
+                    QPointF(mx, cr.bottom()),
+                    QPointF(cr.left(), my),
+                    QPointF(cr.right(), my),
+                ):
+                    painter.setPen(QPen(QColor("#0f172a"), 1.5))
+                    painter.setBrush(QColor("#ffffff"))
+                    painter.drawRect(QRectF(hpt.x() - 4.5, hpt.y() - 4.5, 9.0, 9.0))
+
+                # Live dimension badge
+                cw = abs(self.crop_rect_base[2] - self.crop_rect_base[0])
+                ch = abs(self.crop_rect_base[3] - self.crop_rect_base[1])
+                dim_txt = f"{cw} × {ch} px  [Enter:確定 / Esc:中止]"
+                fm = painter.fontMetrics()
+                tw = fm.horizontalAdvance(dim_txt) + 16
+                th = fm.height() + 8
+                bx = max(4.0, min(w_all - tw - 4.0, cr.left()))
+                by = cr.top() - th - 6.0 if cr.top() > th + 10.0 else cr.top() + 6.0
+                painter.setPen(QPen(QColor(186, 230, 253, 180), 1.0))
+                painter.setBrush(QColor(15, 23, 42, 215))
+                painter.drawRoundedRect(QRectF(bx, by, tw, th), 6.0, 6.0)
+                painter.setPen(QColor("#f8fafc"))
+                painter.drawText(QRectF(bx + 8.0, by, tw - 16.0, th), Qt.AlignmentFlag.AlignVCenter, dim_txt)
+
+        # Live preview while dragging a new annotation
+        if self._freehand_points and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush"):
+            tool = self.editor.active_tool
+            if tool == "mosaic_brush":
+                color = QColor(56, 189, 248, 130)
+                pen_w = max(12.0, self.editor.stroke_width * 4.5 * self.zoom)
+            elif tool == "highlighter":
+                color = QColor(self.editor.stroke_color)
+                color.setAlpha(105)
+                pen_w = max(8.0, self.editor.stroke_width * 3.5 * self.zoom)
+            else:
+                color = QColor(self.editor.stroke_color)
+                pen_w = max(1.5, self.editor.stroke_width * self.zoom)
+            pen = QPen(color, pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            wpts = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points]
+            for i in range(1, len(wpts)):
+                painter.drawLine(wpts[i - 1], wpts[i])
+        elif self.drag_start is not None and self.drag_end is not None:
+            tool = self.editor.active_tool
+            color = QColor(self.editor.stroke_color)
+            pen = QPen(color, max(2, self.editor.stroke_width))
+            if tool in ("mosaic", "blur", "black", "spotlight"):
+                pen = QPen(QColor("#38bdf8"), 2, Qt.PenStyle.DashLine)
+            painter.setPen(pen)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+            if tool == "arrow":
+                painter.drawLine(self.drag_start, self.drag_end)
+            elif tool == "ellipse":
+                painter.drawEllipse(QRect(self.drag_start, self.drag_end).normalized())
+            elif tool == "callout":
+                painter.drawRoundedRect(QRect(self.drag_start, self.drag_end).normalized(), 8, 8)
+            else:
+                rect = QRect(self.drag_start, self.drag_end).normalized()
+                painter.drawRect(rect)
+
+        painter.end()
+
+    def wheelEvent(self, event: QWheelEvent) -> None:
+        delta = event.angleDelta().y()
+        if delta == 0:
+            event.ignore()
+            return
+        mods = event.modifiers()
+        if mods & Qt.KeyboardModifier.ControlModifier:
+            factor = 1.15 if delta > 0 else (1.0 / 1.15)
+            vp_pos = self.mapTo(self.editor.scroll_area.viewport(), event.position().toPoint())
+            self.set_zoom(self.zoom * factor, anchor_viewport=QPointF(vp_pos))
+            event.accept()
+            return
+        if mods & Qt.KeyboardModifier.ShiftModifier:
+            hbar = self.editor.scroll_area.horizontalScrollBar()
+            hbar.setValue(hbar.value() - delta)
+            event.accept()
+            return
+        # Normal wheel scrolls vertically (essential for tall scroll captures)
+        event.ignore()
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:
+        if event.button() == Qt.MouseButton.MiddleButton or (
+            event.button() == Qt.MouseButton.LeftButton and self.space_held
+        ):
+            self._panning = True
+            self._pan_last_global = event.globalPosition()
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            event.accept()
+            return
+
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+
+        pos_f = event.position()
+        pt = pos_f.toPoint()
+        rx, ry = self._to_rendered_pt(pt)
+
+        if self.editor.active_tool == "select":
+            # Check resize handles on currently selected annotation first
+            sel_idx = self.editor.selected_item_idx
+            if sel_idx is not None and 0 <= sel_idx < len(self.editor.doc.items):
+                sel_item = self.editor.doc.items[sel_idx]
+                hname = self._hit_handle(sel_item, pos_f)
+                if hname is not None:
+                    self.resizing_item_idx = sel_idx
+                    self.resizing_handle = hname
+                    self.resize_preview_coords = (sel_item.x0, sel_item.y0, sel_item.x1, sel_item.y1)
+                    self.update()
+                    return
+
+            hit = self.editor.doc.hit_test(rx, ry)
+            self.editor.set_selected_item(hit)
+            if hit is not None:
+                self.moving_item_idx = hit
+                self.move_start_base = self.editor.doc.rendered_to_base_pt(rx, ry)
+                self.move_delta_base = (0, 0)
+            self.update()
+            return
+
+        if self.editor.active_tool == "crop":
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            mode = self._hit_crop_handle(pos_f)
+            self._crop_drag_mode = mode
+            self._crop_drag_anchor = (bx, by)
+            if mode == "new" or self.crop_rect_base is None:
+                self.crop_rect_base = [bx, by, bx, by]
+                self._crop_drag_orig = [bx, by, bx, by]
+            else:
+                self._crop_drag_orig = list(self.crop_rect_base)
+            self.update()
+            return
+
+        if self.editor.active_tool == "text":
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self.editor.apply_text_at((bx, by))
+            return
+
+        if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush"):
+            self.editor.set_selected_item(None)
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self._freehand_points = [(bx, by)]
+            self.update()
+            return
+
+        self.editor.set_selected_item(None)
+        self.drag_start = pt
+        self.drag_end = pt
+        self.update()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._panning and self._pan_last_global is not None:
+            delta = event.globalPosition() - self._pan_last_global
+            self._pan_last_global = event.globalPosition()
+            hbar = self.editor.scroll_area.horizontalScrollBar()
+            vbar = self.editor.scroll_area.verticalScrollBar()
+            hbar.setValue(int(hbar.value() - delta.x()))
+            vbar.setValue(int(vbar.value() - delta.y()))
+            event.accept()
+            return
+
+        if self._crop_drag_mode is not None and self._crop_drag_anchor is not None and self._crop_drag_orig is not None:
+            rx, ry = self._to_rendered_pt(event.position().toPoint())
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            max_w, max_h = self.editor.doc.active_base_image.size
+            ox0, oy0, ox1, oy1 = self._crop_drag_orig
+            m = self._crop_drag_mode
+            if m == "new":
+                nx0, ny0, nx1, ny1 = min(ox0, bx), min(oy0, by), max(ox0, bx), max(oy0, by)
+                self.crop_rect_base = self._apply_crop_aspect(nx0, ny0, nx1, ny1, "br", max_w, max_h)
+            elif m == "move":
+                dx = bx - self._crop_drag_anchor[0]
+                dy = by - self._crop_drag_anchor[1]
+                w_cur, h_cur = ox1 - ox0, oy1 - oy0
+                nx0 = max(0, min(max_w - w_cur, ox0 + dx))
+                ny0 = max(0, min(max_h - h_cur, oy0 + dy))
+                self.crop_rect_base = [nx0, ny0, nx0 + w_cur, ny0 + h_cur]
+            else:
+                nx0, ny0, nx1, ny1 = ox0, oy0, ox1, oy1
+                if "l" in m:
+                    nx0 = max(0, min(ox1 - 8, bx))
+                if "r" in m:
+                    nx1 = min(max_w, max(ox0 + 8, bx))
+                if "t" in m:
+                    ny0 = max(0, min(oy1 - 8, by))
+                if "b" in m:
+                    ny1 = min(max_h, max(oy0 + 8, by))
+                self.crop_rect_base = self._apply_crop_aspect(nx0, ny0, nx1, ny1, m, max_w, max_h)
+            self.update()
+            return
+
+        if self.resizing_item_idx is not None and self.resizing_handle is not None:
+            rx, ry = self._to_rendered_pt(event.position().toPoint())
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            item = self.editor.doc.items[self.resizing_item_idx]
+            x0, y0, x1, y1 = item.x0, item.y0, item.x1, item.y1
+            h = self.resizing_handle
+            if h == "p0":
+                x0, y0 = bx, by
+            elif h == "p1":
+                x1, y1 = bx, by
+            else:
+                b = item.bounds()
+                lx0, ly0, lx1, ly1 = b.x, b.y, b.right, b.bottom
+                if h == "tl":
+                    lx0, ly0 = bx, by
+                elif h == "tr":
+                    lx1, ly0 = bx, by
+                elif h == "bl":
+                    lx0, ly1 = bx, by
+                elif h == "br":
+                    lx1, ly1 = bx, by
+                x0, y0, x1, y1 = min(lx0, lx1), min(ly0, ly1), max(lx0, lx1), max(ly0, ly1)
+            self.resize_preview_coords = (x0, y0, x1, y1)
+            self.update()
+            return
+
+        if self.moving_item_idx is not None and self.move_start_base is not None:
+            rx, ry = self._to_rendered_pt(event.position().toPoint())
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self.move_delta_base = (bx - self.move_start_base[0], by - self.move_start_base[1])
+            self.update()
+            return
+
+        if self._freehand_points:
+            rx, ry = self._to_rendered_pt(event.position().toPoint())
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            lx, ly = self._freehand_points[-1]
+            if abs(bx - lx) >= 2 or abs(by - ly) >= 2:
+                self._freehand_points.append((bx, by))
+                self.update()
+            return
+
+        if self.drag_start is not None:
+            self.drag_end = event.position().toPoint()
+            self.update()
+            return
+
+        # Idle hover cursor feedback (#18)
+        if not self.space_held:
+            self._update_hover_cursor(event.position())
+
+    def _update_hover_cursor(self, pos_f: QPointF) -> None:
+        tool = self.editor.active_tool
+        cursor_map = {
+            "tl": Qt.CursorShape.SizeFDiagCursor,
+            "br": Qt.CursorShape.SizeFDiagCursor,
+            "tr": Qt.CursorShape.SizeBDiagCursor,
+            "bl": Qt.CursorShape.SizeBDiagCursor,
+            "t": Qt.CursorShape.SizeVerCursor,
+            "b": Qt.CursorShape.SizeVerCursor,
+            "l": Qt.CursorShape.SizeHorCursor,
+            "r": Qt.CursorShape.SizeHorCursor,
+            "p0": Qt.CursorShape.SizeAllCursor,
+            "p1": Qt.CursorShape.SizeAllCursor,
+            "move": Qt.CursorShape.SizeAllCursor,
+        }
+        if tool == "crop":
+            mode = self._hit_crop_handle(pos_f)
+            self.setCursor(cursor_map.get(mode or "", Qt.CursorShape.CrossCursor))
+            return
+        if tool == "select":
+            sel_idx = self.editor.selected_item_idx
+            if sel_idx is not None and 0 <= sel_idx < len(self.editor.doc.items):
+                hname = self._hit_handle(self.editor.doc.items[sel_idx], pos_f)
+                if hname is not None:
+                    self.setCursor(cursor_map.get(hname, Qt.CursorShape.SizeAllCursor))
+                    return
+            rx, ry = self._to_rendered_pt(pos_f.toPoint())
+            if self.editor.doc.hit_test(rx, ry) is not None:
+                self.setCursor(Qt.CursorShape.SizeAllCursor)
+            else:
+                self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        self.setCursor(Qt.CursorShape.CrossCursor)
+
+    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        if self._panning:
+            self._panning = False
+            self._pan_last_global = None
+            self.setCursor(Qt.CursorShape.OpenHandCursor if self.space_held else Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+
+        if self._crop_drag_mode is not None:
+            self._crop_drag_mode = None
+            self._crop_drag_anchor = None
+            self._crop_drag_orig = None
+            if self.crop_rect_base is not None:
+                x0, y0, x1, y1 = self.crop_rect_base
+                if abs(x1 - x0) < 8 or abs(y1 - y0) < 8:
+                    self.start_crop_mode()
+            self.update()
+            return
+
+        if self.resizing_item_idx is not None:
+            idx = self.resizing_item_idx
+            coords = self.resize_preview_coords
+            self.resizing_item_idx = None
+            self.resizing_handle = None
+            self.resize_preview_coords = None
+            if coords is not None:
+                self.editor.resize_annotation(idx, *coords)
+            else:
+                self.update()
+            return
+
+        if self.moving_item_idx is not None:
+            idx = self.moving_item_idx
+            dx, dy = self.move_delta_base
+            self.moving_item_idx = None
+            self.move_start_base = None
+            self.move_delta_base = (0, 0)
+            if dx != 0 or dy != 0:
+                self.editor.move_annotation(idx, dx, dy)
+            else:
+                self.update()
+            return
+
+        if self._freehand_points:
+            pts = list(self._freehand_points)
+            self._freehand_points.clear()
+            self.update()
+            self.editor.commit_freehand_action(pts)
+            return
+
+        if event.button() != Qt.MouseButton.LeftButton or self.drag_start is None:
+            return
+        end_pt = event.position().toPoint()
+        r0 = self._to_rendered_pt(self.drag_start)
+        r1 = self._to_rendered_pt(end_pt)
+        b0 = self.editor.doc.rendered_to_base_pt(*r0)
+        b1 = self.editor.doc.rendered_to_base_pt(*r1)
+        self.drag_start = None
+        self.drag_end = None
+        self.update()
+        self.editor.commit_drag_action(b0, b1)
+
+    def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
+        if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self.editor.active_tool == "crop" and self.crop_rect_base is not None:
+            self.editor.apply_interactive_crop()
+            return
+        rx, ry = self._to_rendered_pt(event.position().toPoint())
+        hit = self.editor.doc.hit_test(rx, ry)
+        if hit is not None:
+            item = self.editor.doc.items[hit]
+            if item.kind in ("text", "rect_text", "callout"):
+                self.editor.edit_annotation_text(hit)
+
+

@@ -209,6 +209,16 @@ QFrame#historyRowCard {{
     border: 1px solid {p["border_soft"]};
     border-radius: 7px;
 }}
+QLabel#mutedLabel {{
+    color: {p["muted"]};
+    font-size: 11px;
+    border: none;
+    background: transparent;
+}}
+QPushButton#compactBtn {{
+    font-size: 11px;
+    padding: 2px 8px;
+}}
 QPushButton {{
     background-color: {p["btn_bg"]};
     color: {p["text"]};

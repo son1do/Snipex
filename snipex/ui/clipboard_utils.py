@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import tempfile
+import time
 from pathlib import Path
 
 from PIL import Image
@@ -48,3 +50,29 @@ def copy_file_to_clipboard(
     if include_text_path:
         mime.setText(path_str)
     QApplication.clipboard().setMimeData(mime)
+
+
+def copy_encoded_image_to_clipboard(
+    data: bytes,
+    ext: str,
+    preview_image: Image.Image | None = None,
+    keep_recent: int = 5,
+) -> Path:
+    """Write encoded image bytes to a temporary file and copy both file URL and image data."""
+    tmp_dir = Path(tempfile.gettempdir()) / "SnipexClipboard"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    tmp_path = tmp_dir / f"snipex_clip_{int(time.time() * 1000)}.{ext}"
+    tmp_path.write_bytes(data)
+
+    try:
+        old_files = sorted(tmp_dir.glob("snipex_clip_*.*"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in old_files[keep_recent:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+    copy_file_to_clipboard(tmp_path, preview_image=preview_image)
+    return tmp_path

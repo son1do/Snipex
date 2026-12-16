@@ -1,0 +1,510 @@
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QPushButton,
+    QScrollArea,
+    QSlider,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..image_effects import GRADIENT_PRESETS
+from .icons import svg_icon
+from .widgets import CollapsibleSection, attach_slider_value_bubble
+
+if TYPE_CHECKING:
+    from .editor import EditorWindow
+
+
+def build_editor_inspector(editor: EditorWindow) -> QWidget:
+    """Build the right-hand accordion inspector panel and bind controls onto `editor`."""
+    scroll = QScrollArea()
+    scroll.setObjectName("inspectorScroll")
+    scroll.setWidgetResizable(True)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setFixedWidth(296)
+
+    panel = QWidget()
+    panel.setStyleSheet("background: transparent;")
+    lay = QVBoxLayout(panel)
+    lay.setContentsMargins(10, 8, 12, 10)
+    lay.setSpacing(6)
+
+    collapsed_set = set(editor.config.get("editor_collapsed_sections", []) or [])
+
+    def _sec(key: str, title: str) -> QVBoxLayout:
+        box = CollapsibleSection(
+            key,
+            title,
+            collapsed=(key in collapsed_set),
+            on_toggled=editor._on_section_toggled,
+        )
+        lay.addWidget(box)
+        return box.body_layout
+
+    # 1. Style & live redaction intensity
+    s_style = _sec("style", "スタイル（選択中注釈にも即反映）")
+    style_row = QHBoxLayout()
+    style_row.setSpacing(6)
+    editor.color_btn = QPushButton("色")
+    editor.color_btn.setFixedSize(46, 30)
+    editor.color_btn.clicked.connect(editor._pick_color)
+    editor._refresh_color_btn()
+    style_row.addWidget(editor.color_btn)
+
+    # Quick visual thickness preset dots (2 / 4 / 8 / 14 px)
+    editor._width_preset_btns = {}
+    for px_val, dot_size in ((2, 6), (4, 9), (8, 13), (14, 17)):
+        b = QPushButton("●")
+        b.setCheckable(True)
+        b.setFixedSize(36, 30)
+        b.setToolTip(f"太さ {px_val} px")
+        b.setStyleSheet(f"QPushButton {{ font-size: {dot_size}px; padding: 0; }}")
+        b.clicked.connect(lambda _c=False, v=px_val: editor._apply_width_preset(v))
+        style_row.addWidget(b)
+        editor._width_preset_btns[px_val] = b
+    style_row.addStretch()
+    s_style.addLayout(style_row)
+
+    width_row = QHBoxLayout()
+    width_row.setSpacing(8)
+    editor.width_lbl = QLabel(f"太さ: {editor.stroke_width} px")
+    editor.width_lbl.setFixedWidth(68)
+    editor.width_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
+    editor.width_slider = QSlider(Qt.Orientation.Horizontal)
+    editor.width_slider.setRange(1, 20)
+    editor.width_slider.setValue(editor.stroke_width)
+    editor.width_slider.valueChanged.connect(editor._on_width_preview)
+    editor.width_slider.sliderReleased.connect(editor._commit_width_change)
+    attach_slider_value_bubble(editor.width_slider, lambda v: f"{v} px")
+    width_row.addWidget(editor.width_lbl)
+    width_row.addWidget(editor.width_slider, 1)
+    s_style.addLayout(width_row)
+    editor._sync_width_ui(editor.stroke_width)
+
+    editor.intensity_lbl = QLabel(f"モザイク/ぼかし強度: {editor.redact_intensity}")
+    editor.intensity_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
+    s_style.addWidget(editor.intensity_lbl)
+
+    editor.intensity_slider = QSlider(Qt.Orientation.Horizontal)
+    editor.intensity_slider.setRange(4, 32)
+    editor.intensity_slider.setValue(editor.redact_intensity)
+    editor.intensity_slider.valueChanged.connect(editor._on_intensity_preview)
+    editor.intensity_slider.sliderReleased.connect(editor._commit_intensity_change)
+    attach_slider_value_bubble(editor.intensity_slider, lambda v: f"強度 {v}")
+    s_style.addWidget(editor.intensity_slider)
+
+    # Text font size & auto-contrast outline
+    font_row = QHBoxLayout()
+    font_row.setSpacing(6)
+    editor.font_lbl = QLabel(f"文字: {editor.font_size} px")
+    editor.font_lbl.setFixedWidth(68)
+    editor.font_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
+    editor.font_slider = QSlider(Qt.Orientation.Horizontal)
+    editor.font_slider.setRange(10, 64)
+    editor.font_slider.setValue(editor.font_size)
+    editor.font_slider.valueChanged.connect(editor._on_font_size_preview)
+    editor.font_slider.sliderReleased.connect(editor._commit_font_size_change)
+    attach_slider_value_bubble(editor.font_slider, lambda v: f"{v} px")
+    font_row.addWidget(editor.font_lbl)
+    font_row.addWidget(editor.font_slider, 1)
+    s_style.addLayout(font_row)
+
+    editor.text_outline_chk = QCheckBox("テキストに自動コントラスト縁取り")
+    editor.text_outline_chk.setChecked(editor.text_outline)
+    editor.text_outline_chk.toggled.connect(editor._on_text_outline_toggled)
+    s_style.addWidget(editor.text_outline_chk)
+
+    # Freehand brush mode & Callout tail direction
+    extra_style_row = QHBoxLayout()
+    extra_style_row.setSpacing(4)
+    editor.brush_mode_combo = QComboBox()
+    editor.brush_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.brush_mode_combo.setMinimumContentsLength(4)
+    editor.brush_mode_combo.setFixedHeight(25)
+    editor.brush_mode_combo.setToolTip("自由塗りブラシのマスク方式")
+    for blbl, bval in (("塗:モザイク", "mosaic"), ("塗:ぼかし", "blur"), ("塗:黒塗り", "black")):
+        editor.brush_mode_combo.addItem(blbl, bval)
+    editor.brush_mode_combo.currentIndexChanged.connect(editor._on_brush_mode_changed)
+
+    editor.tail_dir_combo = QComboBox()
+    editor.tail_dir_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.tail_dir_combo.setMinimumContentsLength(4)
+    editor.tail_dir_combo.setFixedHeight(25)
+    editor.tail_dir_combo.setToolTip("吹き出しのしっぽ向き")
+    for tlbl, tval in (("吹出:下左", "bl"), ("吹出:下右", "br"), ("吹出:上左", "tl"), ("吹出:上右", "tr")):
+        editor.tail_dir_combo.addItem(tlbl, tval)
+    editor.tail_dir_combo.currentIndexChanged.connect(editor._on_tail_dir_changed)
+
+    extra_style_row.addWidget(editor.brush_mode_combo, 1)
+    extra_style_row.addWidget(editor.tail_dir_combo, 1)
+    s_style.addLayout(extra_style_row)
+
+    # 1.5 Non-destructive Image Quality Enhancement & Style Presets
+    s_enh = _sec("enhance", "加工スタイル・画質補正（非破壊）")
+    sp_row = QHBoxLayout()
+    sp_row.setSpacing(4)
+    editor.style_preset_combo = QComboBox()
+    editor.style_preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.style_preset_combo.setMinimumContentsLength(4)
+    editor.style_preset_combo.setFixedHeight(26)
+    editor._reload_style_presets()
+
+    btn_sp_apply = QPushButton("適用")
+    btn_sp_apply.setObjectName("compactBtn")
+    btn_sp_apply.setFixedSize(36, 26)
+    btn_sp_apply.setToolTip("選択中の加工スタイルを適用")
+    btn_sp_apply.clicked.connect(editor._apply_selected_style_preset)
+
+    btn_sp_save = QPushButton("保存")
+    btn_sp_save.setObjectName("compactBtn")
+    btn_sp_save.setFixedSize(36, 26)
+    btn_sp_save.setToolTip("現在の画質補正・フレーム設定をプリセット保存")
+    btn_sp_save.clicked.connect(editor._save_current_style_preset)
+
+    btn_sp_del = QPushButton("×")
+    btn_sp_del.setObjectName("compactBtn")
+    btn_sp_del.setFixedSize(24, 26)
+    btn_sp_del.setToolTip("選択中の加工スタイルを削除")
+    btn_sp_del.clicked.connect(editor._delete_selected_style_preset)
+
+    sp_row.addWidget(editor.style_preset_combo, 1)
+    sp_row.addWidget(btn_sp_apply)
+    sp_row.addWidget(btn_sp_save)
+    sp_row.addWidget(btn_sp_del)
+    s_enh.addLayout(sp_row)
+
+    enh_top = QHBoxLayout()
+    enh_top.setSpacing(5)
+    editor.btn_auto_enhance = QPushButton("✨ 自動補正")
+    editor.btn_auto_enhance.setCheckable(True)
+    editor.btn_auto_enhance.setFixedHeight(26)
+    editor.btn_auto_enhance.setToolTip("オートレベル＋軽シャープでくっきり鮮やかに補正")
+    editor.btn_auto_enhance.clicked.connect(editor._on_auto_enhance_toggled)
+
+    btn_enh_reset = QPushButton("リセット")
+    btn_enh_reset.setObjectName("compactBtn")
+    btn_enh_reset.setFixedHeight(26)
+    btn_enh_reset.setFixedWidth(68)
+    btn_enh_reset.clicked.connect(editor._reset_enhance)
+    enh_top.addWidget(editor.btn_auto_enhance, 1)
+    enh_top.addWidget(btn_enh_reset)
+    s_enh.addLayout(enh_top)
+
+    def _make_slider_row(target_lay, label_text: str, lo: int, hi: int, val: int, on_preview, on_commit, unit: str = ""):
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        lbl = QLabel(label_text)
+        lbl.setFixedWidth(86)
+        lbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
+        sl = QSlider(Qt.Orientation.Horizontal)
+        sl.setRange(lo, hi)
+        sl.setValue(val)
+        sl.valueChanged.connect(on_preview)
+        sl.sliderReleased.connect(on_commit)
+        attach_slider_value_bubble(sl, lambda v, u=unit: f"{v}{u}")
+        row.addWidget(lbl)
+        row.addWidget(sl, 1)
+        target_lay.addLayout(row)
+        return lbl, sl
+
+    editor.enh_bright_lbl, editor.enh_bright_slider = _make_slider_row(
+        s_enh,
+        "明るさ: 100%",
+        50,
+        150,
+        100,
+        lambda v: editor._on_enhance_preview("brightness", v),
+        lambda: editor._commit_enhance_slider("brightness"),
+        unit="%",
+    )
+    editor.enh_contrast_lbl, editor.enh_contrast_slider = _make_slider_row(
+        s_enh,
+        "コントラスト: 100%",
+        50,
+        150,
+        100,
+        lambda v: editor._on_enhance_preview("contrast", v),
+        lambda: editor._commit_enhance_slider("contrast"),
+        unit="%",
+    )
+    editor.enh_sat_lbl, editor.enh_sat_slider = _make_slider_row(
+        s_enh,
+        "彩度: 100%",
+        0,
+        180,
+        100,
+        lambda v: editor._on_enhance_preview("saturation", v),
+        lambda: editor._commit_enhance_slider("saturation"),
+        unit="%",
+    )
+    editor.enh_sharp_lbl, editor.enh_sharp_slider = _make_slider_row(
+        s_enh,
+        "シャープ: 100%",
+        50,
+        250,
+        100,
+        lambda v: editor._on_enhance_preview("sharpness", v),
+        lambda: editor._commit_enhance_slider("sharpness"),
+        unit="%",
+    )
+
+    # 2. Non-destructive gradient / blur frame with visual swatch chips
+    s_frame = _sec("frame", "背景フレーム装飾（非破壊）")
+    editor.frame_chk = QCheckBox("グラデーション背景＋角丸・影")
+    editor.frame_chk.setChecked(False)
+    editor.frame_chk.toggled.connect(editor._on_frame_changed)
+    s_frame.addWidget(editor.frame_chk)
+
+    swatch_grid = QGridLayout()
+    swatch_grid.setSpacing(5)
+    editor._swatch_buttons = {}
+    for idx, (name, (c1, c2)) in enumerate(GRADIENT_PRESETS.items()):
+        btn = QPushButton("")
+        btn.setCheckable(True)
+        btn.setMinimumWidth(0)
+        btn.setFixedHeight(24)
+        btn.setToolTip(f"{name} (#{c1[0]:02X}{c1[1]:02X}{c1[2]:02X} → #{c2[0]:02X}{c2[1]:02X}{c2[2]:02X})")
+        btn.setStyleSheet(
+            f"QPushButton {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1, "
+            f"stop:0 rgb({c1[0]},{c1[1]},{c1[2]}), stop:1 rgb({c2[0]},{c2[1]},{c2[2]})); "
+            f"border: 1.5px solid rgba(255,255,255,75); border-radius: 7px; padding: 0; }}"
+            f"QPushButton:hover {{ border: 2px solid #bae6fd; }}"
+            f"QPushButton:checked {{ border: 2.5px solid #ffffff; }}"
+        )
+        btn.clicked.connect(lambda _c=False, n=name: editor._on_swatch_clicked(n))
+        swatch_grid.addWidget(btn, idx // 4, idx % 4)
+        editor._swatch_buttons[name] = btn
+
+    # Custom 2-color gradient swatch button in 8th slot
+    editor.btn_custom_grad = QPushButton("2色")
+    editor.btn_custom_grad.setCheckable(True)
+    editor.btn_custom_grad.setMinimumWidth(0)
+    editor.btn_custom_grad.setFixedHeight(24)
+    editor.btn_custom_grad.setToolTip("カスタム2色グラデーションを選択")
+    editor._refresh_custom_grad_btn()
+    editor.btn_custom_grad.clicked.connect(editor._pick_custom_gradient)
+    swatch_grid.addWidget(editor.btn_custom_grad, 1, 3)
+    s_frame.addLayout(swatch_grid)
+
+    # Blurred screenshot backdrop + aspect fit + border
+    bg_row = QHBoxLayout()
+    bg_row.setSpacing(5)
+    editor.btn_blur_bg = QPushButton("ぼかし背景")
+    editor.btn_blur_bg.setObjectName("compactBtn")
+    editor.btn_blur_bg.setCheckable(True)
+    editor.btn_blur_bg.setFixedHeight(25)
+    editor.btn_blur_bg.setToolTip("キャプチャ自身をぼかした背景を敷く")
+    editor.btn_blur_bg.clicked.connect(editor._on_blur_bg_clicked)
+
+    editor.frame_aspect_combo = QComboBox()
+    editor.frame_aspect_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.frame_aspect_combo.setMinimumContentsLength(4)
+    editor.frame_aspect_combo.setFixedHeight(25)
+    for albl, aval in (("比率:自動", "auto"), ("16:9", "16:9"), ("4:3", "4:3"), ("1:1", "1:1")):
+        editor.frame_aspect_combo.addItem(albl, aval)
+    editor.frame_aspect_combo.currentIndexChanged.connect(editor._on_frame_aspect_changed)
+
+    editor.frame_border_chk = QCheckBox("枠線")
+    editor.frame_border_chk.setChecked(True)
+    editor.frame_border_chk.toggled.connect(editor._on_frame_border_toggled)
+
+    bg_row.addWidget(editor.btn_blur_bg, 1)
+    bg_row.addWidget(editor.frame_aspect_combo, 1)
+    bg_row.addWidget(editor.frame_border_chk)
+    s_frame.addLayout(bg_row)
+
+    editor.frame_pad_lbl, editor.frame_pad_slider = _make_slider_row(
+        s_frame,
+        "余白: 48",
+        0,
+        120,
+        48,
+        lambda v: editor._on_frame_slider_preview("frame_padding", v),
+        lambda: editor._commit_frame_slider("frame_padding"),
+        unit="px",
+    )
+    editor.frame_rad_lbl, editor.frame_rad_slider = _make_slider_row(
+        s_frame,
+        "角丸: 14",
+        0,
+        40,
+        14,
+        lambda v: editor._on_frame_slider_preview("frame_radius", v),
+        lambda: editor._commit_frame_slider("frame_radius"),
+        unit="px",
+    )
+    editor.frame_shd_lbl, editor.frame_shd_slider = _make_slider_row(
+        s_frame,
+        "影: 24",
+        0,
+        48,
+        24,
+        lambda v: editor._on_frame_slider_preview("frame_shadow", v),
+        lambda: editor._commit_frame_slider("frame_shadow"),
+    )
+
+    # Non-destructive watermark
+    wm_row = QHBoxLayout()
+    wm_row.setSpacing(6)
+    editor.watermark_chk = QCheckBox("透かし")
+    editor.watermark_chk.setChecked(False)
+    editor.watermark_chk.toggled.connect(editor._on_watermark_changed)
+    editor.watermark_edit = QLineEdit(str(editor.config.get("watermark_text", "@Snipex")))
+    editor.watermark_edit.setPlaceholderText("@username など")
+    editor.watermark_edit.editingFinished.connect(editor._on_watermark_text_committed)
+    wm_row.addWidget(editor.watermark_chk)
+    wm_row.addWidget(editor.watermark_edit, 1)
+    s_frame.addLayout(wm_row)
+
+    # 3. Transform, Trim, Canvas Expand & Smart OCR/QR
+    s_edit = _sec("edit_ocr", "編集・回転・OCR・保護")
+
+    tf_row = QHBoxLayout()
+    tf_row.setSpacing(4)
+    for icon_name, tip, slot in (
+        ("rotate_left", "左に90°回転", lambda: editor._apply_transform("rot_l")),
+        ("rotate_right", "右に90°回転", lambda: editor._apply_transform("rot_r")),
+        ("flip_h", "左右反転", lambda: editor._apply_transform("flip_h")),
+        ("flip_v", "上下反転", lambda: editor._apply_transform("flip_v")),
+    ):
+        tb_btn = QPushButton("")
+        tb_btn.setIcon(svg_icon(icon_name, None, 15))
+        tb_btn.setIconSize(QSize(15, 15))
+        tb_btn.setMinimumWidth(0)
+        tb_btn.setFixedHeight(28)
+        tb_btn.setToolTip(tip)
+        tb_btn.clicked.connect(slot)
+        tf_row.addWidget(tb_btn)
+        editor._themed_icon_buttons.append((tb_btn, icon_name))
+    s_edit.addLayout(tf_row)
+
+    trim_exp_row = QHBoxLayout()
+    trim_exp_row.setSpacing(4)
+    btn_autotrim = QPushButton("余白トリム")
+    btn_autotrim.setObjectName("compactBtn")
+    btn_autotrim.setIcon(svg_icon("trim"))
+    btn_autotrim.setToolTip("周囲の単色余白を自動で切り落とす")
+    btn_autotrim.clicked.connect(editor.run_auto_trim)
+
+    btn_expand = QPushButton("余白拡張")
+    btn_expand.setObjectName("compactBtn")
+    btn_expand.setIcon(svg_icon("expand"))
+    btn_expand.setToolTip("上下左右に40pxの余白を追加して吹き出し等のスペースを広げる")
+    btn_expand.clicked.connect(editor.run_expand_canvas)
+    editor._themed_icon_buttons.append((btn_expand, "expand"))
+
+    trim_exp_row.addWidget(btn_autotrim, 1)
+    trim_exp_row.addWidget(btn_expand, 1)
+    s_edit.addLayout(trim_exp_row)
+
+    ocr_lang_row = QHBoxLayout()
+    ocr_lang_row.addWidget(QLabel("OCR言語:"))
+    editor.ocr_lang_combo = QComboBox()
+    editor.ocr_lang_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.ocr_lang_combo.setMinimumContentsLength(6)
+    editor.ocr_lang_combo.addItem("自動 (OS設定)", "auto")
+    editor.ocr_lang_combo.addItem("日本語 (ja-JP)", "ja-JP")
+    editor.ocr_lang_combo.addItem("英語 (en-US)", "en-US")
+    saved_lang = str(editor.config.get("ocr_language", "auto"))
+    lidx = editor.ocr_lang_combo.findData(saved_lang)
+    if lidx >= 0:
+        editor.ocr_lang_combo.setCurrentIndex(lidx)
+    editor.ocr_lang_combo.currentIndexChanged.connect(
+        lambda: editor.config.set("ocr_language", editor.ocr_lang_combo.currentData())
+    )
+    ocr_lang_row.addWidget(editor.ocr_lang_combo, 1)
+    s_edit.addLayout(ocr_lang_row)
+
+    editor.btn_auto_redact = QPushButton("自動機密マスク (OCR)")
+    editor.btn_auto_redact.setIcon(svg_icon("shield"))
+    editor.btn_auto_redact.clicked.connect(editor.run_auto_redact)
+    s_edit.addWidget(editor.btn_auto_redact)
+
+    ocr_qr_row = QHBoxLayout()
+    editor.btn_ocr = QPushButton("OCR / 表")
+    editor.btn_ocr.setIcon(svg_icon("ocr"))
+    editor.btn_ocr.clicked.connect(editor.run_ocr_dialog)
+
+    btn_qr = QPushButton("QR読取")
+    btn_qr.setIcon(svg_icon("qr"))
+    btn_qr.clicked.connect(editor.run_qr_decode)
+
+    ocr_qr_row.addWidget(editor.btn_ocr)
+    ocr_qr_row.addWidget(btn_qr)
+    s_edit.addLayout(ocr_qr_row)
+
+    # Extracted Dominant Color Palette
+    pal_lbl = QLabel("主要カラーパレット (クリックでコピー)")
+    pal_lbl.setObjectName("mutedLabel")
+    s_edit.addWidget(pal_lbl)
+    editor._palette_row = QHBoxLayout()
+    editor._palette_row.setSpacing(4)
+    editor._palette_buttons = []
+    s_edit.addLayout(editor._palette_row)
+    editor._refresh_dominant_palette()
+
+    # 4. Export & Compression
+    s_exp = _sec("export", "圧縮プリセット・出力")
+    editor.preset_combo = QComboBox()
+    editor.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.preset_combo.setMinimumContentsLength(8)
+    presets = editor.config.get("export_presets", {})
+    for key, info in presets.items():
+        editor.preset_combo.addItem(info.get("label", key), key)
+    active_key = editor.config.get("active_export_preset", "discord_8mb")
+    idx = editor.preset_combo.findData(active_key)
+    if idx >= 0:
+        editor.preset_combo.setCurrentIndex(idx)
+    editor.preset_combo.currentIndexChanged.connect(editor._on_export_preset_changed)
+    s_exp.addWidget(editor.preset_combo)
+
+    editor.est_size_lbl = QLabel("推定サイズ: 計算中...")
+    editor.est_size_lbl.setObjectName("mutedLabel")
+    s_exp.addWidget(editor.est_size_lbl)
+
+    btn_copy_preset = QPushButton("圧縮してコピー")
+    btn_copy_preset.setIcon(svg_icon("copy"))
+    btn_copy_preset.setObjectName("primaryBtn")
+    btn_copy_preset.clicked.connect(editor.copy_with_preset)
+    s_exp.addWidget(btn_copy_preset)
+
+    save_row = QHBoxLayout()
+    save_row.setSpacing(4)
+    btn_save = QPushButton("自動保存")
+    btn_save.setObjectName("compactBtn")
+    btn_save.setIcon(svg_icon("save"))
+    btn_save.clicked.connect(editor.save_auto)
+
+    btn_save_as = QPushButton("別名保存...")
+    btn_save_as.setObjectName("compactBtn")
+    btn_save_as.clicked.connect(editor.save_as)
+
+    btn_open_dir = QPushButton("")
+    btn_open_dir.setIcon(svg_icon("folder", None, 15))
+    btn_open_dir.setIconSize(QSize(15, 15))
+    btn_open_dir.setFixedSize(30, 30)
+    btn_open_dir.setStyleSheet("QPushButton { padding: 0; }")
+    btn_open_dir.setToolTip("保存先フォルダを開く")
+    btn_open_dir.clicked.connect(editor.open_save_folder)
+    editor._themed_icon_buttons.append((btn_open_dir, "folder"))
+
+    save_row.addWidget(btn_save, 1)
+    save_row.addWidget(btn_save_as, 1)
+    save_row.addWidget(btn_open_dir)
+    s_exp.addLayout(save_row)
+
+    lay.addStretch()
+    scroll.setWidget(panel)
+    return scroll
