@@ -5,6 +5,7 @@ import subprocess
 import sys
 import threading
 import webbrowser
+from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
@@ -33,6 +35,7 @@ from PySide6.QtWidgets import (
     QMenu,
     QMessageBox,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -52,7 +55,7 @@ from .editor import EditorWindow, OcrResultDialog, _OcrWorker
 from .icons import get_default_icon_color, svg_icon
 from .overlay import CaptureOverlaySession
 from .settings_dialog import SettingsDialog
-from .theme import enable_clear_window
+from .theme import enable_clear_window, pil_to_qpixmap
 from .widgets import GlassTitleBar, GlassToast, handle_frameless_resize_native_event
 
 
@@ -246,7 +249,7 @@ class _CountdownBanner(QWidget):
 class _CaptureFrameGuide(QWidget):
     """Click-through translucent border overlay showing the target capture region."""
 
-    def __init__(self, region: Rect, border_pad: int = 4, color: str = "#38bdf8") -> None:
+    def __init__(self, region: Rect, border_pad: int = 4, color: str = "#38bdf8", pulse: bool = False) -> None:
         super().__init__(
             None,
             Qt.WindowType.FramelessWindowHint
@@ -258,10 +261,26 @@ class _CaptureFrameGuide(QWidget):
         self._region = region
         self._pad = border_pad
         self._color = QColor(color)
+        self._pulse = pulse
+        self._pulse_hi = True
+        self._pulse_timer: QTimer | None = None
+        if pulse:
+            self._pulse_timer = QTimer(self)
+            self._pulse_timer.setInterval(450)
+            self._pulse_timer.timeout.connect(self._toggle_pulse)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setAutoFillBackground(False)
+
+    def _toggle_pulse(self) -> None:
+        self._pulse_hi = not self._pulse_hi
+        self.update()
+
+    def hideEvent(self, event) -> None:
+        if self._pulse_timer is not None:
+            self._pulse_timer.stop()
+        super().hideEvent(event)
 
     def _compute_logical_geometry(self) -> QRect:
         from ..win32_utils import get_monitors_info
@@ -295,6 +314,8 @@ class _CaptureFrameGuide(QWidget):
         self.setGeometry(geom)
         self.show()
         self.raise_()
+        if self._pulse_timer is not None:
+            self._pulse_timer.start()
         self.update()
 
     def paintEvent(self, _event) -> None:
@@ -310,8 +331,11 @@ class _CaptureFrameGuide(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(rect, 3.0, 3.0)
 
-        # Crisp dashed border
-        pen = QPen(self._color, 2.0, Qt.PenStyle.DashLine)
+        # Crisp dashed border (pulses when recording)
+        col = QColor(self._color)
+        if self._pulse and not self._pulse_hi:
+            col.setAlpha(125)
+        pen = QPen(col, 2.5 if (self._pulse and self._pulse_hi) else 2.0, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         painter.drawRoundedRect(rect, 3.0, 3.0)
         painter.end()
@@ -378,6 +402,9 @@ class LauncherWindow(QMainWindow):
 
         self._active_overlay: CaptureOverlaySession | None = None
         self._editors: list[EditorWindow] = []
+        self._hidden_editor_for_capture: EditorWindow | None = None
+        self._tray_notified = False
+        self._capture_history: list[dict] = []  # recent 20 captures: {image, thumb, app, time}
         self._scroll_thread: QThread | None = None
         self._scroll_worker: _ScrollCaptureWorker | None = None
         self._scroll_dialog: _ScrollProgressDialog | None = None
@@ -414,6 +441,14 @@ class LauncherWindow(QMainWindow):
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
 
+        self.btn_history = QPushButton("")
+        self.btn_history.setIcon(svg_icon("history", None, 15))
+        self.btn_history.setFixedSize(28, 26)
+        self.btn_history.setCheckable(True)
+        self.btn_history.setToolTip("最近の撮影履歴を表示 (直近20件)")
+        self.btn_history.clicked.connect(self.toggle_history_drawer)
+        self._themed_buttons.append((self.btn_history, "history", 15, None))
+
         self.btn_dock_mode = QPushButton("")
         self.btn_dock_mode.setIcon(svg_icon("dock", None, 15))
         self.btn_dock_mode.setFixedSize(28, 26)
@@ -434,7 +469,7 @@ class LauncherWindow(QMainWindow):
             title=f"{APP_NAME} v{APP_VERSION}",
             subtitle="高機能キャプチャ",
             allow_maximize=False,
-            extra_widgets=[self.btn_dock_mode, btn_settings_hdr],
+            extra_widgets=[self.btn_history, self.btn_dock_mode, btn_settings_hdr],
         )
         outer.addWidget(self.title_bar)
 
@@ -533,6 +568,46 @@ class LauncherWindow(QMainWindow):
         self.status_lbl = QLabel("待機中 — 画像ファイルのD&Dや Ctrl+V でもエディタを開けます")
         self.status_lbl.setStyleSheet("color: #94a3b8; font-size: 11px;")
         root.addWidget(self.status_lbl)
+
+        # Collapsible capture history drawer (recent 20 captures) (#13)
+        self.history_drawer = QFrame()
+        self.history_drawer.setObjectName("historyDrawer")
+        self.history_drawer.setStyleSheet(
+            "QFrame#historyDrawer { background-color: rgba(15, 23, 42, 90); "
+            "border: 1px solid rgba(148, 163, 184, 55); border-radius: 10px; }"
+        )
+        h_lay = QVBoxLayout(self.history_drawer)
+        h_lay.setContentsMargins(8, 6, 8, 6)
+        h_lay.setSpacing(4)
+
+        h_hdr = QHBoxLayout()
+        self.history_title_lbl = QLabel("撮影履歴 (0/20)")
+        self.history_title_lbl.setStyleSheet("color: #bae6fd; font-size: 11px; font-weight: 700; border: none;")
+        h_hdr.addWidget(self.history_title_lbl)
+        h_hdr.addStretch()
+        btn_clear_hist = QPushButton("履歴クリア")
+        btn_clear_hist.setFixedHeight(22)
+        btn_clear_hist.setStyleSheet("QPushButton { font-size: 10.5px; padding: 1px 8px; }")
+        btn_clear_hist.clicked.connect(self._clear_history)
+        h_hdr.addWidget(btn_clear_hist)
+        h_lay.addLayout(h_hdr)
+
+        self.history_scroll = QScrollArea()
+        self.history_scroll.setWidgetResizable(True)
+        self.history_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        self.history_scroll.setFixedHeight(148)
+        self.history_scroll.setStyleSheet("background: transparent;")
+        self.history_list_host = QWidget()
+        self.history_list_host.setStyleSheet("background: transparent;")
+        self.history_list_lay = QVBoxLayout(self.history_list_host)
+        self.history_list_lay.setContentsMargins(0, 0, 0, 0)
+        self.history_list_lay.setSpacing(4)
+        self.history_list_lay.addStretch()
+        self.history_scroll.setWidget(self.history_list_host)
+        h_lay.addWidget(self.history_scroll)
+
+        self.history_drawer.setVisible(False)
+        root.addWidget(self.history_drawer)
         return page
 
     def _build_dock_page(self) -> QWidget:
@@ -575,6 +650,107 @@ class LauncherWindow(QMainWindow):
         dock = self.btn_dock_mode.isChecked()
         self.config.set("launcher_dock_mode", dock)
         self._apply_dock_layout(dock, restore_pos=False)
+
+    def toggle_history_drawer(self) -> None:
+        show = self.btn_history.isChecked()
+        if show and self.btn_dock_mode.isChecked():
+            self.btn_dock_mode.setChecked(False)
+            self.config.set("launcher_dock_mode", False)
+            self._apply_dock_layout(False, restore_pos=False)
+        self.history_drawer.setVisible(show)
+        self._refresh_history_ui()
+        if show:
+            self.resize(max(self.width(), 510), max(self.height(), 600))
+        else:
+            self.resize(max(self.width(), 510), 420)
+
+    def _record_history(self, img: Image.Image, app_name: str) -> None:
+        thumb_img = img.copy()
+        thumb_img.thumbnail((84, 52), Image.Resampling.LANCZOS)
+        entry = {
+            "image": img.copy(),
+            "thumb": pil_to_qpixmap(thumb_img),
+            "app": app_name,
+            "size": f"{img.width}×{img.height}",
+            "time": datetime.now().strftime("%H:%M:%S"),
+        }
+        self._capture_history.insert(0, entry)
+        del self._capture_history[20:]
+        self._refresh_history_ui()
+
+    def _clear_history(self) -> None:
+        self._capture_history.clear()
+        self._refresh_history_ui()
+
+    def _refresh_history_ui(self) -> None:
+        if not hasattr(self, "history_list_lay"):
+            return
+        self.history_title_lbl.setText(f"撮影履歴 ({len(self._capture_history)}/20)")
+        while self.history_list_lay.count() > 0:
+            it = self.history_list_lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+
+        if not self._capture_history:
+            empty = QLabel("まだ撮影履歴がありません")
+            empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            empty.setStyleSheet("color: #64748b; font-size: 11px; padding: 18px;")
+            self.history_list_lay.addWidget(empty)
+            self.history_list_lay.addStretch()
+            return
+
+        for idx, entry in enumerate(self._capture_history):
+            row_card = QFrame()
+            row_card.setStyleSheet(
+                "QFrame { background-color: rgba(255, 255, 255, 10); "
+                "border: 1px solid rgba(255, 255, 255, 22); border-radius: 7px; }"
+            )
+            rl = QHBoxLayout(row_card)
+            rl.setContentsMargins(6, 4, 6, 4)
+            rl.setSpacing(8)
+
+            th_lbl = QLabel()
+            th_lbl.setFixedSize(56, 36)
+            th_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            th_lbl.setPixmap(
+                entry["thumb"].scaled(
+                    56, 36, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                )
+            )
+            th_lbl.setStyleSheet("border: none; background: rgba(0,0,0,70); border-radius: 4px;")
+            rl.addWidget(th_lbl)
+
+            info_lbl = QLabel(f"<b>{entry['app']}</b><br><span style='color:#94a3b8;'>{entry['time']} · {entry['size']}</span>")
+            info_lbl.setStyleSheet("border: none; background: transparent; font-size: 11px;")
+            rl.addWidget(info_lbl, 1)
+
+            btn_open = QPushButton("編集")
+            btn_open.setFixedHeight(24)
+            btn_open.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 8px; }")
+            btn_open.clicked.connect(lambda _c=False, i=idx: self._reopen_history_item(i))
+            rl.addWidget(btn_open)
+
+            btn_copy = QPushButton("コピー")
+            btn_copy.setFixedHeight(24)
+            btn_copy.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 8px; }")
+            btn_copy.clicked.connect(lambda _c=False, i=idx: self._copy_history_item(i))
+            rl.addWidget(btn_copy)
+
+            self.history_list_lay.addWidget(row_card)
+
+        self.history_list_lay.addStretch()
+
+    def _reopen_history_item(self, idx: int) -> None:
+        if 0 <= idx < len(self._capture_history):
+            entry = self._capture_history[idx]
+            self._open_editor(entry["image"].copy(), entry["app"], add_to_history=False)
+
+    def _copy_history_item(self, idx: int) -> None:
+        if 0 <= idx < len(self._capture_history):
+            entry = self._capture_history[idx]
+            QApplication.clipboard().setPixmap(pil_to_qpixmap(entry["image"]))
+            GlassToast(self, f"{entry['app']} をクリップボードにコピーしました")
 
     def _apply_dock_layout(self, dock: bool, restore_pos: bool) -> None:
         if dock:
@@ -691,12 +867,14 @@ class LauncherWindow(QMainWindow):
         self._save_launcher_geometry()
         event.ignore()
         self.hide()
-        self.tray.showMessage(
-            APP_NAME,
-            "システムトレイに常駐しています。ホットキーまたはトレイアイコンから撮影できます。",
-            QSystemTrayIcon.MessageIcon.Information,
-            2000,
-        )
+        if not self._tray_notified:
+            self._tray_notified = True
+            self.tray.showMessage(
+                APP_NAME,
+                "システムトレイに常駐しています。ホットキーまたはトレイアイコンから撮影できます。",
+                QSystemTrayIcon.MessageIcon.Information,
+                2000,
+            )
 
     def quit_app(self) -> None:
         self._cancel_countdown()
@@ -792,8 +970,16 @@ class LauncherWindow(QMainWindow):
         self._countdown_timer.timeout.connect(self._tick_countdown)
         self._countdown_timer.start()
 
+    def _restore_hidden_editor(self) -> None:
+        ed = self._hidden_editor_for_capture
+        self._hidden_editor_for_capture = None
+        if ed is not None and shiboken6.isValid(ed):
+            ed.show()
+            ed.raise_()
+
     def _on_countdown_cancelled(self) -> None:
         self._cancel_countdown()
+        self._restore_hidden_editor()
         self.status_lbl.setText("遅延撮影を中止しました。")
 
     def _tick_countdown(self) -> None:
@@ -818,6 +1004,7 @@ class LauncherWindow(QMainWindow):
         try:
             img = capture_region(region)
         except Exception as exc:
+            self._restore_hidden_editor()
             QMessageBox.warning(self, "遅延撮影エラー", str(exc))
             return
         self._handle_captured_image(img, app_name, mode)
@@ -852,6 +1039,7 @@ class LauncherWindow(QMainWindow):
         self._active_overlay = None
         self._pending_delay = 0
         self._pending_region = None
+        self._restore_hidden_editor()
         self.status_lbl.setText("キャプチャをキャンセルしました。")
 
     def _on_overlay_captured(self, img: Image.Image | None, region: Rect) -> None:
@@ -883,6 +1071,7 @@ class LauncherWindow(QMainWindow):
             return
 
         if mode == "qr":
+            self._restore_hidden_editor()
             results = decode_qr_codes(img)
             if not results:
                 QMessageBox.information(self, "QRコード読取", "QRコードが見つかりませんでした。")
@@ -929,6 +1118,7 @@ class LauncherWindow(QMainWindow):
             self._ocr_worker = None
             w.deleteLater()
 
+        self._restore_hidden_editor()
         if res.error:
             QMessageBox.warning(self, "OCRエラー", res.error)
             return
@@ -942,6 +1132,7 @@ class LauncherWindow(QMainWindow):
     def repeat_last_capture(self) -> None:
         raw = self.config.get("last_region")
         if not raw:
+            self._restore_hidden_editor()
             QMessageBox.information(
                 self,
                 "前回範囲の再撮影",
@@ -959,6 +1150,7 @@ class LauncherWindow(QMainWindow):
             app_name = detect_target_app_name(region)
             self._open_editor(img, app_name)
         except Exception as exc:
+            self._restore_hidden_editor()
             QMessageBox.warning(self, "再撮影エラー", str(exc))
 
     def _start_scroll_capture(self, region: Rect, app_name: str) -> None:
@@ -1012,16 +1204,19 @@ class LauncherWindow(QMainWindow):
             worker.deleteLater()
 
         if err:
+            self._restore_hidden_editor()
             QMessageBox.warning(self, "スクロール撮影エラー", err)
             return
         if img is not None:
             self._open_editor(img, app_name)
+        else:
+            self._restore_hidden_editor()
 
     def _start_screen_record(self, region: Rect, app_name: str) -> None:
         if self._rec_thread is not None and self._rec_thread.isRunning():
             return
 
-        self._rec_guide = _CaptureFrameGuide(region, color="#f87171")
+        self._rec_guide = _CaptureFrameGuide(region, color="#f87171", pulse=True)
         self._rec_guide.show_over_region()
 
         self._rec_thread = QThread(self)
@@ -1078,6 +1273,7 @@ class LauncherWindow(QMainWindow):
             self._rec_worker = None
             w.deleteLater()
 
+        self._restore_hidden_editor()
         if err:
             QMessageBox.warning(self, "録画エラー", err)
             return
@@ -1086,7 +1282,10 @@ class LauncherWindow(QMainWindow):
             dlg = _RecordDoneDialog(Path(saved_path), self)
             dlg.exec()
 
-    def _trigger_from_editor(self, action: str) -> None:
+    def _trigger_from_editor(self, action: str, source_editor: EditorWindow | None = None) -> None:
+        if source_editor is not None and shiboken6.isValid(source_editor) and source_editor.isVisible():
+            self._hidden_editor_for_capture = source_editor
+            source_editor.hide()
         if action == "repeat":
             self.repeat_last_capture()
         elif action == "delay3":
@@ -1098,7 +1297,10 @@ class LauncherWindow(QMainWindow):
         else:
             self.trigger_capture("normal", force_delay=0)
 
-    def _open_editor(self, img: Image.Image, app_name: str) -> None:
+    def _open_editor(self, img: Image.Image, app_name: str, add_to_history: bool = True) -> None:
+        self._restore_hidden_editor()
+        if add_to_history:
+            self._record_history(img, app_name)
         ed = EditorWindow(img, self.config, app_name=app_name, on_new_capture=self._trigger_from_editor)
         ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._editors.append(ed)

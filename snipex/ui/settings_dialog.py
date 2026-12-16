@@ -83,6 +83,15 @@ class SettingsDialog(QDialog):
         self._update_preview()
         form_save.addRow("命名ルール:", self.pattern_edit)
         form_save.addRow("プレビュー:", self.pattern_preview)
+
+        self.subfolder_combo = QComboBox()
+        self.subfolder_combo.addItem("なし（保存先フォルダ直下）", "none")
+        self.subfolder_combo.addItem("月別フォルダ (YYYY-MM/)", "monthly")
+        self.subfolder_combo.addItem("アプリ別フォルダ ({app}/)", "app")
+        sidx = self.subfolder_combo.findData(str(self.config.get("subfolder_mode", "none")))
+        if sidx >= 0:
+            self.subfolder_combo.setCurrentIndex(sidx)
+        form_save.addRow("自動サブフォルダ:", self.subfolder_combo)
         vgen.addWidget(grp_save)
 
         grp_hk = QGroupBox("グローバルホットキー")
@@ -307,6 +316,7 @@ class SettingsDialog(QDialog):
         self.config.set("confirm_unsaved_close", self.chk_unsaved.isChecked(), auto_save=False)
         self.config.set("save_dir", self.save_dir_edit.text().strip(), auto_save=False)
         self.config.set("filename_pattern", self.pattern_edit.text().strip() or "{date}_{time}_{app}", auto_save=False)
+        self.config.set("subfolder_mode", str(self.subfolder_combo.currentData() or "none"), auto_save=False)
         self.config.set("redact_mode", self.redact_mode_combo.currentData(), auto_save=False)
         self.config.set(
             "redact_patterns",

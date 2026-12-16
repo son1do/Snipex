@@ -405,3 +405,77 @@ def test_recorder_downscales_frames_on_the_fly(monkeypatch):
     frames = sr.record_region_frames(Rect(0, 0, 2560, 1440), max_duration_sec=5.0, fps=20, max_edge=640, stop_event=stop, progress_cb=_progress)
     assert len(frames) == 2
     assert max(frames[0].size) == 640
+
+
+def test_freehand_pen_and_highlighter_render_and_hittest():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (240, 180), (255, 255, 255))
+    doc = AnnotationDocument(base)
+
+    pen_pts = [(20, 20), (60, 40), (100, 30)]
+    hl_pts = [(30, 100), (140, 100)]
+    i_pen = doc.add_item(AnnotationItem(kind="pen", x0=20, y0=20, x1=100, y1=40, color="#FF3B30", width=4, points=pen_pts))
+    i_hl = doc.add_item(AnnotationItem(kind="highlighter", x0=30, y0=100, x1=140, y1=100, color="#FFD60A", width=5, points=hl_pts))
+
+    assert doc.hit_test(60, 40) == i_pen
+    assert doc.hit_test(85, 100) == i_hl
+
+    rendered = doc.render()
+    assert rendered.size == (240, 180)
+    # Highlighter pixel should be tinted yellow rather than pure white
+    assert rendered.getpixel((85, 100)) != (255, 255, 255)
+    # Pen pixel should be red-ish
+    pr, pg, pb = rendered.getpixel((60, 40))
+    assert pr > 200 and pg < 120
+
+
+def test_non_destructive_rotate_flip_watermark_and_custom_gradient():
+    from snipex.annotations import AnnotationDocument
+
+    base = Image.new("RGB", (200, 100), (30, 50, 80))
+    doc = AnnotationDocument(base)
+
+    doc.rotate_90(clockwise=True)
+    assert doc.render().size == (100, 200)
+    assert doc.undo() is True
+    assert doc.render().size == (200, 100)
+
+    doc.toggle_flip_h()
+    doc.toggle_flip_v()
+    doc.set_watermark(True, "@SnipexTest")
+    doc.set_frame(True, "Custom", ((10, 20, 30), (200, 100, 50)))
+    out = doc.render()
+    assert out.size == (200 + 96, 100 + 96)
+    # Top-left corner of custom gradient should be close to start color (10, 20, 30)
+    r0, g0, b0 = out.getpixel((0, 0))
+    assert abs(r0 - 10) <= 5 and abs(g0 - 20) <= 5 and abs(b0 - 30) <= 5
+
+
+def test_save_image_auto_subfolder_modes(tmp_path: Path):
+    img = Image.new("RGB", (24, 24), (10, 20, 30))
+    p_month, _ = save_image_auto(img, save_dir=tmp_path, pattern="shot", app_name="VRChat", subfolder_mode="monthly")
+    assert p_month.parent.parent == tmp_path
+    assert len(p_month.parent.name) == 7 and "-" in p_month.parent.name
+
+    p_app, _ = save_image_auto(img, save_dir=tmp_path, pattern="shot", app_name="VRChat", subfolder_mode="app")
+    assert p_app.parent == tmp_path / "VRChat"
+
+
+def test_table_to_markdown_single_row_returns_plain_text():
+    md = table_to_markdown([["SingleLineText"]])
+    assert md == "SingleLineText"
+    assert "| --- |" not in md
+
+
+def test_text_outline_style_update():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (200, 100), (20, 20, 20))
+    doc = AnnotationDocument(base)
+    idx = doc.add_item(AnnotationItem(kind="text", x0=20, y0=20, x1=20, y1=20, text="Hello", font_size=24, outline=True))
+    assert doc.update_item_style(idx, font_size=32, outline=False) is True
+    assert doc.items[idx].font_size == 32
+    assert doc.items[idx].outline is False
+    out = doc.render()
+    assert out.size == (200, 100)
