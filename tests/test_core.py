@@ -368,13 +368,15 @@ def test_annotation_crop_and_auto_trim():
 def test_save_animation_webp_and_gif(tmp_path: Path):
     from snipex.screen_recorder import save_animation
 
-    f1 = Image.new("RGB", (160, 100), (30, 60, 90))
-    f2 = Image.new("RGB", (160, 100), (90, 120, 180))
+    f1 = Image.new("RGB", (161, 101), (30, 60, 90))
+    f2 = Image.new("RGB", (161, 101), (90, 120, 180))
 
     webp_path = save_animation([f1, f2], save_dir=tmp_path, pattern="rec_test", app_name="App", fmt="webp", fps=10)
     gif_path = save_animation([f1, f2], save_dir=tmp_path, pattern="rec_test", app_name="App", fmt="gif", fps=10)
+    mp4_path = save_animation([f1, f2], save_dir=tmp_path, pattern="rec_test", app_name="App", fmt="mp4", fps=10)
     assert webp_path.exists() and webp_path.suffix == ".webp"
     assert gif_path.exists() and gif_path.suffix == ".gif"
+    assert mp4_path.exists() and mp4_path.suffix == ".mp4" and mp4_path.stat().st_size > 200
 
 
 def test_multi_tone_clear_qss():

@@ -194,7 +194,7 @@ class SettingsDialog(QDialog):
         form_scroll.addRow("", self.chk_scroll_focus)
         vcap.addWidget(grp_scroll)
 
-        grp_rec = QGroupBox("短尺画面録画 (GIF / WebP)")
+        grp_rec = QGroupBox("短尺画面録画 (MP4 / WebP / GIF)")
         form_rec = QFormLayout(grp_rec)
         self.rec_dur_spin = QSpinBox()
         self.rec_dur_spin.setRange(3, 15)
@@ -205,6 +205,7 @@ class SettingsDialog(QDialog):
         self.rec_fps_spin.setSuffix(" fps")
         self.rec_fps_spin.setValue(int(self.config.get("record_fps", 10)))
         self.rec_fmt_combo = QComboBox()
+        self.rec_fmt_combo.addItem("MP4 動画 (標準再生・高互換)", "mp4")
         self.rec_fmt_combo.addItem("アニメーション WebP (高画質・軽量)", "webp")
         self.rec_fmt_combo.addItem("GIF アニメーション (汎用)", "gif")
         ridx = self.rec_fmt_combo.findData(self.config.get("record_format", "webp"))

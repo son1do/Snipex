@@ -6,6 +6,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
+import cv2
+import numpy as np
 from PIL import Image
 
 from .capture_engine import capture_region
@@ -71,7 +73,13 @@ def save_animation(
         out_dir = out_dir / sanitize_filename_part(app_name)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    ext = "gif" if fmt.lower() == "gif" else "webp"
+    fmt_low = fmt.lower().lstrip(".")
+    if fmt_low == "mp4":
+        ext = "mp4"
+    elif fmt_low == "gif":
+        ext = "gif"
+    else:
+        ext = "webp"
     fname = generate_filename(pattern=pattern, app_name=app_name, ext=ext)
     out_path = out_dir / fname
     base_stem = out_path.stem
@@ -86,9 +94,30 @@ def save_animation(
         else resize_long_edge(f.convert("RGB"), max_edge)
         for f in frames
     ]
-    duration_ms = max(40, int(round(1000.0 / max(2, int(fps)))))
+    safe_fps = max(2, int(fps))
+    duration_ms = max(40, int(round(1000.0 / safe_fps)))
 
-    if ext == "gif":
+    if ext == "mp4":
+        # Ensure even dimensions required by MP4 codecs
+        tw = max(2, processed[0].width - (processed[0].width % 2))
+        th = max(2, processed[0].height - (processed[0].height % 2))
+        writer = cv2.VideoWriter(
+            str(out_path),
+            cv2.VideoWriter_fourcc(*"mp4v"),
+            float(safe_fps),
+            (tw, th),
+        )
+        if not writer.isOpened():
+            raise RuntimeError("MP4 VideoWriter の初期化に失敗しました。")
+        try:
+            for f in processed:
+                if f.size != (tw, th):
+                    f = f.resize((tw, th), Image.Resampling.LANCZOS)
+                bgr = cv2.cvtColor(np.asarray(f), cv2.COLOR_RGB2BGR)
+                writer.write(bgr)
+        finally:
+            writer.release()
+    elif ext == "gif":
         paletted = [f.quantize(colors=128, method=Image.Quantize.MEDIANCUT) for f in processed]
         paletted[0].save(
             out_path,

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from PIL import Image
 import shiboken6
-from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QMimeData, QObject, QRect, QRectF, QSize, Qt, QThread, QTimer, QUrl, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -252,8 +252,8 @@ class _CountdownBanner(QWidget):
         root.addWidget(btn_cancel)
         enable_clear_window(self, mode="acrylic")
 
-    def set_seconds(self, sec: int) -> None:
-        self.lbl.setText(f"{sec} 秒後に撮影...")
+    def set_seconds(self, sec: int, action_label: str = "撮影") -> None:
+        self.lbl.setText(f"{sec} 秒後に{action_label}...")
 
 
 class _CaptureFrameGuide(QWidget):
@@ -604,7 +604,7 @@ class LauncherWindow(QMainWindow):
         self._themed_buttons.append((btn_qr, "qr", 19, None))
         grid.addWidget(btn_qr, 2, 1)
 
-        btn_rec = QPushButton("短尺画面録画 (WebP / GIF アニメーション)")
+        btn_rec = QPushButton("短尺画面録画 (MP4 / WebP / GIF · 3秒カウントダウン)")
         btn_rec.setIcon(svg_icon("record", "#ef4444", 19))
         btn_rec.setIconSize(icon_sz)
         btn_rec.setMinimumHeight(42)
@@ -667,7 +667,7 @@ class LauncherWindow(QMainWindow):
             ("timer", "3秒後撮影", None, lambda: self.trigger_capture("normal", force_delay=3)),
             ("ocr", "即OCR", None, lambda: self.trigger_capture("ocr")),
             ("qr", "即QR読取", None, lambda: self.trigger_capture("qr")),
-            ("record", "短尺録画 (GIF/WebP)", None, lambda: self.trigger_capture("record")),
+            ("record", "短尺録画 (MP4/WebP/GIF · 3秒前カウント)", None, lambda: self.trigger_capture("record")),
             ("clipboard_in", "クリップボード編集", None, self.open_from_clipboard),
         ]
         for icon_name, tip, obj_name, slot in dock_items:
@@ -888,7 +888,7 @@ class LauncherWindow(QMainWindow):
         act_rep.triggered.connect(self.repeat_last_capture)
         act_scroll = QAction("スクロールキャプチャ (Ctrl+Shift+L)", self)
         act_scroll.triggered.connect(lambda: self.trigger_capture("scroll"))
-        act_rec = QAction("短尺画面録画 (GIF / WebP)", self)
+        act_rec = QAction("短尺画面録画 (MP4 / WebP / GIF)", self)
         act_rec.triggered.connect(lambda: self.trigger_capture("record"))
         act_ocr = QAction("即OCR文字抽出 (Ctrl+Shift+O)", self)
         act_ocr.triggered.connect(lambda: self.trigger_capture("ocr"))
@@ -1092,8 +1092,12 @@ class LauncherWindow(QMainWindow):
     def trigger_capture(self, mode: str = "normal", force_delay: int | None = None) -> None:
         self._cancel_countdown()
         delay = self.delay_combo.currentData() if force_delay is None else force_delay
+        delay_sec = max(0, int(delay or 0))
+        # Always give a 3-second countdown before short screen recording starts
+        if mode == "record" and delay_sec < 3:
+            delay_sec = 3
         self._pending_mode = mode
-        self._pending_delay = max(0, int(delay or 0))
+        self._pending_delay = delay_sec
         self._pending_region = None
         self.hide()
         QTimer.singleShot(140, self._launch_overlay)
@@ -1121,7 +1125,8 @@ class LauncherWindow(QMainWindow):
         self._capture_frame_guide = _CaptureFrameGuide(region)
         self._capture_frame_guide.show_over_region()
         self._countdown_banner = _CountdownBanner(self._on_countdown_cancelled)
-        self._countdown_banner.set_seconds(seconds)
+        action_lbl = "録画開始" if self._pending_mode == "record" else "撮影"
+        self._countdown_banner.set_seconds(seconds, action_lbl)
         scr = QApplication.primaryScreen().availableGeometry()
         candidates = [
             (scr.right() - 316, scr.top() + 24),
@@ -1162,7 +1167,8 @@ class LauncherWindow(QMainWindow):
             if region is not None:
                 QTimer.singleShot(100, lambda r=region: self._exec_delayed_capture(r))
         elif self._countdown_banner:
-            self._countdown_banner.set_seconds(self._countdown_left)
+            action_lbl = "録画開始" if self._pending_mode == "record" else "撮影"
+            self._countdown_banner.set_seconds(self._countdown_left, action_lbl)
 
     def _flash_shutter(self, region: Rect) -> None:
         flash = _ShutterFlashOverlay(region)
@@ -1193,13 +1199,14 @@ class LauncherWindow(QMainWindow):
         hints = {
             "normal": "ドラッグで選択 / クリックでUI吸着 / F:画面全体 / W:ウィンドウ / Tab・ホイールで階層切替 / Cで色コピー / Escで中止",
             "scroll": "スクロール撮影したい領域をドラッグ（またはクリックでUI吸着）してください",
-            "record": "短尺録画（GIF / WebP）する領域をドラッグ（またはクリック）してください",
+            "record": "短尺録画（MP4 / WebP / GIF）する領域を選択してください（選択後に3秒カウントダウンして開始）",
             "ocr": "文字起こし・表抽出したい範囲を囲んでください (F:画面全体 / W:ウィンドウ)",
             "qr": "読み取りたいQRコードを囲んでください (F:画面全体 / W:ウィンドウ)",
         }
         hint = hints.get(self._pending_mode, hints["normal"])
         if self._pending_delay > 0:
-            hint = f"撮影範囲を選択してください — 選択後に {self._pending_delay} 秒カウントダウンして自動撮影します"
+            act_txt = "自動録画を開始" if self._pending_mode == "record" else "自動撮影"
+            hint = f"撮影範囲を選択してください — 選択後に {self._pending_delay} 秒カウントダウンして{act_txt}します"
 
         session = CaptureOverlaySession(
             vcap=vcap,
@@ -1413,7 +1420,7 @@ class LauncherWindow(QMainWindow):
 
         self._rec_dialog = _ScrollProgressDialog(
             self._rec_worker.stop_event.set,
-            title="短尺録画中 (GIF/WebP)",
+            title="短尺録画中 (MP4/WebP/GIF)",
             stop_label="録画を停止して保存",
         )
         scr = QApplication.primaryScreen().availableGeometry()
@@ -1458,8 +1465,15 @@ class LauncherWindow(QMainWindow):
             QMessageBox.warning(self, "録画エラー", err)
             return
         if saved_path:
-            QApplication.clipboard().setText(saved_path)
-            dlg = _RecordDoneDialog(Path(saved_path), self)
+            # Copy both file URL (so Ctrl+V pastes the video file into Discord/Explorer) and path text
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(saved_path)])
+            mime.setText(saved_path)
+            QApplication.clipboard().setMimeData(mime)
+            dlg = _RecordDoneDialog(Path(saved_path), None)
+            dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            dlg.raise_()
+            dlg.activateWindow()
             dlg.exec()
 
     def _trigger_from_editor(self, action: str, source_editor: EditorWindow | None = None) -> None:

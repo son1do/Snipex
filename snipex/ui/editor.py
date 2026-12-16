@@ -1085,7 +1085,7 @@ class EditorWindow(QMainWindow):
             cap_menu.addAction("前回と同じ範囲を再撮影", lambda: self._request_new_capture("repeat"))
             cap_menu.addAction("3秒後に撮影", lambda: self._request_new_capture("delay3"))
             cap_menu.addAction("スクロールキャプチャ", lambda: self._request_new_capture("scroll"))
-            cap_menu.addAction("短尺画面録画 (WebP / GIF)", lambda: self._request_new_capture("record"))
+            cap_menu.addAction("短尺画面録画 (MP4 / WebP / GIF)", lambda: self._request_new_capture("record"))
             btn_cap_menu.setMenu(cap_menu)
 
             hdr_extras.extend([btn_new_cap, btn_cap_menu])
