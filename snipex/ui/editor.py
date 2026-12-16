@@ -630,9 +630,7 @@ class EditorWindow(QMainWindow):
             item = self.doc.items[self.selected_item_idx]
             self.stroke_color = item.color
             self._refresh_color_btn()
-            self.width_spin.blockSignals(True)
-            self.width_spin.setValue(item.width)
-            self.width_spin.blockSignals(False)
+            self._sync_width_ui(item.width)
             self.intensity_slider.blockSignals(True)
             self.intensity_slider.setValue(item.intensity)
             self.intensity_slider.blockSignals(False)
@@ -851,20 +849,41 @@ class EditorWindow(QMainWindow):
         # 1. Style & live redaction intensity
         lay.addWidget(_sec_title("スタイル（選択中注釈にも即反映）"))
         style_row = QHBoxLayout()
+        style_row.setSpacing(6)
         self.color_btn = QPushButton("色")
-        self.color_btn.setFixedWidth(54)
+        self.color_btn.setFixedSize(46, 30)
         self.color_btn.clicked.connect(self._pick_color)
         self._refresh_color_btn()
-
-        self.width_spin = QSpinBox()
-        self.width_spin.setRange(1, 20)
-        self.width_spin.setValue(self.stroke_width)
-        self.width_spin.setPrefix("太さ: ")
-        self.width_spin.valueChanged.connect(self._on_width_changed)
-
         style_row.addWidget(self.color_btn)
-        style_row.addWidget(self.width_spin, 1)
+
+        # Quick visual thickness preset dots (2 / 4 / 8 / 14 px)
+        self._width_preset_btns: dict[int, QPushButton] = {}
+        for px_val, dot_size in ((2, 6), (4, 9), (8, 13), (14, 17)):
+            b = QPushButton("●")
+            b.setCheckable(True)
+            b.setFixedSize(36, 30)
+            b.setToolTip(f"太さ {px_val} px")
+            b.setStyleSheet(f"QPushButton {{ font-size: {dot_size}px; padding: 0; }}")
+            b.clicked.connect(lambda _c=False, v=px_val: self._apply_width_preset(v))
+            style_row.addWidget(b)
+            self._width_preset_btns[px_val] = b
+        style_row.addStretch()
         lay.addLayout(style_row)
+
+        width_row = QHBoxLayout()
+        width_row.setSpacing(8)
+        self.width_lbl = QLabel(f"太さ: {self.stroke_width} px")
+        self.width_lbl.setFixedWidth(68)
+        self.width_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
+        self.width_slider = QSlider(Qt.Orientation.Horizontal)
+        self.width_slider.setRange(1, 20)
+        self.width_slider.setValue(self.stroke_width)
+        self.width_slider.valueChanged.connect(self._on_width_preview)
+        self.width_slider.sliderReleased.connect(self._commit_width_change)
+        width_row.addWidget(self.width_lbl)
+        width_row.addWidget(self.width_slider, 1)
+        lay.addLayout(width_row)
+        self._sync_width_ui(self.stroke_width)
 
         self.intensity_lbl = QLabel(f"モザイク/ぼかし強度: {self.redact_intensity}")
         self.intensity_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
@@ -989,7 +1008,28 @@ class EditorWindow(QMainWindow):
         self.doc.set_frame(True, preset_name)
         self._refresh_canvas()
 
-    def _on_width_changed(self, val: int) -> None:
+    def _sync_width_ui(self, val: int) -> None:
+        self.width_lbl.setText(f"太さ: {val} px")
+        self.width_slider.blockSignals(True)
+        self.width_slider.setValue(val)
+        self.width_slider.blockSignals(False)
+        for px_val, btn in self._width_preset_btns.items():
+            btn.setChecked(px_val == val)
+
+    def _apply_width_preset(self, val: int) -> None:
+        self._sync_width_ui(val)
+        self._commit_width_change()
+
+    def _on_width_preview(self, val: int) -> None:
+        self.stroke_width = val
+        self.width_lbl.setText(f"太さ: {val} px")
+        for px_val, btn in self._width_preset_btns.items():
+            btn.setChecked(px_val == val)
+        if not self.width_slider.isSliderDown():
+            self._commit_width_change()
+
+    def _commit_width_change(self) -> None:
+        val = self.width_slider.value()
         self.stroke_width = val
         self.config.set("editor_default_width", val)
         if self.selected_item_idx is not None:
@@ -1154,9 +1194,7 @@ class EditorWindow(QMainWindow):
         self.stroke_width = int(preset.get("width", 3))
         self.font_size = int(preset.get("font_size", 18))
         self.font_bold = bool(preset.get("bold", True))
-        self.width_spin.blockSignals(True)
-        self.width_spin.setValue(self.stroke_width)
-        self.width_spin.blockSignals(False)
+        self._sync_width_ui(self.stroke_width)
         self._refresh_color_btn()
         self.select_tool(str(preset.get("tool", "arrow")))
         self._toast(f"プリセット [{preset.get('key')}] {preset.get('name')}")
