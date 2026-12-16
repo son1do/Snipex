@@ -36,7 +36,7 @@ jobs:
           Write-Host "Target tag: $tag"
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ steps.meta.outputs.tag }}
           fetch-depth: 0
