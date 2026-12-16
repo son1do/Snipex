@@ -138,6 +138,12 @@ class _ImageCanvas(QWidget):
         self.resizing_handle: str | None = None  # "tl"|"tr"|"bl"|"br"|"p0"|"p1"
         self.resize_preview_coords: tuple[int, int, int, int] | None = None
 
+        # Interactive crop state (in active base image coordinates)
+        self.crop_rect_base: list[int] | None = None  # [x0, y0, x1, y1]
+        self._crop_drag_mode: str | None = None
+        self._crop_drag_anchor: tuple[int, int] | None = None
+        self._crop_drag_orig: list[int] | None = None
+
         self._panning = False
         self._pan_last_global: QPointF | None = None
         self.space_held = False
@@ -221,6 +227,49 @@ class _ImageCanvas(QWidget):
                 return name
         return None
 
+    def start_crop_mode(self) -> None:
+        cb = self.editor.doc.crop_box
+        self.crop_rect_base = [0, 0, cb.w, cb.h]
+        self._crop_drag_mode = None
+        self.update()
+
+    def clear_crop_mode(self) -> None:
+        self.crop_rect_base = None
+        self._crop_drag_mode = None
+        self._crop_drag_anchor = None
+        self._crop_drag_orig = None
+        self.update()
+
+    def _crop_widget_rect(self) -> QRectF | None:
+        if self.crop_rect_base is None:
+            return None
+        x0, y0, x1, y1 = self.crop_rect_base
+        p0 = self._base_to_widget_pt(x0, y0)
+        p1 = self._base_to_widget_pt(x1, y1)
+        return QRectF(p0, p1).normalized()
+
+    def _hit_crop_handle(self, pos: QPointF) -> str | None:
+        r = self._crop_widget_rect()
+        if r is None:
+            return None
+        mx, my = r.center().x(), r.center().y()
+        handles = {
+            "tl": r.topLeft(),
+            "tr": r.topRight(),
+            "bl": r.bottomLeft(),
+            "br": r.bottomRight(),
+            "t": QPointF(mx, r.top()),
+            "b": QPointF(mx, r.bottom()),
+            "l": QPointF(r.left(), my),
+            "r": QPointF(r.right(), my),
+        }
+        for name, hpt in handles.items():
+            if math.hypot(pos.x() - hpt.x(), pos.y() - hpt.y()) <= 11.0:
+                return name
+        if r.contains(pos):
+            return "move"
+        return "new"
+
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
@@ -281,17 +330,71 @@ class _ImageCanvas(QWidget):
                             )
                         )
 
-        # Live preview while dragging a new annotation or crop rectangle
+        # Interactive crop overlay (dim outside + rule-of-thirds + 8 resize handles + dimension badge)
+        if self.editor.active_tool == "crop" and self.crop_rect_base is not None:
+            cr = self._crop_widget_rect()
+            if cr is not None:
+                # Dim 4 regions outside crop box
+                dim = QColor(0, 0, 0, 145)
+                w_all, h_all = float(self.width()), float(self.height())
+                painter.fillRect(QRectF(0, 0, w_all, max(0.0, cr.top())), dim)
+                painter.fillRect(QRectF(0, cr.bottom(), w_all, max(0.0, h_all - cr.bottom())), dim)
+                painter.fillRect(QRectF(0, cr.top(), max(0.0, cr.left()), cr.height()), dim)
+                painter.fillRect(QRectF(cr.right(), cr.top(), max(0.0, w_all - cr.right()), cr.height()), dim)
+
+                # Rule-of-thirds grid inside crop box
+                painter.setPen(QPen(QColor(255, 255, 255, 75), 1.0))
+                for k in (1, 2):
+                    gx = cr.left() + cr.width() * k / 3.0
+                    gy = cr.top() + cr.height() * k / 3.0
+                    painter.drawLine(QPointF(gx, cr.top()), QPointF(gx, cr.bottom()))
+                    painter.drawLine(QPointF(cr.left(), gy), QPointF(cr.right(), gy))
+
+                # Crisp crop border
+                painter.setPen(QPen(QColor("#38bdf8"), 2.0))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(cr)
+
+                # 8 handles (corners + edge midpoints)
+                mx, my = cr.center().x(), cr.center().y()
+                for hpt in (
+                    cr.topLeft(),
+                    cr.topRight(),
+                    cr.bottomLeft(),
+                    cr.bottomRight(),
+                    QPointF(mx, cr.top()),
+                    QPointF(mx, cr.bottom()),
+                    QPointF(cr.left(), my),
+                    QPointF(cr.right(), my),
+                ):
+                    painter.setPen(QPen(QColor("#0f172a"), 1.5))
+                    painter.setBrush(QColor("#ffffff"))
+                    painter.drawRect(QRectF(hpt.x() - 4.5, hpt.y() - 4.5, 9.0, 9.0))
+
+                # Live dimension badge
+                cw = abs(self.crop_rect_base[2] - self.crop_rect_base[0])
+                ch = abs(self.crop_rect_base[3] - self.crop_rect_base[1])
+                dim_txt = f"{cw} × {ch} px  [Enter:確定 / Esc:中止]"
+                fm = painter.fontMetrics()
+                tw = fm.horizontalAdvance(dim_txt) + 16
+                th = fm.height() + 8
+                bx = max(4.0, min(w_all - tw - 4.0, cr.left()))
+                by = cr.top() - th - 6.0 if cr.top() > th + 10.0 else cr.top() + 6.0
+                painter.setPen(QPen(QColor(186, 230, 253, 180), 1.0))
+                painter.setBrush(QColor(15, 23, 42, 215))
+                painter.drawRoundedRect(QRectF(bx, by, tw, th), 6.0, 6.0)
+                painter.setPen(QColor("#f8fafc"))
+                painter.drawText(QRectF(bx + 8.0, by, tw - 16.0, th), Qt.AlignmentFlag.AlignVCenter, dim_txt)
+
+        # Live preview while dragging a new annotation
         if self.drag_start is not None and self.drag_end is not None:
             tool = self.editor.active_tool
             color = QColor(self.editor.stroke_color)
             pen = QPen(color, max(2, self.editor.stroke_width))
             if tool in ("mosaic", "blur", "black", "spotlight"):
                 pen = QPen(QColor("#38bdf8"), 2, Qt.PenStyle.DashLine)
-            elif tool == "crop":
-                pen = QPen(QColor("#facc15"), 2, Qt.PenStyle.DashLine)
             painter.setPen(pen)
-            painter.setBrush(QColor(250, 204, 21, 30) if tool == "crop" else Qt.BrushStyle.NoBrush)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
 
             if tool == "arrow":
                 painter.drawLine(self.drag_start, self.drag_end)
@@ -360,6 +463,19 @@ class _ImageCanvas(QWidget):
             self.update()
             return
 
+        if self.editor.active_tool == "crop":
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            mode = self._hit_crop_handle(pos_f)
+            self._crop_drag_mode = mode
+            self._crop_drag_anchor = (bx, by)
+            if mode == "new" or self.crop_rect_base is None:
+                self.crop_rect_base = [bx, by, bx, by]
+                self._crop_drag_orig = [bx, by, bx, by]
+            else:
+                self._crop_drag_orig = list(self.crop_rect_base)
+            self.update()
+            return
+
         if self.editor.active_tool == "text":
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             self.editor.apply_text_at((bx, by))
@@ -379,6 +495,36 @@ class _ImageCanvas(QWidget):
             hbar.setValue(int(hbar.value() - delta.x()))
             vbar.setValue(int(vbar.value() - delta.y()))
             event.accept()
+            return
+
+        if self._crop_drag_mode is not None and self._crop_drag_anchor is not None and self._crop_drag_orig is not None:
+            rx, ry = self._to_rendered_pt(event.position().toPoint())
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            cb = self.editor.doc.crop_box
+            max_w, max_h = cb.w, cb.h
+            ox0, oy0, ox1, oy1 = self._crop_drag_orig
+            m = self._crop_drag_mode
+            if m == "new":
+                self.crop_rect_base = [min(ox0, bx), min(oy0, by), max(ox0, bx), max(oy0, by)]
+            elif m == "move":
+                dx = bx - self._crop_drag_anchor[0]
+                dy = by - self._crop_drag_anchor[1]
+                w_cur, h_cur = ox1 - ox0, oy1 - oy0
+                nx0 = max(0, min(max_w - w_cur, ox0 + dx))
+                ny0 = max(0, min(max_h - h_cur, oy0 + dy))
+                self.crop_rect_base = [nx0, ny0, nx0 + w_cur, ny0 + h_cur]
+            else:
+                nx0, ny0, nx1, ny1 = ox0, oy0, ox1, oy1
+                if "l" in m:
+                    nx0 = max(0, min(ox1 - 8, bx))
+                if "r" in m:
+                    nx1 = min(max_w, max(ox0 + 8, bx))
+                if "t" in m:
+                    ny0 = max(0, min(oy1 - 8, by))
+                if "b" in m:
+                    ny1 = min(max_h, max(oy0 + 8, by))
+                self.crop_rect_base = [nx0, ny0, nx1, ny1]
+            self.update()
             return
 
         if self.resizing_item_idx is not None and self.resizing_handle is not None:
@@ -426,6 +572,17 @@ class _ImageCanvas(QWidget):
             event.accept()
             return
 
+        if self._crop_drag_mode is not None:
+            self._crop_drag_mode = None
+            self._crop_drag_anchor = None
+            self._crop_drag_orig = None
+            if self.crop_rect_base is not None:
+                x0, y0, x1, y1 = self.crop_rect_base
+                if abs(x1 - x0) < 8 or abs(y1 - y0) < 8:
+                    self.start_crop_mode()
+            self.update()
+            return
+
         if self.resizing_item_idx is not None:
             idx = self.resizing_item_idx
             coords = self.resize_preview_coords
@@ -464,6 +621,9 @@ class _ImageCanvas(QWidget):
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
+            return
+        if self.editor.active_tool == "crop" and self.crop_rect_base is not None:
+            self.editor.apply_interactive_crop()
             return
         rx, ry = self._to_rendered_pt(event.position().toPoint())
         hit = self.editor.doc.hit_test(rx, ry)
@@ -784,6 +944,30 @@ class EditorWindow(QMainWindow):
         self.canvas = _ImageCanvas(self)
         self.scroll_area.setWidget(self.canvas)
         host_lay.addWidget(self.scroll_area, 1)
+
+        # Interactive crop confirmation bar (shown only while crop tool is active)
+        self.crop_bar = QFrame()
+        self.crop_bar.setObjectName("cropConfirmBar")
+        self.crop_bar.setStyleSheet(
+            "QFrame#cropConfirmBar { background-color: rgba(15, 23, 42, 225); "
+            "border-top: 1px solid rgba(56, 189, 248, 130); }"
+        )
+        cbar_lay = QHBoxLayout(self.crop_bar)
+        cbar_lay.setContentsMargins(12, 6, 12, 6)
+        cbar_lay.setSpacing(8)
+        cbar_lbl = QLabel("トリミング枠の四隅・辺をドラッグして調整し、確定してください（枠内ダブルクリック / Enter でも確定）")
+        cbar_lbl.setStyleSheet("color: #e0f2fe; font-size: 12px; border: none; background: transparent;")
+        cbar_lay.addWidget(cbar_lbl, 1)
+
+        btn_crop_cancel = QPushButton("キャンセル (Esc)")
+        btn_crop_cancel.clicked.connect(self.cancel_interactive_crop)
+        btn_crop_apply = QPushButton("✓ トリミング適用 (Enter)")
+        btn_crop_apply.setObjectName("primaryBtn")
+        btn_crop_apply.clicked.connect(self.apply_interactive_crop)
+        cbar_lay.addWidget(btn_crop_cancel)
+        cbar_lay.addWidget(btn_crop_apply)
+        self.crop_bar.setVisible(False)
+        host_lay.addWidget(self.crop_bar)
 
         self.zoom_pill = self._build_zoom_pill(self.canvas_host)
         body_h.addWidget(self.canvas_host, 1)
@@ -1184,6 +1368,15 @@ class EditorWindow(QMainWindow):
             return
 
         if not in_text_input:
+            if self.active_tool == "crop":
+                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    self.apply_interactive_crop()
+                    event.accept()
+                    return
+                if event.key() == Qt.Key.Key_Escape:
+                    self.cancel_interactive_crop()
+                    event.accept()
+                    return
             if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selected_item_idx is not None:
                 self.delete_selected_annotation()
                 event.accept()
@@ -1235,7 +1428,37 @@ class EditorWindow(QMainWindow):
             btn.setChecked(tid == tool_id)
         if tool_id != "select":
             self.set_selected_item(None)
+        if tool_id == "crop":
+            self.canvas.start_crop_mode()
+            self.crop_bar.setVisible(True)
+        else:
+            self.canvas.clear_crop_mode()
+            if hasattr(self, "crop_bar"):
+                self.crop_bar.setVisible(False)
+        QTimer.singleShot(0, self._reposition_zoom_pill)
         self._update_status()
+
+    def apply_interactive_crop(self) -> None:
+        cr = self.canvas.crop_rect_base
+        if cr is None:
+            return
+        x0, y0, x1, y1 = min(cr[0], cr[2]), min(cr[1], cr[3]), max(cr[0], cr[2]), max(cr[1], cr[3])
+        rect = Rect(x0, y0, x1 - x0, y1 - y0)
+        if rect.w < 8 or rect.h < 8:
+            self._toast("トリミング範囲が小さすぎます")
+            return
+        if self.doc.crop(rect):
+            self.selected_item_idx = None
+            self.canvas.clear_crop_mode()
+            self.crop_bar.setVisible(False)
+            self._refresh_canvas()
+            self.select_tool("select")
+            self._toast(f"トリミング完了: {rect.w}×{rect.h} px（Ctrl+Z で元に戻せます）")
+
+    def cancel_interactive_crop(self) -> None:
+        self.canvas.clear_crop_mode()
+        self.crop_bar.setVisible(False)
+        self.select_tool("select")
 
     def set_selected_item(self, idx: int | None) -> None:
         self.selected_item_idx = idx
