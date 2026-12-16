@@ -233,7 +233,7 @@ class _CountdownBanner(QWidget):
 class _CaptureFrameGuide(QWidget):
     """Click-through translucent border overlay showing the target capture region."""
 
-    def __init__(self, region: Rect, border_pad: int = 4, color: str = "#bae6fd") -> None:
+    def __init__(self, region: Rect, border_pad: int = 4, color: str = "#38bdf8") -> None:
         super().__init__(
             None,
             Qt.WindowType.FramelessWindowHint
@@ -248,36 +248,59 @@ class _CaptureFrameGuide(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setAutoFillBackground(False)
+
+    def _compute_logical_geometry(self) -> QRect:
+        from ..win32_utils import get_monitors_info
+        from .overlay import match_screen_to_physical_rect
+
+        cx = self._region.x + self._region.w // 2
+        cy = self._region.y + self._region.h // 2
+        monitors = list(get_monitors_info())
+
+        for scr in QApplication.screens():
+            g = scr.geometry()
+            dpr = max(1.0, float(scr.devicePixelRatio()))
+            phys = match_screen_to_physical_rect(g.x(), g.y(), g.width(), g.height(), dpr, monitors)
+            monitors = [m for m in monitors if m.rect != phys]
+            if phys.contains(cx, cy):
+                lx = g.x() + int(round((self._region.x - self._pad - phys.x) / dpr))
+                ly = g.y() + int(round((self._region.y - self._pad - phys.y) / dpr))
+                lw = max(10, int(round((self._region.w + self._pad * 2) / dpr)))
+                lh = max(10, int(round((self._region.h + self._pad * 2) / dpr)))
+                return QRect(lx, ly, lw, lh)
+
+        return QRect(
+            self._region.x - self._pad,
+            self._region.y - self._pad,
+            max(10, self._region.w + self._pad * 2),
+            max(10, self._region.h + self._pad * 2),
+        )
 
     def show_over_region(self) -> None:
-        import ctypes
-
+        geom = self._compute_logical_geometry()
+        self.setGeometry(geom)
         self.show()
-        hwnd = int(self.winId())
-        HWND_TOPMOST = -1
-        SWP_NOACTIVATE = 0x0010
-        x = self._region.x - self._pad
-        y = self._region.y - self._pad
-        w = self._region.w + self._pad * 2
-        h = self._region.h + self._pad * 2
-        ctypes.windll.user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE)
+        self.raise_()
         self.update()
 
     def paintEvent(self, _event) -> None:
         painter = QPainter(self)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
-        rect = QRectF(1.5, 1.5, self.width() - 3.0, self.height() - 3.0)
-        glow = QColor(self._color)
-        glow.setAlpha(95)
-        painter.setPen(QPen(glow, 4.0))
+        rect = QRectF(2.0, 2.0, max(2.0, self.width() - 4.0), max(2.0, self.height() - 4.0))
+        # Outer dark contrast halo so frame stays crisp on both white and dark backgrounds
+        painter.setPen(QPen(QColor(15, 23, 42, 180), 4.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawRoundedRect(rect, 4.0, 4.0)
+        painter.drawRoundedRect(rect, 3.0, 3.0)
 
-        border = QColor(self._color)
-        border.setAlpha(235)
-        painter.setPen(QPen(border, 2.0, Qt.PenStyle.DashLine))
-        painter.drawRoundedRect(rect, 4.0, 4.0)
+        # Crisp dashed border
+        pen = QPen(self._color, 2.0, Qt.PenStyle.DashLine)
+        painter.setPen(pen)
+        painter.drawRoundedRect(rect, 3.0, 3.0)
         painter.end()
 
 
