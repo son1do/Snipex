@@ -945,6 +945,106 @@ class LauncherWindow(QMainWindow):
             if shiboken6.isValid(ed):
                 ed.refresh_theme_icons()
 
+    def open_history_dialog(self, parent_widget: QWidget | None = None) -> None:
+        owner = parent_widget if isinstance(parent_widget, QWidget) else self
+        dlg = QDialog(owner)
+        dlg.setWindowTitle(f"撮影履歴 ({len(self._capture_history)}/20)")
+        dlg.resize(460, 420)
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
+
+        hdr = QHBoxLayout()
+        hdr_lbl = QLabel(f"最近の撮影履歴 ({len(self._capture_history)}/20)")
+        hdr_lbl.setObjectName("sectionTitle")
+        hdr.addWidget(hdr_lbl)
+        hdr.addStretch()
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        host = QWidget()
+        host.setStyleSheet("background: transparent;")
+        list_lay = QVBoxLayout(host)
+        list_lay.setContentsMargins(0, 0, 0, 0)
+        list_lay.setSpacing(5)
+        scroll.setWidget(host)
+
+        def _populate() -> None:
+            hdr_lbl.setText(f"最近の撮影履歴 ({len(self._capture_history)}/20)")
+            dlg.setWindowTitle(f"撮影履歴 ({len(self._capture_history)}/20)")
+            while list_lay.count() > 0:
+                it = list_lay.takeAt(0)
+                w = it.widget()
+                if w is not None:
+                    w.deleteLater()
+            if not self._capture_history:
+                empty = QLabel("まだ撮影履歴がありません")
+                empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                empty.setStyleSheet("color: #94a3b8; font-size: 12px; padding: 28px;")
+                list_lay.addWidget(empty)
+                list_lay.addStretch()
+                return
+            for idx, entry in enumerate(self._capture_history):
+                card = QFrame()
+                card.setObjectName("historyRowCard")
+                rl = QHBoxLayout(card)
+                rl.setContentsMargins(8, 6, 8, 6)
+                rl.setSpacing(8)
+
+                th = QLabel()
+                th.setFixedSize(64, 40)
+                th.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                th.setPixmap(
+                    entry["thumb"].scaled(
+                        64, 40, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    )
+                )
+                th.setStyleSheet("border: none; background: rgba(0,0,0,70); border-radius: 4px;")
+                rl.addWidget(th)
+
+                info = QLabel(
+                    f"<b>{entry['app']}</b><br><span style='color:#94a3b8;'>{entry['time']} · {entry['size']}</span>"
+                )
+                info.setStyleSheet("border: none; background: transparent; font-size: 11.5px;")
+                rl.addWidget(info, 1)
+
+                b_open = QPushButton("編集")
+                b_open.setObjectName("primaryBtn")
+                b_open.setFixedHeight(26)
+                b_open.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
+                b_open.clicked.connect(lambda _c=False, i=idx: (dlg.accept(), self._reopen_history_item(i)))
+                rl.addWidget(b_open)
+
+                b_copy = QPushButton("コピー")
+                b_copy.setFixedHeight(26)
+                b_copy.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
+                b_copy.clicked.connect(lambda _c=False, i=idx: self._copy_history_item(i))
+                rl.addWidget(b_copy)
+
+                list_lay.addWidget(card)
+            list_lay.addStretch()
+
+        btn_clear = QPushButton("履歴クリア")
+        btn_clear.setFixedHeight(24)
+        btn_clear.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 8px; }")
+        btn_clear.clicked.connect(lambda: (self._clear_history(), _populate()))
+        hdr.addWidget(btn_clear)
+
+        lay.addLayout(hdr)
+        lay.addWidget(scroll, 1)
+
+        btn_close = QPushButton("閉じる")
+        btn_close.clicked.connect(dlg.accept)
+        foot = QHBoxLayout()
+        foot.addStretch()
+        foot.addWidget(btn_close)
+        lay.addLayout(foot)
+
+        _populate()
+        enable_clear_window(dlg, mode="acrylic")
+        dlg.exec()
+
     def open_settings(self, parent_widget: QWidget | None = None) -> None:
         owner = parent_widget if isinstance(parent_widget, QWidget) else self
         dlg = SettingsDialog(self.config, owner)
@@ -1356,6 +1456,7 @@ class LauncherWindow(QMainWindow):
             app_name=app_name,
             on_new_capture=self._trigger_from_editor,
             on_open_settings=self.open_settings,
+            on_open_history=self.open_history_dialog,
         )
         ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._editors.append(ed)

@@ -854,6 +854,7 @@ class EditorWindow(QMainWindow):
         parent: QWidget | None = None,
         on_new_capture=None,
         on_open_settings=None,
+        on_open_history=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
@@ -863,6 +864,7 @@ class EditorWindow(QMainWindow):
         self.app_name = app_name
         self._on_new_capture = on_new_capture
         self._on_open_settings = on_open_settings
+        self._on_open_history = on_open_history
         self.doc = AnnotationDocument(image)
         self._rendered_image: Image.Image = self.doc.render()
         self.selected_item_idx: int | None = None
@@ -1058,6 +1060,16 @@ class EditorWindow(QMainWindow):
             btn_cap_menu.setMenu(cap_menu)
 
             hdr_extras.extend([btn_new_cap, btn_cap_menu])
+
+        if self._on_open_history is not None:
+            btn_hist_hdr = QPushButton("")
+            btn_hist_hdr.setIcon(svg_icon("history", None, 15))
+            btn_hist_hdr.setIconSize(QSize(15, 15))
+            btn_hist_hdr.setFixedSize(28, 26)
+            btn_hist_hdr.setToolTip("撮影履歴を開く (Ctrl+H)")
+            btn_hist_hdr.clicked.connect(self.open_history)
+            self._themed_icon_buttons.append((btn_hist_hdr, "history"))
+            hdr_extras.append(btn_hist_hdr)
 
         btn_settings_hdr = QPushButton("")
         btn_settings_hdr.setIcon(svg_icon("settings", None, 15))
@@ -2087,6 +2099,13 @@ class EditorWindow(QMainWindow):
             except TypeError:
                 self._on_new_capture(action)
 
+    def open_history(self) -> None:
+        if self._on_open_history is not None:
+            try:
+                self._on_open_history(self)
+            except TypeError:
+                self._on_open_history()
+
     def open_settings(self) -> None:
         if self._on_open_settings is not None:
             try:
@@ -2109,6 +2128,7 @@ class EditorWindow(QMainWindow):
             app_name=app_name,
             on_new_capture=self._on_new_capture,
             on_open_settings=self._on_open_settings,
+            on_open_history=self._on_open_history,
         )
         ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._child_editors.append(ed)
@@ -2131,6 +2151,7 @@ class EditorWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+D"), self, self.duplicate_selected_annotation)
         QShortcut(QKeySequence("Ctrl+V"), self, self.open_from_clipboard)
         QShortcut(QKeySequence("Ctrl+N"), self, lambda: self._request_new_capture("normal"))
+        QShortcut(QKeySequence("Ctrl+H"), self, self.open_history)
         QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
         QShortcut(QKeySequence("Ctrl++"), self, lambda: self.canvas.set_zoom(self.canvas.zoom * 1.15))
         QShortcut(QKeySequence("Ctrl+-"), self, lambda: self.canvas.set_zoom(self.canvas.zoom / 1.15))
