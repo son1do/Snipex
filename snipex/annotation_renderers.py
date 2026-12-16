@@ -1,0 +1,256 @@
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+from .privacy_redact import apply_redaction
+from .win32_utils import Rect
+
+_MEASURE_DRAW = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+
+
+def load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    candidates = (
+        ["C:/Windows/Fonts/meiryob.ttc", "C:/Windows/Fonts/YuGothB.ttc", "C:/Windows/Fonts/arialbd.ttf"]
+        if bold
+        else ["C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/arial.ttf"]
+    )
+    for path in candidates:
+        if Path(path).exists():
+            try:
+                return ImageFont.truetype(path, size=size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+def hex_to_rgb(color_hex: str) -> tuple[int, int, int]:
+    s = (color_hex or "#FF3B30").lstrip("#")
+    if len(s) == 6:
+        try:
+            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+        except ValueError:
+            pass
+    return (255, 59, 48)
+
+
+def measure_text_bounds(x0: int, y0: int, text: str, font_size: int, bold: bool) -> Rect:
+    font = load_pil_font(font_size, bold=bold)
+    sample = text.strip() or "Text"
+    bbox = _MEASURE_DRAW.multiline_textbbox((0, 0), sample, font=font)
+    tw = max(12, int(bbox[2] - bbox[0])) + 6
+    th = max(12, int(bbox[3] - bbox[1])) + 6
+    return Rect(x0, y0, tw, th)
+
+
+def draw_arrow_pil(
+    img: Image.Image,
+    p0: tuple[int, int],
+    p1: tuple[int, int],
+    color: tuple[int, int, int],
+    width: int = 4,
+) -> Image.Image:
+    out = img.copy()
+    draw = ImageDraw.Draw(out)
+    draw.line([p0, p1], fill=color, width=width)
+    angle = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
+    head_len = max(14, width * 4)
+    a1 = angle + math.radians(152)
+    a2 = angle - math.radians(152)
+    pt_a = (int(p1[0] + head_len * math.cos(a1)), int(p1[1] + head_len * math.sin(a1)))
+    pt_b = (int(p1[0] + head_len * math.cos(a2)), int(p1[1] + head_len * math.sin(a2)))
+    draw.polygon([p1, pt_a, pt_b], fill=color)
+    return out
+
+
+def draw_plain_text_pil(
+    img: Image.Image,
+    pos: tuple[int, int],
+    text: str,
+    color: tuple[int, int, int],
+    font_size: int = 20,
+    bold: bool = True,
+    outline: bool = True,
+) -> Image.Image:
+    out = img.copy()
+    draw = ImageDraw.Draw(out)
+    font = load_pil_font(font_size, bold=bold)
+    bbox = draw.multiline_textbbox((0, 0), text, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    x = max(2, min(max(2, out.width - tw - 2), pos[0]))
+    y = max(2, min(max(2, out.height - th - 2), pos[1]))
+    if outline:
+        luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
+        stroke_fill = (15, 20, 30) if luma >= 120 else (255, 255, 255)
+        draw.multiline_text(
+            (x - bbox[0], y - bbox[1]),
+            text,
+            font=font,
+            fill=color,
+            stroke_width=max(1, min(3, font_size // 10)),
+            stroke_fill=stroke_fill,
+        )
+    else:
+        draw.multiline_text((x - bbox[0], y - bbox[1]), text, font=font, fill=color)
+    return out
+
+
+def draw_freehand_pil(
+    img: Image.Image,
+    points: list[tuple[int, int]],
+    color: tuple[int, int, int],
+    width: int,
+    translucent: bool = False,
+) -> Image.Image:
+    if len(points) < 2:
+        return img
+    if translucent:
+        base = img.convert("RGBA")
+        overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        w = max(10, width * 3)
+        draw.line(points, fill=(*color, 95), width=w, joint="curve")
+        r = w // 2
+        for px, py in (points[0], points[-1]):
+            draw.ellipse((px - r, py - r, px + r, py + r), fill=(*color, 95))
+        return Image.alpha_composite(base, overlay).convert("RGB")
+    out = img.copy()
+    draw = ImageDraw.Draw(out)
+    draw.line(points, fill=color, width=max(1, width), joint="curve")
+    r = max(1, width // 2)
+    for px, py in (points[0], points[-1]):
+        draw.ellipse((px - r, py - r, px + r, py + r), fill=color)
+    return out
+
+
+def draw_callout_pil(
+    img: Image.Image,
+    rect: Rect,
+    text: str,
+    border_rgb: tuple[int, int, int],
+    width: int = 3,
+    font_size: int = 18,
+    bold: bool = True,
+    tail_dir: str = "bl",
+) -> Image.Image:
+    base = img.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    bx0, by0, bx1, by1 = rect.x, rect.y, rect.right, rect.bottom
+    tail_h = max(10, min(22, int(rect.h * 0.25)))
+    is_top = tail_dir in ("tl", "tr")
+    is_right = tail_dir in ("br", "tr")
+
+    body_t = min(by1 - 20, by0 + tail_h) if is_top else by0
+    body_b = by1 if is_top else max(by0 + 20, by1 - tail_h)
+    rad = max(6, min(14, max(8, body_b - body_t) // 4))
+
+    fill_col = (15, 23, 42, 224)
+    outline_col = (*border_rgb, 255)
+    draw.rounded_rectangle(
+        (bx0, body_t, bx1, body_b),
+        radius=rad,
+        fill=fill_col,
+        outline=outline_col,
+        width=max(2, width),
+    )
+
+    if is_right:
+        tx = bx1 - max(28, min(rect.w - 14, int(rect.w * 0.25) + 14))
+    else:
+        tx = bx0 + max(14, min(rect.w - 28, int(rect.w * 0.25)))
+
+    tip_x = tx + 16 if is_right else tx - 2
+    if is_top:
+        tail_pts = [(tx, body_t + 1), (tx + 14, body_t + 1), (tip_x, by0)]
+    else:
+        tail_pts = [(tx, body_b - 1), (tx + 14, body_b - 1), (tip_x, by1)]
+    draw.polygon(tail_pts, fill=fill_col)
+    draw.line([tail_pts[0], tail_pts[2], tail_pts[1]], fill=outline_col, width=max(2, width))
+
+    if text.strip():
+        font = load_pil_font(font_size, bold=bold)
+        draw.multiline_text((bx0 + 10, body_t + 8), text.strip(), fill=(248, 250, 252, 255), font=font, spacing=3)
+
+    return Image.alpha_composite(base, overlay).convert("RGB")
+
+
+def draw_mosaic_brush_pil(
+    img: Image.Image,
+    points: list[tuple[int, int]],
+    width: int,
+    intensity: int,
+    mode: str = "mosaic",
+) -> Image.Image:
+    if len(points) < 2:
+        return img
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    brush_w = max(14, width * 5)
+    pad = brush_w // 2 + 4
+    r = Rect(
+        max(0, min(xs) - pad),
+        max(0, min(ys) - pad),
+        min(img.width, max(xs) + pad) - max(0, min(xs) - pad),
+        min(img.height, max(ys) + pad) - max(0, min(ys) - pad),
+    )
+    if r.w <= 2 or r.h <= 2:
+        return img
+
+    redacted = apply_redaction(img, r, mode=mode or "mosaic", intensity=intensity)
+    mask = Image.new("L", img.size, 0)
+    mdraw = ImageDraw.Draw(mask)
+    mdraw.line(points, fill=255, width=brush_w, joint="curve")
+    rad = brush_w // 2
+    for px, py in (points[0], points[-1]):
+        mdraw.ellipse((px - rad, py - rad, px + rad, py + rad), fill=255)
+    return Image.composite(redacted, img, mask)
+
+
+def draw_watermark_pil(img: Image.Image, text: str) -> Image.Image:
+    clean = (text or "").strip()
+    if not clean:
+        return img
+    base = img.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    fsize = max(14, min(28, int(min(base.width, base.height) * 0.04)))
+    font = load_pil_font(fsize, bold=True)
+    bbox = draw.textbbox((0, 0), clean, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    margin = 16
+    x = max(margin, base.width - tw - margin)
+    y = max(margin, base.height - th - margin)
+    draw.text((x + 1, y + 1), clean, font=font, fill=(0, 0, 0, 120))
+    draw.text((x, y), clean, font=font, fill=(255, 255, 255, 165))
+    return Image.alpha_composite(base, overlay).convert("RGB")
+
+
+def detect_solid_margin_crop(img: Image.Image, tolerance: int = 12) -> Rect | None:
+    """Detect uniform outer border color and return tight content Rect (or None if no margin)."""
+    arr = np.asarray(img.convert("RGB"), dtype=np.int16)
+    h, w, _ = arr.shape
+    if w < 16 or h < 16:
+        return None
+
+    corners = np.array([arr[0, 0], arr[0, w - 1], arr[h - 1, 0], arr[h - 1, w - 1]])
+    ref = np.median(corners, axis=0)
+    diff = np.max(np.abs(arr - ref[None, None, :]), axis=2)
+    mask = diff > tolerance
+    ys, xs = np.where(mask)
+    if len(xs) == 0 or len(ys) == 0:
+        return None
+
+    x0, x1 = int(xs.min()), int(xs.max()) + 1
+    y0, y1 = int(ys.min()), int(ys.max()) + 1
+    if x0 == 0 and y0 == 0 and x1 == w and y1 == h:
+        return None
+    if (x1 - x0) < 8 or (y1 - y0) < 8:
+        return None
+    return Rect(x0, y0, x1 - x0, y1 - y0)

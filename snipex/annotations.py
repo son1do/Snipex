@@ -4,11 +4,21 @@ import copy
 import math
 import uuid
 from dataclasses import dataclass, field
-from pathlib import Path
 
-import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw
 
+from .annotation_renderers import (
+    detect_solid_margin_crop,
+    draw_arrow_pil,
+    draw_callout_pil,
+    draw_freehand_pil,
+    draw_mosaic_brush_pil,
+    draw_plain_text_pil,
+    draw_watermark_pil,
+    hex_to_rgb,
+    load_pil_font,
+    measure_text_bounds,
+)
 from .image_effects import (
     apply_beautify_frame,
     apply_image_enhance,
@@ -19,37 +29,20 @@ from .privacy_redact import apply_redaction
 from .win32_utils import Rect
 
 MAX_UNDO_HISTORY = 25
-_MEASURE_DRAW = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
 
-
-def load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    candidates = (
-        ["C:/Windows/Fonts/meiryob.ttc", "C:/Windows/Fonts/YuGothB.ttc", "C:/Windows/Fonts/arialbd.ttf"]
-        if bold
-        else ["C:/Windows/Fonts/meiryo.ttc", "C:/Windows/Fonts/YuGothM.ttc", "C:/Windows/Fonts/arial.ttf"]
-    )
-    for path in candidates:
-        if Path(path).exists():
-            try:
-                return ImageFont.truetype(path, size=size)
-            except Exception:
-                continue
-    return ImageFont.load_default()
-
-
-def hex_to_rgb(color_hex: str) -> tuple[int, int, int]:
-    s = (color_hex or "#FF3B30").lstrip("#")
-    if len(s) == 6:
-        try:
-            return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
-        except ValueError:
-            pass
-    return (255, 59, 48)
+__all__ = [
+    "MAX_UNDO_HISTORY",
+    "AnnotationItem",
+    "AnnotationDocument",
+    "load_pil_font",
+    "hex_to_rgb",
+    "detect_solid_margin_crop",
+]
 
 
 @dataclass
 class AnnotationItem:
-    # kind: "arrow"|"rect"|"rect_text"|"text"|"mosaic"|"blur"|"black"|"spotlight"|"pen"|"highlighter"
+    # kind: "arrow"|"rect"|"ellipse"|"callout"|"rect_text"|"text"|"mosaic"|"mosaic_brush"|"blur"|"black"|"spotlight"|"pen"|"highlighter"
     kind: str
     x0: int
     y0: int
@@ -72,14 +65,14 @@ class AnnotationItem:
             xs = [p[0] for p in self.points]
             ys = [p[1] for p in self.points]
             pad = max(6, self.width * (3 if self.kind == "mosaic_brush" else 1))
-            return Rect(min(xs) - pad, min(ys) - pad, max(12, max(xs) - min(xs) + pad * 2), max(12, max(ys) - min(ys) + pad * 2))
+            return Rect(
+                min(xs) - pad,
+                min(ys) - pad,
+                max(12, max(xs) - min(xs) + pad * 2),
+                max(12, max(ys) - min(ys) + pad * 2),
+            )
         if self.kind == "text":
-            font = load_pil_font(self.font_size, bold=self.bold)
-            sample = self.text.strip() or "Text"
-            bbox = _MEASURE_DRAW.multiline_textbbox((0, 0), sample, font=font)
-            tw = max(12, int(bbox[2] - bbox[0])) + 6
-            th = max(12, int(bbox[3] - bbox[1])) + 6
-            return Rect(self.x0, self.y0, tw, th)
+            return measure_text_bounds(self.x0, self.y0, self.text, self.font_size, self.bold)
         lx0, ly0 = min(self.x0, self.x1), min(self.y0, self.y1)
         lx1, ly1 = max(self.x0, self.x1), max(self.y0, self.y1)
         return Rect(lx0, ly0, max(6, lx1 - lx0), max(6, ly1 - ly0))
@@ -153,211 +146,6 @@ def _point_to_segment_dist(px: float, py: float, x0: float, y0: float, x1: float
     return math.hypot(px - proj_x, py - proj_y)
 
 
-def _draw_arrow_pil(
-    img: Image.Image,
-    p0: tuple[int, int],
-    p1: tuple[int, int],
-    color: tuple[int, int, int],
-    width: int = 4,
-) -> Image.Image:
-    out = img.copy()
-    draw = ImageDraw.Draw(out)
-    draw.line([p0, p1], fill=color, width=width)
-    angle = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
-    head_len = max(14, width * 4)
-    a1 = angle + math.radians(152)
-    a2 = angle - math.radians(152)
-    pt_a = (int(p1[0] + head_len * math.cos(a1)), int(p1[1] + head_len * math.sin(a1)))
-    pt_b = (int(p1[0] + head_len * math.cos(a2)), int(p1[1] + head_len * math.sin(a2)))
-    draw.polygon([p1, pt_a, pt_b], fill=color)
-    return out
-
-
-def _draw_plain_text_pil(
-    img: Image.Image,
-    pos: tuple[int, int],
-    text: str,
-    color: tuple[int, int, int],
-    font_size: int = 20,
-    bold: bool = True,
-    outline: bool = True,
-) -> Image.Image:
-    out = img.copy()
-    draw = ImageDraw.Draw(out)
-    font = load_pil_font(font_size, bold=bold)
-    bbox = draw.multiline_textbbox((0, 0), text, font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    x = max(2, min(max(2, out.width - tw - 2), pos[0]))
-    y = max(2, min(max(2, out.height - th - 2), pos[1]))
-    if outline:
-        luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
-        stroke_fill = (15, 20, 30) if luma >= 120 else (255, 255, 255)
-        draw.multiline_text(
-            (x - bbox[0], y - bbox[1]),
-            text,
-            font=font,
-            fill=color,
-            stroke_width=max(1, min(3, font_size // 10)),
-            stroke_fill=stroke_fill,
-        )
-    else:
-        draw.multiline_text((x - bbox[0], y - bbox[1]), text, font=font, fill=color)
-    return out
-
-
-def _draw_freehand_pil(
-    img: Image.Image,
-    points: list[tuple[int, int]],
-    color: tuple[int, int, int],
-    width: int,
-    translucent: bool = False,
-) -> Image.Image:
-    if len(points) < 2:
-        return img
-    if translucent:
-        base = img.convert("RGBA")
-        overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        w = max(10, width * 3)
-        draw.line(points, fill=(*color, 95), width=w, joint="curve")
-        r = w // 2
-        for px, py in (points[0], points[-1]):
-            draw.ellipse((px - r, py - r, px + r, py + r), fill=(*color, 95))
-        return Image.alpha_composite(base, overlay).convert("RGB")
-    out = img.copy()
-    draw = ImageDraw.Draw(out)
-    draw.line(points, fill=color, width=max(1, width), joint="curve")
-    r = max(1, width // 2)
-    for px, py in (points[0], points[-1]):
-        draw.ellipse((px - r, py - r, px + r, py + r), fill=color)
-    return out
-
-
-def _draw_callout_pil(
-    img: Image.Image,
-    rect: Rect,
-    text: str,
-    border_rgb: tuple[int, int, int],
-    width: int = 3,
-    font_size: int = 18,
-    bold: bool = True,
-    tail_dir: str = "bl",
-) -> Image.Image:
-    base = img.convert("RGBA")
-    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-
-    bx0, by0, bx1, by1 = rect.x, rect.y, rect.right, rect.bottom
-    tail_h = max(10, min(22, int(rect.h * 0.25)))
-    is_top = tail_dir in ("tl", "tr")
-    is_right = tail_dir in ("br", "tr")
-
-    body_t = min(by1 - 20, by0 + tail_h) if is_top else by0
-    body_b = by1 if is_top else max(by0 + 20, by1 - tail_h)
-    rad = max(6, min(14, max(8, body_b - body_t) // 4))
-
-    fill_col = (15, 23, 42, 224)
-    outline_col = (*border_rgb, 255)
-    draw.rounded_rectangle((bx0, body_t, bx1, body_b), radius=rad, fill=fill_col, outline=outline_col, width=max(2, width))
-
-    if is_right:
-        tx = bx1 - max(28, min(rect.w - 14, int(rect.w * 0.25) + 14))
-    else:
-        tx = bx0 + max(14, min(rect.w - 28, int(rect.w * 0.25)))
-
-    if is_top:
-        tip_x = tx + 16 if is_right else tx - 2
-        tail_pts = [(tx, body_t + 1), (tx + 14, body_t + 1), (tip_x, by0)]
-    else:
-        tip_x = tx + 16 if is_right else tx - 2
-        tail_pts = [(tx, body_b - 1), (tx + 14, body_b - 1), (tip_x, by1)]
-    draw.polygon(tail_pts, fill=fill_col)
-    draw.line([tail_pts[0], tail_pts[2], tail_pts[1]], fill=outline_col, width=max(2, width))
-
-    if text.strip():
-        font = load_pil_font(font_size, bold=bold)
-        draw.multiline_text((bx0 + 10, body_t + 8), text.strip(), fill=(248, 250, 252, 255), font=font, spacing=3)
-
-    return Image.alpha_composite(base, overlay).convert("RGB")
-
-
-def _draw_mosaic_brush_pil(
-    img: Image.Image,
-    points: list[tuple[int, int]],
-    width: int,
-    intensity: int,
-    mode: str = "mosaic",
-) -> Image.Image:
-    if len(points) < 2:
-        return img
-    xs = [p[0] for p in points]
-    ys = [p[1] for p in points]
-    brush_w = max(14, width * 5)
-    pad = brush_w // 2 + 4
-    r = Rect(
-        max(0, min(xs) - pad),
-        max(0, min(ys) - pad),
-        min(img.width, max(xs) + pad) - max(0, min(xs) - pad),
-        min(img.height, max(ys) + pad) - max(0, min(ys) - pad),
-    )
-    if r.w <= 2 or r.h <= 2:
-        return img
-
-    redacted = apply_redaction(img, r, mode=mode or "mosaic", intensity=intensity)
-    mask = Image.new("L", img.size, 0)
-    mdraw = ImageDraw.Draw(mask)
-    mdraw.line(points, fill=255, width=brush_w, joint="curve")
-    rad = brush_w // 2
-    for px, py in (points[0], points[-1]):
-        mdraw.ellipse((px - rad, py - rad, px + rad, py + rad), fill=255)
-    return Image.composite(redacted, img, mask)
-
-
-def _draw_watermark_pil(img: Image.Image, text: str) -> Image.Image:
-    clean = (text or "").strip()
-    if not clean:
-        return img
-    base = img.convert("RGBA")
-    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    fsize = max(14, min(28, int(min(base.width, base.height) * 0.04)))
-    font = load_pil_font(fsize, bold=True)
-    bbox = draw.textbbox((0, 0), clean, font=font)
-    tw = bbox[2] - bbox[0]
-    th = bbox[3] - bbox[1]
-    margin = 16
-    x = max(margin, base.width - tw - margin)
-    y = max(margin, base.height - th - margin)
-    draw.text((x + 1, y + 1), clean, font=font, fill=(0, 0, 0, 120))
-    draw.text((x, y), clean, font=font, fill=(255, 255, 255, 165))
-    return Image.alpha_composite(base, overlay).convert("RGB")
-
-
-def detect_solid_margin_crop(img: Image.Image, tolerance: int = 12) -> Rect | None:
-    """Detect uniform outer border color and return tight content Rect (or None if no margin)."""
-    arr = np.asarray(img.convert("RGB"), dtype=np.int16)
-    h, w, _ = arr.shape
-    if w < 16 or h < 16:
-        return None
-
-    corners = np.array([arr[0, 0], arr[0, w - 1], arr[h - 1, 0], arr[h - 1, w - 1]])
-    ref = np.median(corners, axis=0)
-    diff = np.max(np.abs(arr - ref[None, None, :]), axis=2)
-    mask = diff > tolerance
-    ys, xs = np.where(mask)
-    if len(xs) == 0 or len(ys) == 0:
-        return None
-
-    x0, x1 = int(xs.min()), int(xs.max()) + 1
-    y0, y1 = int(ys.min()), int(ys.max()) + 1
-    if x0 == 0 and y0 == 0 and x1 == w and y1 == h:
-        return None
-    if (x1 - x0) < 8 or (y1 - y0) < 8:
-        return None
-    return Rect(x0, y0, x1 - x0, y1 - y0)
-
-
 @dataclass
 class _DocState:
     items: list[AnnotationItem]
@@ -385,13 +173,19 @@ class _DocState:
 
 
 class AnnotationDocument:
-    """Non-destructive vector annotation + crop + transform + watermark + frame document."""
+    """Non-destructive vector annotation + crop + transform + enhance + watermark + frame document.
+
+    Caches intermediate transformed and enhanced base images by state key so annotation edits
+    on high-resolution (4K) captures stay fast (#9).
+    """
 
     def __init__(self, base_image: Image.Image, max_history: int = MAX_UNDO_HISTORY) -> None:
         self.base_image: Image.Image = base_image.convert("RGB")
         self.max_history: int = max(2, int(max_history))
         self.frame_padding: int = 48
         self._preview_overrides: dict[str, object] = {}
+        self._base_cache: tuple[tuple, Image.Image] | None = None
+        self._enh_cache: tuple[tuple, Image.Image] | None = None
         self._history: list[_DocState] = [
             _DocState(items=[], frame_enabled=False, frame_preset="Lavender", crop_box=None)
         ]
@@ -425,6 +219,10 @@ class AnnotationDocument:
         return self.state.frame_preset
 
     @property
+    def frame_custom_colors(self) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
+        return self.state.frame_custom_colors
+
+    @property
     def watermark_enabled(self) -> bool:
         return self.state.watermark_enabled
 
@@ -438,8 +236,17 @@ class AnnotationDocument:
             return self.state.crop_box
         return Rect(0, 0, self.base_image.width, self.base_image.height)
 
+    def _base_cache_key(self) -> tuple:
+        cb = self.state.crop_box
+        cb_key = None if cb is None else (cb.x, cb.y, cb.w, cb.h)
+        return (cb_key, tuple(self.state.transforms), int(self.state.canvas_pad))
+
     @property
     def active_base_image(self) -> Image.Image:
+        key = self._base_cache_key()
+        if self._base_cache is not None and self._base_cache[0] == key:
+            return self._base_cache[1]
+
         cb = self.state.crop_box
         img = self.base_image if cb is None else self.base_image.crop((cb.x, cb.y, cb.right, cb.bottom))
         for op in self.state.transforms:
@@ -453,24 +260,38 @@ class AnnotationDocument:
                 img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
         cpad = max(0, int(self.state.canvas_pad))
         if cpad > 0:
-            # Sample corner pixel as subtle matching canvas fill
             bg_rgb = img.getpixel((0, 0))
             expanded = Image.new("RGB", (img.width + cpad * 2, img.height + cpad * 2), bg_rgb)
             expanded.paste(img, (cpad, cpad))
             img = expanded
+
+        self._base_cache = (key, img)
         return img
 
     @property
     def enhanced_base_image(self) -> Image.Image:
-        """Return active_base_image with current non-destructive quality enhancements applied (#31)."""
-        return apply_image_enhance(
-            self.active_base_image,
-            auto_enhance=bool(self._effective("auto_enhance")),
-            brightness=float(self._effective("brightness")),
-            contrast=float(self._effective("contrast")),
-            saturation=float(self._effective("saturation")),
-            sharpness=float(self._effective("sharpness")),
+        """Return active_base_image with current non-destructive quality enhancements applied (cached)."""
+        enh_key = (
+            self._base_cache_key(),
+            bool(self._effective("auto_enhance")),
+            round(float(self._effective("brightness")), 3),
+            round(float(self._effective("contrast")), 3),
+            round(float(self._effective("saturation")), 3),
+            round(float(self._effective("sharpness")), 3),
         )
+        if self._enh_cache is not None and self._enh_cache[0] == enh_key:
+            return self._enh_cache[1]
+
+        out = apply_image_enhance(
+            self.active_base_image,
+            auto_enhance=enh_key[1],
+            brightness=enh_key[2],
+            contrast=enh_key[3],
+            saturation=enh_key[4],
+            sharpness=enh_key[5],
+        )
+        self._enh_cache = (enh_key, out)
+        return out
 
     @property
     def history_index(self) -> int:
@@ -479,10 +300,6 @@ class AnnotationDocument:
     @property
     def history_length(self) -> int:
         return len(self._history)
-
-    @property
-    def frame_custom_colors(self) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
-        return self.state.frame_custom_colors
 
     @property
     def is_modified(self) -> bool:
@@ -675,7 +492,7 @@ class AnnotationDocument:
         self._push_state(nxt)
 
     def crop(self, rel_rect: Rect) -> bool:
-        """Non-destructively crop active canvas to `rel_rect`, accounting for canvas_pad (#29)."""
+        """Non-destructively crop active canvas to `rel_rect`, accounting for canvas_pad."""
         cur = self.crop_box
         cpad = max(0, int(self.state.canvas_pad))
         if cpad > 0:
@@ -723,7 +540,11 @@ class AnnotationDocument:
     ) -> None:
         self.clear_preview_overrides()
         target_preset = preset or self.frame_preset
-        use_custom = custom_colors if preset == "Custom" else (self.state.frame_custom_colors if target_preset == "Custom" else None)
+        use_custom = (
+            custom_colors
+            if preset == "Custom"
+            else (self.state.frame_custom_colors if target_preset == "Custom" else None)
+        )
         if (
             self.frame_enabled == enabled
             and self.frame_preset == target_preset
@@ -883,24 +704,15 @@ class AnnotationDocument:
         return None
 
     def render(self) -> Image.Image:
-        out = self.active_base_image.copy()
-
-        # 0. Non-destructive image quality enhancement (only affects screenshot, not annotations)
-        out = apply_image_enhance(
-            out,
-            auto_enhance=bool(self._effective("auto_enhance")),
-            brightness=float(self._effective("brightness")),
-            contrast=float(self._effective("contrast")),
-            saturation=float(self._effective("saturation")),
-            sharpness=float(self._effective("sharpness")),
-        )
+        # Start from cached transformed + enhanced base image (#9)
+        out = self.enhanced_base_image.copy()
 
         # 1. Privacy redactions (rectangles & freehand mosaic/blur/black brush)
         for item in self.items:
             if item.kind in ("mosaic", "blur", "black"):
                 out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
             elif item.kind == "mosaic_brush" and item.points:
-                out = _draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
+                out = draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
 
         # 2. Spotlights combined
         spotlights = [item.bounds() for item in self.items if item.kind == "spotlight"]
@@ -910,15 +722,15 @@ class AnnotationDocument:
         # 3. Freehand highlighters (behind crisp lines/text)
         for item in self.items:
             if item.kind == "highlighter" and item.points:
-                out = _draw_freehand_pil(out, item.points, hex_to_rgb(item.color), item.width, translucent=True)
+                out = draw_freehand_pil(out, item.points, hex_to_rgb(item.color), item.width, translucent=True)
 
-        # 4. Vector drawings (rects, arrows, pens, text)
+        # 4. Vector drawings (rects, ellipses, callouts, arrows, pens, text)
         for item in self.items:
             rgb = hex_to_rgb(item.color)
             if item.kind == "pen" and item.points:
-                out = _draw_freehand_pil(out, item.points, rgb, item.width, translucent=False)
+                out = draw_freehand_pil(out, item.points, rgb, item.width, translucent=False)
             elif item.kind == "arrow":
-                out = _draw_arrow_pil(out, (item.x0, item.y0), (item.x1, item.y1), rgb, width=item.width)
+                out = draw_arrow_pil(out, (item.x0, item.y0), (item.x1, item.y1), rgb, width=item.width)
             elif item.kind == "rect":
                 b = item.bounds()
                 draw = ImageDraw.Draw(out)
@@ -928,7 +740,7 @@ class AnnotationDocument:
                 draw = ImageDraw.Draw(out)
                 draw.ellipse((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
             elif item.kind == "callout":
-                out = _draw_callout_pil(
+                out = draw_callout_pil(
                     out,
                     item.bounds(),
                     item.text,
@@ -943,7 +755,7 @@ class AnnotationDocument:
                 draw = ImageDraw.Draw(out)
                 draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
                 if item.text.strip():
-                    out = _draw_plain_text_pil(
+                    out = draw_plain_text_pil(
                         out,
                         (b.x, max(2, b.y - item.font_size - 8)),
                         item.text.strip(),
@@ -953,7 +765,7 @@ class AnnotationDocument:
                         outline=item.outline,
                     )
             elif item.kind == "text" and item.text.strip():
-                out = _draw_plain_text_pil(
+                out = draw_plain_text_pil(
                     out,
                     (item.x0, item.y0),
                     item.text.strip(),
@@ -965,7 +777,7 @@ class AnnotationDocument:
 
         # 5. Watermark
         if self.state.watermark_enabled and self.state.watermark_text.strip():
-            out = _draw_watermark_pil(out, self.state.watermark_text)
+            out = draw_watermark_pil(out, self.state.watermark_text)
 
         # 6. Non-destructive gradient / blur frame + rounded corners + drop shadow
         if self.frame_enabled:
