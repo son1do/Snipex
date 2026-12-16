@@ -34,6 +34,11 @@ _TONE_PALETTES: dict[str, dict[str, str]] = {
         "primary_hover": "rgba(59, 130, 246, 245)",
         "accent_bg": "rgba(124, 58, 237, 220)",
         "accent_hover": "rgba(139, 92, 246, 245)",
+        "titlebar_bg": "rgba(22, 30, 48, 218)",
+        "pill_bg": "rgba(15, 23, 42, 205)",
+        "chip_bg": "rgba(255, 255, 255, 16)",
+        "accent_line": "#38bdf8",
+        "tool_checked_bg": "rgba(56, 189, 248, 56)",
     },
     "frost_light": {
         "text": "#0f172a",
@@ -57,6 +62,11 @@ _TONE_PALETTES: dict[str, dict[str, str]] = {
         "primary_hover": "rgba(2, 132, 199, 245)",
         "accent_bg": "rgba(124, 58, 237, 215)",
         "accent_hover": "rgba(109, 40, 217, 240)",
+        "titlebar_bg": "rgba(232, 238, 248, 234)",
+        "pill_bg": "rgba(248, 250, 252, 235)",
+        "chip_bg": "rgba(15, 23, 42, 14)",
+        "accent_line": "#0284c7",
+        "tool_checked_bg": "rgba(14, 165, 233, 42)",
     },
     "crystal_blue": {
         "text": "#f0f9ff",
@@ -80,6 +90,11 @@ _TONE_PALETTES: dict[str, dict[str, str]] = {
         "primary_hover": "rgba(56, 189, 248, 245)",
         "accent_bg": "rgba(99, 102, 241, 215)",
         "accent_hover": "rgba(129, 140, 248, 240)",
+        "titlebar_bg": "rgba(16, 36, 66, 218)",
+        "pill_bg": "rgba(12, 28, 52, 208)",
+        "chip_bg": "rgba(125, 211, 252, 24)",
+        "accent_line": "#7dd3fc",
+        "tool_checked_bg": "rgba(56, 189, 248, 64)",
     },
 }
 
@@ -110,6 +125,75 @@ QWidget#glassCard {{
     background-color: {p["card_bg"]};
     border: 1px solid {p["border"]};
     border-radius: 14px;
+}}
+QWidget#glassTitleBar {{
+    background-color: {p["titlebar_bg"]};
+    border-bottom: 1px solid {p["border_soft"]};
+    border-top-left-radius: 14px;
+    border-top-right-radius: 14px;
+}}
+QFrame#editorToolbar {{
+    background-color: {p["card_bg"]};
+    border-bottom: 1px solid {p["border_soft"]};
+}}
+QFrame#editorToolbar QPushButton {{
+    padding: 4px 6px;
+    font-size: 11.5px;
+    border-radius: 7px;
+    border-bottom: 2px solid transparent;
+}}
+QFrame#editorToolbar QPushButton:checked {{
+    background-color: {p["tool_checked_bg"]};
+    color: {p["text"]};
+    border: 1px solid {p["border_hover"]};
+    border-bottom: 2.5px solid {p["accent_line"]};
+    font-weight: 700;
+}}
+QLabel#presetBar {{
+    background-color: {p["card_bg"]};
+    color: {p["title_accent"]};
+    border-bottom: 1px solid {p["border_soft"]};
+    padding: 4px 10px;
+    font-size: 11px;
+}}
+QFrame#cropConfirmBar {{
+    background-color: {p["pill_bg"]};
+    border-top: 1px solid {p["border_hover"]};
+}}
+QFrame#zoomPill {{
+    background-color: {p["pill_bg"]};
+    border: 1px solid {p["border"]};
+    border-radius: 16px;
+}}
+QLabel#statusChip {{
+    background-color: {p["chip_bg"]};
+    color: {p["text"]};
+    border: 1px solid {p["border_soft"]};
+    border-radius: 9px;
+    padding: 2px 9px;
+    font-size: 11px;
+    margin-right: 4px;
+}}
+QScrollArea#inspectorScroll {{
+    background-color: {p["card_bg"]};
+    border-left: 1px solid {p["border_soft"]};
+}}
+QLabel#sectionTitle {{
+    color: {p["title_accent"]};
+    font-size: 11px;
+    font-weight: 700;
+    border: none;
+    background: transparent;
+}}
+QFrame#historyDrawer {{
+    background-color: {p["card_bg"]};
+    border: 1px solid {p["border_soft"]};
+    border-radius: 10px;
+}}
+QFrame#historyRowCard {{
+    background-color: {p["chip_bg"]};
+    border: 1px solid {p["border_soft"]};
+    border-radius: 7px;
 }}
 QPushButton {{
     background-color: {p["btn_bg"]};
