@@ -50,6 +50,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
@@ -543,6 +544,7 @@ class EditorWindow(QMainWindow):
         config: ConfigManager,
         app_name: str = "Desktop",
         parent: QWidget | None = None,
+        on_new_capture=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
@@ -550,6 +552,7 @@ class EditorWindow(QMainWindow):
 
         self.config = config
         self.app_name = app_name
+        self._on_new_capture = on_new_capture
         self.doc = AnnotationDocument(image)
         self._rendered_image: Image.Image = self.doc.render()
         self.selected_item_idx: int | None = None
@@ -644,12 +647,38 @@ class EditorWindow(QMainWindow):
         root_v.setContentsMargins(0, 0, 0, 0)
         root_v.setSpacing(0)
 
-        # Custom frameless clear-glass title bar
+        # Custom frameless clear-glass title bar with quick "New Capture" action
+        hdr_extras: list[QWidget] = []
+        if self._on_new_capture is not None:
+            btn_new_cap = QPushButton("新規撮影")
+            btn_new_cap.setIcon(svg_icon("camera", "#ffffff", 14))
+            btn_new_cap.setIconSize(QSize(14, 14))
+            btn_new_cap.setObjectName("primaryBtn")
+            btn_new_cap.setFixedHeight(26)
+            btn_new_cap.setToolTip("新しい範囲を撮影 (Ctrl+N)")
+            btn_new_cap.setStyleSheet("QPushButton { padding: 2px 10px; font-size: 12px; border-radius: 7px; }")
+            btn_new_cap.clicked.connect(lambda: self._request_new_capture("normal"))
+
+            btn_cap_menu = QPushButton("▾")
+            btn_cap_menu.setFixedSize(24, 26)
+            btn_cap_menu.setToolTip("撮影モードを選択（再撮影・3秒後・スクロール・録画）")
+            btn_cap_menu.setStyleSheet("QPushButton { padding: 0; font-size: 11px; border-radius: 7px; }")
+            cap_menu = QMenu(btn_cap_menu)
+            cap_menu.addAction("範囲 / UI要素キャプチャ (Ctrl+N)", lambda: self._request_new_capture("normal"))
+            cap_menu.addAction("前回と同じ範囲を再撮影", lambda: self._request_new_capture("repeat"))
+            cap_menu.addAction("3秒後に撮影", lambda: self._request_new_capture("delay3"))
+            cap_menu.addAction("スクロールキャプチャ", lambda: self._request_new_capture("scroll"))
+            cap_menu.addAction("短尺画面録画 (WebP / GIF)", lambda: self._request_new_capture("record"))
+            btn_cap_menu.setMenu(cap_menu)
+
+            hdr_extras.extend([btn_new_cap, btn_cap_menu])
+
         self.title_bar = GlassTitleBar(
             self,
             title=f"Snipex Editor — {self.app_name}",
             subtitle=f"{self.doc.base_image.width}×{self.doc.base_image.height}",
             allow_maximize=True,
+            extra_widgets=hdr_extras,
         )
         root_v.addWidget(self.title_bar)
 
@@ -1080,8 +1109,12 @@ class EditorWindow(QMainWindow):
             if shiboken6.isValid(child):
                 child.refresh_theme_icons()
 
+    def _request_new_capture(self, action: str = "normal") -> None:
+        if self._on_new_capture is not None:
+            self._on_new_capture(action)
+
     def _spawn_child_editor(self, img: Image.Image, app_name: str) -> None:
-        ed = EditorWindow(img, self.config, app_name=app_name)
+        ed = EditorWindow(img, self.config, app_name=app_name, on_new_capture=self._on_new_capture)
         ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._child_editors.append(ed)
         ed.destroyed.connect(lambda _obj=None, w=ed: self._remove_child_editor(w))
@@ -1102,6 +1135,7 @@ class EditorWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+S"), self, self.save_auto)
         QShortcut(QKeySequence("Ctrl+D"), self, self.duplicate_selected_annotation)
         QShortcut(QKeySequence("Ctrl+V"), self, self.open_from_clipboard)
+        QShortcut(QKeySequence("Ctrl+N"), self, lambda: self._request_new_capture("normal"))
         QShortcut(QKeySequence("Ctrl++"), self, lambda: self.canvas.set_zoom(self.canvas.zoom * 1.15))
         QShortcut(QKeySequence("Ctrl+-"), self, lambda: self.canvas.set_zoom(self.canvas.zoom / 1.15))
         QShortcut(QKeySequence("Ctrl+0"), self, lambda: self.canvas.set_zoom(1.0))

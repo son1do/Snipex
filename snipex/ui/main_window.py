@@ -1086,8 +1086,20 @@ class LauncherWindow(QMainWindow):
             dlg = _RecordDoneDialog(Path(saved_path), self)
             dlg.exec()
 
+    def _trigger_from_editor(self, action: str) -> None:
+        if action == "repeat":
+            self.repeat_last_capture()
+        elif action == "delay3":
+            self.trigger_capture("normal", force_delay=3)
+        elif action == "scroll":
+            self.trigger_capture("scroll", force_delay=0)
+        elif action == "record":
+            self.trigger_capture("record", force_delay=0)
+        else:
+            self.trigger_capture("normal", force_delay=0)
+
     def _open_editor(self, img: Image.Image, app_name: str) -> None:
-        ed = EditorWindow(img, self.config, app_name=app_name)
+        ed = EditorWindow(img, self.config, app_name=app_name, on_new_capture=self._trigger_from_editor)
         ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._editors.append(ed)
         ed.destroyed.connect(lambda _obj=None, w=ed: self._remove_editor(w))
