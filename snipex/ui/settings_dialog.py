@@ -27,6 +27,7 @@ from PySide6.QtWidgets import (
 
 from ..config import ConfigManager
 from ..export_manager import generate_filename
+from ..replay_buffer import find_ffmpeg
 from .icons import svg_icon
 from .theme import UI_TONE_LABELS, apply_app_tone, enable_clear_window
 
@@ -128,11 +129,13 @@ class SettingsDialog(QDialog):
         self.hk_scroll = QLineEdit(str(hks.get("scroll_capture", "Ctrl+Shift+L")))
         self.hk_ocr = QLineEdit(str(hks.get("ocr_capture", "Ctrl+Shift+O")))
         self.hk_qr = QLineEdit(str(hks.get("qr_capture", "Ctrl+Shift+Q")))
+        self.hk_replay = QLineEdit(str(hks.get("save_replay", "Ctrl+Shift+F10")))
         form_hk.addRow("通常キャプチャ:", self.hk_capture)
         form_hk.addRow("前回と同じ範囲を再撮影:", self.hk_repeat)
         form_hk.addRow("スクロールキャプチャ:", self.hk_scroll)
         form_hk.addRow("即OCR文字抽出:", self.hk_ocr)
         form_hk.addRow("即QRコード読取:", self.hk_qr)
+        form_hk.addRow("インスタントリプレイ保存:", self.hk_replay)
         vgen.addWidget(grp_hk)
         vgen.addStretch()
         _add_nav_page(tab_general, "一般・外観", "settings")
@@ -216,6 +219,58 @@ class SettingsDialog(QDialog):
         form_rec.addRow("フレームレート:", self.rec_fps_spin)
         form_rec.addRow("出力形式:", self.rec_fmt_combo)
         vcap.addWidget(grp_rec)
+
+        grp_replay = QGroupBox("インスタントリプレイ (ShadowPlay風・外部FFmpeg)")
+        form_rep = QFormLayout(grp_replay)
+        self.replay_dur_combo = QComboBox()
+        for rlbl, rsec in (
+            ("1 分 (60秒)", 60),
+            ("3 分 (180秒)", 180),
+            ("5 分 (300秒・標準)", 300),
+            ("10 分 (600秒)", 600),
+            ("20 分 (1200秒)", 1200),
+            ("30 分 (1800秒)", 1800),
+        ):
+            self.replay_dur_combo.addItem(rlbl, rsec)
+        rd_idx = self.replay_dur_combo.findData(int(self.config.get("replay_duration_sec", 300)))
+        if rd_idx >= 0:
+            self.replay_dur_combo.setCurrentIndex(rd_idx)
+
+        self.replay_fps_combo = QComboBox()
+        for rfps in (15, 24, 30, 60):
+            self.replay_fps_combo.addItem(f"{rfps} fps", rfps)
+        rf_idx = self.replay_fps_combo.findData(int(self.config.get("replay_fps", 30)))
+        if rf_idx >= 0:
+            self.replay_fps_combo.setCurrentIndex(rf_idx)
+
+        self.chk_replay_audio = QCheckBox("システム音声も一緒に録音する (自動ループバック検出)")
+        self.chk_replay_audio.setChecked(bool(self.config.get("replay_audio_enabled", True)))
+
+        self.replay_audio_dev_edit = QLineEdit(str(self.config.get("replay_audio_device", "auto")))
+        self.replay_audio_dev_edit.setPlaceholderText("auto（自動検出）または dshow 音声デバイス名")
+
+        ff_row = QHBoxLayout()
+        self.replay_ffmpeg_edit = QLineEdit(str(self.config.get("replay_ffmpeg_path", "")))
+        self.replay_ffmpeg_edit.setPlaceholderText("空欄で自動検出 (PATH / WinGet / C:\\ffmpeg)")
+        btn_ff_browse = QPushButton("参照...")
+        btn_ff_browse.clicked.connect(self._browse_ffmpeg)
+        ff_row.addWidget(self.replay_ffmpeg_edit, 1)
+        ff_row.addWidget(btn_ff_browse)
+
+        detected_ff = find_ffmpeg(self.replay_ffmpeg_edit.text())
+        self.replay_ff_status = QLabel(
+            f"検出済み: {detected_ff}" if detected_ff else "未検出 — winget install Gyan.FFmpeg で導入できます"
+        )
+        self.replay_ff_status.setObjectName("mutedLabel")
+        self.replay_ff_status.setWordWrap(True)
+
+        form_rep.addRow("遡り保存時間:", self.replay_dur_combo)
+        form_rep.addRow("フレームレート:", self.replay_fps_combo)
+        form_rep.addRow("", self.chk_replay_audio)
+        form_rep.addRow("音声デバイス:", self.replay_audio_dev_edit)
+        form_rep.addRow("ffmpeg パス:", ff_row)
+        form_rep.addRow("状態:", self.replay_ff_status)
+        vcap.addWidget(grp_replay)
         vcap.addStretch()
         _add_nav_page(tab_cap, "保護・録画", "shield")
 
@@ -326,6 +381,17 @@ class SettingsDialog(QDialog):
         if chosen:
             self.save_dir_edit.setText(chosen)
 
+    def _browse_ffmpeg(self) -> None:
+        chosen, _ = QFileDialog.getOpenFileName(
+            self,
+            "ffmpeg.exe を選択",
+            self.replay_ffmpeg_edit.text() or "C:\\",
+            "Executable (ffmpeg.exe);;All Files (*)",
+        )
+        if chosen:
+            self.replay_ffmpeg_edit.setText(chosen)
+            self.replay_ff_status.setText(f"検出済み: {chosen}")
+
     def _update_preview(self) -> None:
         try:
             sample = generate_filename(self.pattern_edit.text(), app_name="VRChat", ext="png")
@@ -374,6 +440,11 @@ class SettingsDialog(QDialog):
         self.config.set("record_duration_sec", self.rec_dur_spin.value(), auto_save=False)
         self.config.set("record_fps", self.rec_fps_spin.value(), auto_save=False)
         self.config.set("record_format", self.rec_fmt_combo.currentData(), auto_save=False)
+        self.config.set("replay_duration_sec", int(self.replay_dur_combo.currentData() or 300), auto_save=False)
+        self.config.set("replay_fps", int(self.replay_fps_combo.currentData() or 30), auto_save=False)
+        self.config.set("replay_audio_enabled", self.chk_replay_audio.isChecked(), auto_save=False)
+        self.config.set("replay_audio_device", self.replay_audio_dev_edit.text().strip() or "auto", auto_save=False)
+        self.config.set("replay_ffmpeg_path", self.replay_ffmpeg_edit.text().strip(), auto_save=False)
         self.config.set("export_presets", self._presets, auto_save=False)
         self.config.set(
             "hotkeys",
@@ -383,6 +454,7 @@ class SettingsDialog(QDialog):
                 "scroll_capture": self.hk_scroll.text().strip(),
                 "ocr_capture": self.hk_ocr.text().strip(),
                 "qr_capture": self.hk_qr.text().strip(),
+                "save_replay": self.hk_replay.text().strip() or "Ctrl+Shift+F10",
             },
             auto_save=False,
         )

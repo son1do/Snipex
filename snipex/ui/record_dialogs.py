@@ -123,6 +123,35 @@ class _RecordWorker(QObject):
             self.finished.emit("", str(exc))
 
 
+class _ReplaySaveWorker(QObject):
+    finished = Signal(str, str)  # (saved_path_str, error_str)
+
+    def __init__(
+        self,
+        manager,
+        save_dir: str,
+        pattern: str,
+        subfolder_mode: str = "none",
+    ) -> None:
+        super().__init__()
+        self._manager = manager
+        self._save_dir = save_dir
+        self._pattern = pattern
+        self._subfolder_mode = subfolder_mode
+
+    def run(self) -> None:
+        try:
+            out_path = self._manager.save_replay(
+                save_dir=self._save_dir,
+                pattern=self._pattern,
+                subfolder_mode=self._subfolder_mode,
+                app_name="Replay",
+            )
+            self.finished.emit(str(out_path), "")
+        except Exception as exc:
+            self.finished.emit("", str(exc))
+
+
 class _ScrollProgressDialog(QDialog):
     def __init__(self, stop_cb, title: str = "スクロール撮影中...", stop_label: str = "ここで終了して結合する", parent: QWidget | None = None) -> None:
         super().__init__(

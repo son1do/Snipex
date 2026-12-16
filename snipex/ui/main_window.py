@@ -45,6 +45,7 @@ from .. import APP_NAME, APP_VERSION
 from ..capture_engine import capture_region, capture_virtual_screen, detect_target_app_name
 from ..config import ConfigManager
 from ..qr_decoder import decode_qr_codes
+from ..replay_buffer import ReplayBufferManager
 from ..uia_snap import collect_ui_elements
 from ..win32_utils import Rect, create_global_hotkey_filter
 from .capture_guides import _CaptureFrameGuide, _CountdownBanner, _ShutterFlashOverlay
@@ -60,6 +61,7 @@ from .overlay import CaptureOverlaySession
 from .record_dialogs import (
     _RecordDoneDialog,
     _RecordWorker,
+    _ReplaySaveWorker,
     _ScrollCaptureWorker,
     _ScrollProgressDialog,
 )
@@ -127,6 +129,9 @@ class LauncherWindow(QMainWindow):
         self._rec_runner = BackgroundTaskRunner(self)
         self._rec_dialog: _ScrollProgressDialog | None = None
         self._rec_guide: _CaptureFrameGuide | None = None
+
+        self._replay_manager = ReplayBufferManager()
+        self._replay_save_runner = BackgroundTaskRunner(self)
 
         self._ocr_runner = BackgroundTaskRunner(self)
         self._themed_buttons: list[tuple[QPushButton, str, int, str | None]] = []
@@ -280,6 +285,25 @@ class LauncherWindow(QMainWindow):
         btn_rec.setMinimumHeight(42)
         btn_rec.clicked.connect(lambda: self.trigger_capture("record"))
         grid.addWidget(btn_rec, 3, 0, 1, 2)
+
+        replay_mins = max(1, int(self.config.get("replay_duration_sec", 300)) // 60)
+        self.btn_replay_toggle = QPushButton("リプレイ待機: OFF")
+        self.btn_replay_toggle.setCheckable(True)
+        self.btn_replay_toggle.setIcon(svg_icon("record", "#22c55e", 17))
+        self.btn_replay_toggle.setIconSize(QSize(17, 17))
+        self.btn_replay_toggle.setMinimumHeight(40)
+        self.btn_replay_toggle.setToolTip("ShadowPlay風にバックグラウンドで直近N分を常時録画待機（要ffmpeg）")
+        self.btn_replay_toggle.clicked.connect(self.toggle_replay_buffer)
+        grid.addWidget(self.btn_replay_toggle, 4, 0)
+
+        self.btn_replay_save = QPushButton(f"直近{replay_mins}分を保存 (Ctrl+Shift+F10)")
+        self.btn_replay_save.setIcon(svg_icon("save", None, 17))
+        self.btn_replay_save.setIconSize(QSize(17, 17))
+        self.btn_replay_save.setMinimumHeight(40)
+        self.btn_replay_save.setEnabled(False)
+        self.btn_replay_save.clicked.connect(self.save_instant_replay)
+        self._themed_buttons.append((self.btn_replay_save, "save", 17, None))
+        grid.addWidget(self.btn_replay_save, 4, 1)
 
         root.addLayout(grid)
 
@@ -501,6 +525,11 @@ class LauncherWindow(QMainWindow):
         act_ocr.triggered.connect(lambda: self.trigger_capture("ocr"))
         act_qr = QAction("即QR読取 (Ctrl+Shift+Q)", self)
         act_qr.triggered.connect(lambda: self.trigger_capture("qr"))
+        self.act_replay_toggle = QAction("インスタントリプレイ待機を開始", self)
+        self.act_replay_toggle.triggered.connect(self._toggle_replay_from_tray)
+        self.act_replay_save = QAction("直近リプレイを保存 (Ctrl+Shift+F10)", self)
+        self.act_replay_save.setEnabled(False)
+        self.act_replay_save.triggered.connect(self.save_instant_replay)
         act_set = QAction("設定...", self)
         act_set.triggered.connect(self.open_settings)
         act_quit = QAction("終了", self)
@@ -508,6 +537,9 @@ class LauncherWindow(QMainWindow):
 
         for a in (act_show, act_cap, act_rep, act_scroll, act_rec, act_ocr, act_qr):
             menu.addAction(a)
+        menu.addSeparator()
+        menu.addAction(self.act_replay_toggle)
+        menu.addAction(self.act_replay_save)
         menu.addSeparator()
         menu.addAction(act_set)
         menu.addAction(act_quit)
@@ -528,6 +560,7 @@ class LauncherWindow(QMainWindow):
                 "scroll_capture": lambda: QTimer.singleShot(0, lambda: self.trigger_capture("scroll", force_delay=0)),
                 "ocr_capture": lambda: QTimer.singleShot(0, lambda: self.trigger_capture("ocr", force_delay=0)),
                 "qr_capture": lambda: QTimer.singleShot(0, lambda: self.trigger_capture("qr", force_delay=0)),
+                "save_replay": lambda: QTimer.singleShot(0, self.save_instant_replay),
             }
         )
         QApplication.instance().installNativeEventFilter(self._hotkey_filter)
@@ -566,8 +599,11 @@ class LauncherWindow(QMainWindow):
         if not hasattr(self, "tray"):
             return
         if not color_hex:
-            self.tray.setIcon(self.app_icon)
-            return
+            if getattr(self, "_replay_manager", None) is not None and self._replay_manager.is_running:
+                color_hex = "#22c55e"
+            else:
+                self.tray.setIcon(self.app_icon)
+                return
         pm = self.app_icon.pixmap(64, 64)
         if pm.isNull():
             pm = QPixmap(64, 64)
@@ -605,6 +641,8 @@ class LauncherWindow(QMainWindow):
             self._scroll_runner.worker.stop_event.set()
         if isinstance(self._rec_runner.worker, _RecordWorker):
             self._rec_runner.worker.stop_event.set()
+        self._replay_manager.stop()
+        self._replay_save_runner.cleanup()
         self._scroll_runner.cleanup()
         self._rec_runner.cleanup()
         self._ocr_runner.cleanup()
@@ -646,6 +684,7 @@ class LauncherWindow(QMainWindow):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             toast_parent = owner if shiboken6.isValid(owner) else self
             self._register_hotkeys_with_feedback(show_toast=True, toast_parent=toast_parent)
+            self._refresh_replay_labels()
             self.refresh_theme_icons()
             for ed in list(self._editors):
                 if shiboken6.isValid(ed):
@@ -991,6 +1030,126 @@ class LauncherWindow(QMainWindow):
             return
         if saved_path:
             copy_file_to_clipboard(saved_path, include_text_path=True)
+            dlg = _RecordDoneDialog(Path(saved_path), None)
+            dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
+            dlg.raise_()
+            dlg.activateWindow()
+            dlg.exec()
+
+    def _refresh_replay_labels(self) -> None:
+        mins = max(1, int(self.config.get("replay_duration_sec", 300)) // 60)
+        hk = str((self.config.get("hotkeys", {}) or {}).get("save_replay", "Ctrl+Shift+F10"))
+        if hasattr(self, "btn_replay_save"):
+            self.btn_replay_save.setText(f"直近{mins}分を保存 ({hk})")
+        if hasattr(self, "act_replay_save"):
+            self.act_replay_save.setText(f"直近{mins}分リプレイを保存 ({hk})")
+
+    def _toggle_replay_from_tray(self) -> None:
+        if hasattr(self, "btn_replay_toggle"):
+            self.btn_replay_toggle.setChecked(not self._replay_manager.is_running)
+        self.toggle_replay_buffer()
+
+    def _show_ffmpeg_guide(self) -> None:
+        box = QMessageBox(self)
+        box.setWindowTitle("FFmpeg が見つかりません")
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setText(
+            "インスタントリプレイ（5分〜30分の遡り録画）には外部 FFmpeg が必要です。\n\n"
+            "PowerShell で以下を実行してインストールするか、設定画面で ffmpeg.exe のパスを指定してください:\n\n"
+            "winget install Gyan.FFmpeg"
+        )
+        btn_copy = box.addButton("コマンドをコピー", QMessageBox.ButtonRole.ActionRole)
+        btn_settings = box.addButton("設定を開く", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("閉じる", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked == btn_copy:
+            QApplication.clipboard().setText("winget install Gyan.FFmpeg")
+            GlassToast(self, "インストールコマンドをコピーしました")
+        elif clicked == btn_settings:
+            self.open_settings()
+
+    def toggle_replay_buffer(self) -> None:
+        want_on = self.btn_replay_toggle.isChecked()
+        if not want_on:
+            self._replay_manager.stop()
+            self.btn_replay_toggle.setText("リプレイ待機: OFF")
+            self.btn_replay_save.setEnabled(False)
+            if hasattr(self, "act_replay_toggle"):
+                self.act_replay_toggle.setText("インスタントリプレイ待機を開始")
+            if hasattr(self, "act_replay_save"):
+                self.act_replay_save.setEnabled(False)
+            self._set_tray_badge(None)
+            self.status_lbl.setText("インスタントリプレイ待機を停止しました")
+            GlassToast(self, "インスタントリプレイ待機を停止しました")
+            return
+
+        ok, msg = self._replay_manager.start(
+            duration_sec=int(self.config.get("replay_duration_sec", 300)),
+            fps=int(self.config.get("replay_fps", 30)),
+            audio_enabled=bool(self.config.get("replay_audio_enabled", True)),
+            audio_device=str(self.config.get("replay_audio_device", "auto")),
+            ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
+        )
+        if not ok:
+            self.btn_replay_toggle.blockSignals(True)
+            self.btn_replay_toggle.setChecked(False)
+            self.btn_replay_toggle.blockSignals(False)
+            if msg == "FFMPEG_NOT_FOUND":
+                self._show_ffmpeg_guide()
+            else:
+                QMessageBox.warning(self, "リプレイ開始エラー", msg)
+            return
+
+        mins = max(1, int(self.config.get("replay_duration_sec", 300)) // 60)
+        self.btn_replay_toggle.setText(f"リプレイ待機: ON ({mins}分)")
+        self.btn_replay_save.setEnabled(True)
+        if hasattr(self, "act_replay_toggle"):
+            self.act_replay_toggle.setText("インスタントリプレイ待機を停止")
+        if hasattr(self, "act_replay_save"):
+            self.act_replay_save.setEnabled(True)
+        self._set_tray_badge("#22c55e")
+        self.status_lbl.setText(msg)
+        GlassToast(self, msg, duration_ms=3200)
+
+    def save_instant_replay(self) -> None:
+        if not self._replay_manager.is_running:
+            GlassToast(self, "先に「リプレイ待機」を ON にしてください")
+            return
+        if self._replay_save_runner.is_running:
+            return
+        self.btn_replay_save.setEnabled(False)
+        self.status_lbl.setText("直近リプレイを無劣化結合して保存中...")
+        worker = _ReplaySaveWorker(
+            manager=self._replay_manager,
+            save_dir=str(self.config.get("save_dir")),
+            pattern=str(self.config.get("filename_pattern", "{date}_{time}_{app}")),
+            subfolder_mode=str(self.config.get("subfolder_mode", "none")),
+        )
+        BackgroundTaskRunner.connect_queued(worker.finished, self._on_replay_saved)
+        self._replay_save_runner.start(worker)
+
+    def _on_replay_saved(self, saved_path: str, err: str) -> None:
+        self._replay_save_runner.cleanup()
+        if hasattr(self, "btn_replay_save"):
+            self.btn_replay_save.setEnabled(self._replay_manager.is_running)
+        if err:
+            self.status_lbl.setText("リプレイ保存エラー")
+            QMessageBox.warning(self, "リプレイ保存エラー", err)
+            return
+        if saved_path:
+            copy_file_to_clipboard(saved_path, include_text_path=True)
+            name = Path(saved_path).name
+            self.status_lbl.setText(f"リプレイ保存完了: {name}")
+            if self.isVisible():
+                GlassToast(self, f"リプレイを保存しました: {name}")
+            else:
+                self.tray.showMessage(
+                    APP_NAME,
+                    f"インスタントリプレイを保存しました（クリップボードへコピー済み）:\n{name}",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    3000,
+                )
             dlg = _RecordDoneDialog(Path(saved_path), None)
             dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
             dlg.raise_()
