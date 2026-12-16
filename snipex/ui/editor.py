@@ -625,8 +625,6 @@ class EditorWindow(QMainWindow):
 
         has_sel = self.selected_item_idx is not None and 0 <= self.selected_item_idx < len(self.doc.items)
         self.btn_delete_sel.setEnabled(has_sel)
-        self.btn_front.setEnabled(has_sel)
-        self.btn_back.setEnabled(has_sel)
         self.btn_dup.setEnabled(has_sel)
 
         if has_sel:
@@ -739,8 +737,6 @@ class EditorWindow(QMainWindow):
             return b
 
         self.btn_dup = _icon_btn("duplicate", "選択注釈を複製 (Ctrl+D)", self.duplicate_selected_annotation, enabled=False)
-        self.btn_front = _icon_btn("layers_up", "最前面へ移動", self.bring_selected_front, enabled=False)
-        self.btn_back = _icon_btn("layers_down", "最背面へ移動", self.send_selected_back, enabled=False)
         self.btn_delete_sel = _icon_btn("trash", "選択注釈を削除 (Delete)", self.delete_selected_annotation, enabled=False)
 
         tb_lay.addWidget(_sep())
@@ -1285,18 +1281,6 @@ class EditorWindow(QMainWindow):
 
     def resize_annotation(self, idx: int, x0: int, y0: int, x1: int, y1: int) -> None:
         self.doc.resize_item(idx, x0, y0, x1, y1)
-        self._refresh_canvas()
-
-    def bring_selected_front(self) -> None:
-        if self.selected_item_idx is None:
-            return
-        self.selected_item_idx = self.doc.bring_to_front(self.selected_item_idx)
-        self._refresh_canvas()
-
-    def send_selected_back(self) -> None:
-        if self.selected_item_idx is None:
-            return
-        self.selected_item_idx = self.doc.send_to_back(self.selected_item_idx)
         self._refresh_canvas()
 
     def duplicate_selected_annotation(self) -> None:
