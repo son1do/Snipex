@@ -22,6 +22,7 @@ def record_region_frames(
     max_edge: int = 1280,
     stop_event: threading.Event | None = None,
     progress_cb: Callable[[float, float, int], None] | None = None,
+    stats_out: dict[str, float] | None = None,
 ) -> list[Image.Image]:
     """Capture sequential frames of `region` with on-the-fly downscaling to keep RAM usage low."""
     safe_fps = max(2, min(20, int(fps)))
@@ -49,6 +50,11 @@ def record_region_frames(
         if sleep_for > 0:
             time.sleep(sleep_for)
 
+    total_elapsed = max(0.05, time.perf_counter() - start)
+    if stats_out is not None:
+        stats_out["elapsed"] = total_elapsed
+        stats_out["effective_fps"] = max(2.0, min(float(safe_fps), len(frames) / total_elapsed))
+
     return frames
 
 
@@ -58,7 +64,7 @@ def save_animation(
     pattern: str = "{date}_{time}_{app}",
     app_name: str = "Desktop",
     fmt: str = "webp",
-    fps: int = 10,
+    fps: float = 10.0,
     max_edge: int = 1280,
     subfolder_mode: str = "none",
 ) -> Path:
@@ -94,7 +100,7 @@ def save_animation(
         else resize_long_edge(f.convert("RGB"), max_edge)
         for f in frames
     ]
-    safe_fps = max(2, int(fps))
+    safe_fps = max(2.0, min(30.0, float(fps)))
     duration_ms = max(40, int(round(1000.0 / safe_fps)))
 
     if ext == "mp4":

@@ -379,14 +379,10 @@ class CollapsibleSection(QWidget):
         outer.setSpacing(6)
 
         self.header_btn = QPushButton()
+        self.header_btn.setObjectName("accordionHeader")
         self.header_btn.setFlat(True)
         self.header_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.header_btn.setFixedHeight(22)
-        self.header_btn.setStyleSheet(
-            "QPushButton { text-align: left; padding: 0 2px; border: none; background: transparent; "
-            "color: #7dd3fc; font-size: 11px; font-weight: 700; }"
-            "QPushButton:hover { color: #e0f2fe; }"
-        )
         self.header_btn.clicked.connect(self.toggle)
         outer.addWidget(self.header_btn)
 

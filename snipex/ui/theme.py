@@ -186,6 +186,19 @@ QLabel#sectionTitle {{
     border: none;
     background: transparent;
 }}
+QPushButton#accordionHeader {{
+    text-align: left;
+    padding: 0 2px;
+    border: none;
+    background: transparent;
+    color: {p["title_accent"]};
+    font-size: 11px;
+    font-weight: 700;
+}}
+QPushButton#accordionHeader:hover {{
+    color: {p["text"]};
+    background: transparent;
+}}
 QFrame#historyDrawer {{
     background-color: {p["card_bg"]};
     border: 1px solid {p["border_soft"]};

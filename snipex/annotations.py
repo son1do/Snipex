@@ -62,6 +62,8 @@ class AnnotationItem:
     bold: bool = True
     outline: bool = True
     intensity: int = 12  # block_size for mosaic / radius for blur
+    brush_mode: str = "mosaic"  # "mosaic" | "blur" | "black" (for mosaic_brush)
+    tail_dir: str = "bl"  # "bl" | "br" | "tl" | "tr" (for callout)
     points: list[tuple[int, int]] = field(default_factory=list)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
@@ -240,6 +242,7 @@ def _draw_callout_pil(
     width: int = 3,
     font_size: int = 18,
     bold: bool = True,
+    tail_dir: str = "bl",
 ) -> Image.Image:
     base = img.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
@@ -247,22 +250,34 @@ def _draw_callout_pil(
 
     bx0, by0, bx1, by1 = rect.x, rect.y, rect.right, rect.bottom
     tail_h = max(10, min(22, int(rect.h * 0.25)))
-    body_b = max(by0 + 20, by1 - tail_h)
-    rad = max(6, min(14, (body_b - by0) // 4))
+    is_top = tail_dir in ("tl", "tr")
+    is_right = tail_dir in ("br", "tr")
 
-    # Speech bubble body + downward pointer tail
+    body_t = min(by1 - 20, by0 + tail_h) if is_top else by0
+    body_b = by1 if is_top else max(by0 + 20, by1 - tail_h)
+    rad = max(6, min(14, max(8, body_b - body_t) // 4))
+
     fill_col = (15, 23, 42, 224)
     outline_col = (*border_rgb, 255)
-    draw.rounded_rectangle((bx0, by0, bx1, body_b), radius=rad, fill=fill_col, outline=outline_col, width=max(2, width))
+    draw.rounded_rectangle((bx0, body_t, bx1, body_b), radius=rad, fill=fill_col, outline=outline_col, width=max(2, width))
 
-    tx = bx0 + max(14, min(rect.w - 24, int(rect.w * 0.25)))
-    tail_pts = [(tx, body_b - 1), (tx + 14, body_b - 1), (tx - 2, by1)]
+    if is_right:
+        tx = bx1 - max(28, min(rect.w - 14, int(rect.w * 0.25) + 14))
+    else:
+        tx = bx0 + max(14, min(rect.w - 28, int(rect.w * 0.25)))
+
+    if is_top:
+        tip_x = tx + 16 if is_right else tx - 2
+        tail_pts = [(tx, body_t + 1), (tx + 14, body_t + 1), (tip_x, by0)]
+    else:
+        tip_x = tx + 16 if is_right else tx - 2
+        tail_pts = [(tx, body_b - 1), (tx + 14, body_b - 1), (tip_x, by1)]
     draw.polygon(tail_pts, fill=fill_col)
     draw.line([tail_pts[0], tail_pts[2], tail_pts[1]], fill=outline_col, width=max(2, width))
 
     if text.strip():
         font = load_pil_font(font_size, bold=bold)
-        draw.multiline_text((bx0 + 10, by0 + 8), text.strip(), fill=(248, 250, 252, 255), font=font, spacing=3)
+        draw.multiline_text((bx0 + 10, body_t + 8), text.strip(), fill=(248, 250, 252, 255), font=font, spacing=3)
 
     return Image.alpha_composite(base, overlay).convert("RGB")
 
@@ -272,6 +287,7 @@ def _draw_mosaic_brush_pil(
     points: list[tuple[int, int]],
     width: int,
     intensity: int,
+    mode: str = "mosaic",
 ) -> Image.Image:
     if len(points) < 2:
         return img
@@ -288,7 +304,7 @@ def _draw_mosaic_brush_pil(
     if r.w <= 2 or r.h <= 2:
         return img
 
-    redacted = apply_redaction(img, r, mode="mosaic", intensity=intensity)
+    redacted = apply_redaction(img, r, mode=mode or "mosaic", intensity=intensity)
     mask = Image.new("L", img.size, 0)
     mdraw = ImageDraw.Draw(mask)
     mdraw.line(points, fill=255, width=brush_w, joint="curve")
@@ -533,6 +549,8 @@ class AnnotationDocument:
         font_size: int | None = None,
         intensity: int | None = None,
         outline: bool | None = None,
+        brush_mode: str | None = None,
+        tail_dir: str | None = None,
     ) -> bool:
         if not (0 <= index < len(self.items)):
             return False
@@ -554,6 +572,12 @@ class AnnotationDocument:
             changed = True
         if outline is not None and outline != cur.outline:
             it.outline = bool(outline)
+            changed = True
+        if brush_mode is not None and brush_mode != cur.brush_mode:
+            it.brush_mode = str(brush_mode)
+            changed = True
+        if tail_dir is not None and tail_dir != cur.tail_dir:
+            it.tail_dir = str(tail_dir)
             changed = True
         if changed:
             self._push_state(nxt)
@@ -639,8 +663,26 @@ class AnnotationDocument:
         self._push_state(nxt)
 
     def crop(self, rel_rect: Rect) -> bool:
-        """Non-destructively crop active canvas to `rel_rect`."""
+        """Non-destructively crop active canvas to `rel_rect`, accounting for canvas_pad (#29)."""
         cur = self.crop_box
+        cpad = max(0, int(self.state.canvas_pad))
+        if cpad > 0:
+            ix0 = max(0, min(cur.w, rel_rect.x - cpad))
+            iy0 = max(0, min(cur.h, rel_rect.y - cpad))
+            ix1 = max(0, min(cur.w, rel_rect.right - cpad))
+            iy1 = max(0, min(cur.h, rel_rect.bottom - cpad))
+            if ix1 - ix0 < 8 or iy1 - iy0 < 8:
+                return False
+            nxt = self._clone_state()
+            nxt.crop_box = Rect(cur.x + ix0, cur.y + iy0, ix1 - ix0, iy1 - iy0)
+            nxt.canvas_pad = 0
+            shift_x = cpad + ix0
+            shift_y = cpad + iy0
+            for it in nxt.items:
+                it.translate(-shift_x, -shift_y)
+            self._push_state(nxt)
+            return True
+
         nx = max(cur.x, cur.x + rel_rect.x)
         ny = max(cur.y, cur.y + rel_rect.y)
         nr = min(cur.right, cur.x + rel_rect.right)
@@ -841,12 +883,12 @@ class AnnotationDocument:
             sharpness=float(self._effective("sharpness")),
         )
 
-        # 1. Privacy redactions (rectangles & freehand mosaic brush)
+        # 1. Privacy redactions (rectangles & freehand mosaic/blur/black brush)
         for item in self.items:
             if item.kind in ("mosaic", "blur", "black"):
                 out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
             elif item.kind == "mosaic_brush" and item.points:
-                out = _draw_mosaic_brush_pil(out, item.points, item.width, item.intensity)
+                out = _draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
 
         # 2. Spotlights combined
         spotlights = [item.bounds() for item in self.items if item.kind == "spotlight"]
@@ -882,6 +924,7 @@ class AnnotationDocument:
                     width=item.width,
                     font_size=item.font_size,
                     bold=item.bold,
+                    tail_dir=item.tail_dir,
                 )
             elif item.kind == "rect_text":
                 b = item.bounds()
