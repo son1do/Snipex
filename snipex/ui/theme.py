@@ -137,8 +137,9 @@ QFrame#editorToolbar {{
     border-bottom: 1px solid {p["border_soft"]};
 }}
 QFrame#editorToolbar QPushButton {{
-    padding: 4px 6px;
-    font-size: 11.5px;
+    min-width: 0px;
+    padding: 3px 5px;
+    font-size: 11px;
     border-radius: 7px;
     border-bottom: 2px solid transparent;
 }}
@@ -411,8 +412,10 @@ def enable_clear_window(widget: QWidget, mode: str = "acrylic") -> None:
         widget.setWindowOpacity(0.92)
         try:
             from ..win32_utils import apply_glass_backdrop
+            from .icons import get_default_icon_color
 
-            apply_glass_backdrop(int(widget.winId()), mode=mode)
+            is_dark = get_default_icon_color() != "#1e293b"
+            apply_glass_backdrop(int(widget.winId()), mode=mode, dark=is_dark)
         except Exception:
             pass
 

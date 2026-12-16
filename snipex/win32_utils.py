@@ -150,16 +150,16 @@ def enable_dpi_awareness() -> None:
         pass
 
 
-def apply_glass_backdrop(hwnd: int, mode: str = "acrylic") -> bool:
+def apply_glass_backdrop(hwnd: int, mode: str = "acrylic", dark: bool = True) -> bool:
     """Apply Windows 11 DWM Acrylic / Mica backdrop and rounded corners to a top-level HWND."""
     if not hwnd:
         return False
     try:
         dwmapi = ctypes.windll.dwmapi
-        # Dark titlebar / immersive dark mode (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)
-        dark = ctypes.c_int(1)
+        # Match OS titlebar dark/light mode to active app tone (DWMWA_USE_IMMERSIVE_DARK_MODE = 20)
+        dark_val = ctypes.c_int(1 if dark else 0)
         dwmapi.DwmSetWindowAttribute(
-            wintypes.HWND(hwnd), 20, ctypes.byref(dark), ctypes.sizeof(dark)
+            wintypes.HWND(hwnd), 20, ctypes.byref(dark_val), ctypes.sizeof(dark_val)
         )
         # Rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2)
         corner = ctypes.c_int(2)

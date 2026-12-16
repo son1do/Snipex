@@ -105,6 +105,10 @@ _SVG_PATHS: dict[str, str] = {
     "flip_v": '<path d="M3 12h18M7 8l5-5 5 5H7zM7 16l5 5 5-5H7z"/>',
     "folder": '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
     "history": '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+    "ellipse": '<ellipse cx="12" cy="12" rx="8.5" ry="6"/>',
+    "callout": '<path d="M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6l-4 4v-4H6a2 2 0 0 1-2-2z"/>',
+    "mosaic_brush": '<path d="M4 18c2-4 5-6 8-6s4-3 8-6"/><rect x="4" y="4" width="4" height="4" fill="currentColor"/><rect x="9" y="4" width="4" height="4"/>',
+    "expand": '<path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>',
 }
 
 _ICON_CACHE: dict[tuple[str, str, int], QIcon] = {}

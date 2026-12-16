@@ -8,6 +8,11 @@ from pathlib import Path
 from PIL import Image
 
 INVALID_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
+_WIN_RESERVED_NAMES = frozenset(
+    {"CON", "PRN", "AUX", "NUL"}
+    | {f"COM{i}" for i in range(1, 10)}
+    | {f"LPT{i}" for i in range(1, 10)}
+)
 
 
 def sanitize_filename_part(text: str, max_len: int = 40) -> str:
@@ -16,7 +21,10 @@ def sanitize_filename_part(text: str, max_len: int = 40) -> str:
     cleaned = re.sub(r"_+", "_", cleaned).strip("._")
     if not cleaned:
         return "Capture"
-    return cleaned[:max_len]
+    cleaned = cleaned[:max_len]
+    if cleaned.upper() in _WIN_RESERVED_NAMES:
+        cleaned = f"{cleaned}_"
+    return cleaned
 
 
 def generate_filename(
@@ -27,11 +35,15 @@ def generate_filename(
 ) -> str:
     now = dt or datetime.datetime.now()
     safe_app = sanitize_filename_part(app_name)
-    stem = pattern.format(
-        date=now.strftime("%Y-%m-%d"),
-        time=now.strftime("%H%M%S"),
-        app=safe_app,
-    )
+    fmt_args = {
+        "date": now.strftime("%Y-%m-%d"),
+        "time": now.strftime("%H%M%S"),
+        "app": safe_app,
+    }
+    try:
+        stem = (pattern or "{date}_{time}_{app}").format(**fmt_args)
+    except (KeyError, ValueError, IndexError):
+        stem = "{date}_{time}_{app}".format(**fmt_args)
     stem = sanitize_filename_part(stem, max_len=120)
     clean_ext = ext.lstrip(".").lower() or "png"
     return f"{stem}.{clean_ext}"

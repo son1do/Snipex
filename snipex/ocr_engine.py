@@ -132,16 +132,21 @@ async def _recognize_winrt_async(img: Image.Image, lang_tag: str | None = None) 
     return OcrResult(full_text=full_text, lines=lines, language=used_lang)
 
 
-def run_ocr(img: Image.Image, lang_tag: str | None = None) -> OcrResult:
-    """Run local Windows.Media.Ocr synchronously and return structured OcrResult."""
-    if img.width < 4 or img.height < 4:
-        return OcrResult(full_text="", error="画像が小さすぎます。")
-    # Upscale very small crops slightly for better OCR accuracy
+MAX_OCR_CHUNK_DIM = 3600
+
+
+def _run_ocr_single(img: Image.Image, lang_tag: str | None = None) -> OcrResult:
+    """Run local Windows.Media.Ocr synchronously on a single image within dimension limits."""
     scale = 1.0
     work_img = img
     if img.width < 120 or img.height < 40:
         scale = 2.0
         work_img = img.resize((img.width * 2, img.height * 2), Image.Resampling.LANCZOS)
+    elif max(img.width, img.height) > MAX_OCR_CHUNK_DIM:
+        scale = MAX_OCR_CHUNK_DIM / float(max(img.width, img.height))
+        nw = max(4, int(round(img.width * scale)))
+        nh = max(4, int(round(img.height * scale)))
+        work_img = img.resize((nw, nh), Image.Resampling.LANCZOS)
 
     try:
         loop = asyncio.new_event_loop()
@@ -178,6 +183,59 @@ def run_ocr(img: Image.Image, lang_tag: str | None = None) -> OcrResult:
         res.lines = scaled_lines
 
     return res
+
+
+def run_ocr(img: Image.Image, lang_tag: str | None = None) -> OcrResult:
+    """Run local Windows.Media.Ocr synchronously, automatically chunking tall scroll captures."""
+    if img.width < 4 or img.height < 4:
+        return OcrResult(full_text="", error="画像が小さすぎます。")
+
+    if img.height <= MAX_OCR_CHUNK_DIM:
+        return _run_ocr_single(img, lang_tag=lang_tag)
+
+    # Split tall scroll images into overlapping vertical chunks so Windows OCR never hits dimension limits
+    chunk_h = MAX_OCR_CHUNK_DIM
+    overlap = 80
+    all_lines: list[OcrLine] = []
+    used_lang = ""
+    y0 = 0
+    while y0 < img.height:
+        y1 = min(img.height, y0 + chunk_h)
+        chunk = img.crop((0, y0, img.width, y1))
+        part = _run_ocr_single(chunk, lang_tag=lang_tag)
+        if part.error and not all_lines:
+            return part
+        if part.language and not used_lang:
+            used_lang = part.language
+        for ln in part.lines:
+            shifted_y = ln.y + y0
+            # Skip duplicate lines already captured in the previous chunk's overlap band
+            if y0 > 0 and any(
+                abs(prev.y - shifted_y) <= 10 and prev.text == ln.text
+                for prev in all_lines[-12:]
+            ):
+                continue
+            shifted_words = [
+                OcrWord(text=w.text, x=w.x, y=w.y + y0, w=w.w, h=w.h)
+                for w in ln.words
+            ]
+            all_lines.append(
+                OcrLine(
+                    text=ln.text,
+                    words=shifted_words,
+                    x=ln.x,
+                    y=shifted_y,
+                    w=ln.w,
+                    h=ln.h,
+                )
+            )
+        if y1 >= img.height:
+            break
+        y0 = y1 - overlap
+
+    all_lines.sort(key=lambda ln: (ln.y, ln.x))
+    full_text = "\n".join(ln.text for ln in all_lines)
+    return OcrResult(full_text=full_text, lines=all_lines, language=used_lang)
 
 
 def extract_table_rows(ocr_result: OcrResult) -> list[list[str]]:

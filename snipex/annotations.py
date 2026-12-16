@@ -66,11 +66,11 @@ class AnnotationItem:
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
     def bounds(self) -> Rect:
-        if self.kind in ("pen", "highlighter") and self.points:
+        if self.kind in ("pen", "highlighter", "mosaic_brush") and self.points:
             xs = [p[0] for p in self.points]
             ys = [p[1] for p in self.points]
-            pad = max(4, self.width)
-            return Rect(min(xs) - pad, min(ys) - pad, max(8, max(xs) - min(xs) + pad * 2), max(8, max(ys) - min(ys) + pad * 2))
+            pad = max(6, self.width * (3 if self.kind == "mosaic_brush" else 1))
+            return Rect(min(xs) - pad, min(ys) - pad, max(12, max(xs) - min(xs) + pad * 2), max(12, max(ys) - min(ys) + pad * 2))
         if self.kind == "text":
             font = load_pil_font(self.font_size, bold=self.bold)
             sample = self.text.strip() or "Text"
@@ -125,8 +125,8 @@ class AnnotationItem:
             self.points = [_xf(px, py) for (px, py) in self.points]
 
     def hit_test(self, px: int, py: int, tolerance: int = 8) -> bool:
-        if self.kind in ("pen", "highlighter") and len(self.points) >= 2:
-            tol = max(tolerance, self.width + 6)
+        if self.kind in ("pen", "highlighter", "mosaic_brush") and len(self.points) >= 2:
+            tol = max(tolerance, self.width * (3 if self.kind == "mosaic_brush" else 1) + 6)
             for i in range(len(self.points) - 1):
                 p0, p1 = self.points[i], self.points[i + 1]
                 if _point_to_segment_dist(px, py, p0[0], p0[1], p1[0], p1[1]) <= tol:
@@ -232,6 +232,72 @@ def _draw_freehand_pil(
     return out
 
 
+def _draw_callout_pil(
+    img: Image.Image,
+    rect: Rect,
+    text: str,
+    border_rgb: tuple[int, int, int],
+    width: int = 3,
+    font_size: int = 18,
+    bold: bool = True,
+) -> Image.Image:
+    base = img.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+
+    bx0, by0, bx1, by1 = rect.x, rect.y, rect.right, rect.bottom
+    tail_h = max(10, min(22, int(rect.h * 0.25)))
+    body_b = max(by0 + 20, by1 - tail_h)
+    rad = max(6, min(14, (body_b - by0) // 4))
+
+    # Speech bubble body + downward pointer tail
+    fill_col = (15, 23, 42, 224)
+    outline_col = (*border_rgb, 255)
+    draw.rounded_rectangle((bx0, by0, bx1, body_b), radius=rad, fill=fill_col, outline=outline_col, width=max(2, width))
+
+    tx = bx0 + max(14, min(rect.w - 24, int(rect.w * 0.25)))
+    tail_pts = [(tx, body_b - 1), (tx + 14, body_b - 1), (tx - 2, by1)]
+    draw.polygon(tail_pts, fill=fill_col)
+    draw.line([tail_pts[0], tail_pts[2], tail_pts[1]], fill=outline_col, width=max(2, width))
+
+    if text.strip():
+        font = load_pil_font(font_size, bold=bold)
+        draw.multiline_text((bx0 + 10, by0 + 8), text.strip(), fill=(248, 250, 252, 255), font=font, spacing=3)
+
+    return Image.alpha_composite(base, overlay).convert("RGB")
+
+
+def _draw_mosaic_brush_pil(
+    img: Image.Image,
+    points: list[tuple[int, int]],
+    width: int,
+    intensity: int,
+) -> Image.Image:
+    if len(points) < 2:
+        return img
+    xs = [p[0] for p in points]
+    ys = [p[1] for p in points]
+    brush_w = max(14, width * 5)
+    pad = brush_w // 2 + 4
+    r = Rect(
+        max(0, min(xs) - pad),
+        max(0, min(ys) - pad),
+        min(img.width, max(xs) + pad) - max(0, min(xs) - pad),
+        min(img.height, max(ys) + pad) - max(0, min(ys) - pad),
+    )
+    if r.w <= 2 or r.h <= 2:
+        return img
+
+    redacted = apply_redaction(img, r, mode="mosaic", intensity=intensity)
+    mask = Image.new("L", img.size, 0)
+    mdraw = ImageDraw.Draw(mask)
+    mdraw.line(points, fill=255, width=brush_w, joint="curve")
+    rad = brush_w // 2
+    for px, py in (points[0], points[-1]):
+        mdraw.ellipse((px - rad, py - rad, px + rad, py + rad), fill=255)
+    return Image.composite(redacted, img, mask)
+
+
 def _draw_watermark_pil(img: Image.Image, text: str) -> Image.Image:
     clean = (text or "").strip()
     if not clean:
@@ -283,6 +349,7 @@ class _DocState:
     frame_preset: str
     crop_box: Rect | None = None
     transforms: list[str] = field(default_factory=list)  # ordered "rot_cw"|"rot_ccw"|"flip_h"|"flip_v"
+    canvas_pad: int = 0
     watermark_enabled: bool = False
     watermark_text: str = ""
     frame_custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None
@@ -368,6 +435,13 @@ class AnnotationDocument:
                 img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
             elif op == "flip_v":
                 img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        cpad = max(0, int(self.state.canvas_pad))
+        if cpad > 0:
+            # Sample corner pixel as subtle matching canvas fill
+            bg_rgb = img.getpixel((0, 0))
+            expanded = Image.new("RGB", (img.width + cpad * 2, img.height + cpad * 2), bg_rgb)
+            expanded.paste(img, (cpad, cpad))
+            img = expanded
         return img
 
     @property
@@ -397,6 +471,7 @@ class AnnotationDocument:
             or s.frame_enabled
             or s.crop_box is not None
             or bool(s.transforms)
+            or s.canvas_pad > 0
             or s.watermark_enabled
             or enhanced
         )
@@ -544,6 +619,15 @@ class AnnotationDocument:
 
     def toggle_flip_v(self) -> None:
         self._apply_geometric_transform("flip_v")
+
+    def expand_canvas(self, pad_delta: int = 40) -> None:
+        """Non-destructively expand canvas margins on all 4 sides and shift annotations accordingly."""
+        delta = max(8, int(pad_delta))
+        nxt = self._clone_state()
+        nxt.canvas_pad += delta
+        for it in nxt.items:
+            it.translate(delta, delta)
+        self._push_state(nxt)
 
     def set_watermark(self, enabled: bool, text: str | None = None) -> None:
         target_text = self.state.watermark_text if text is None else text
@@ -757,10 +841,12 @@ class AnnotationDocument:
             sharpness=float(self._effective("sharpness")),
         )
 
-        # 1. Privacy redactions
+        # 1. Privacy redactions (rectangles & freehand mosaic brush)
         for item in self.items:
             if item.kind in ("mosaic", "blur", "black"):
                 out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
+            elif item.kind == "mosaic_brush" and item.points:
+                out = _draw_mosaic_brush_pil(out, item.points, item.width, item.intensity)
 
         # 2. Spotlights combined
         spotlights = [item.bounds() for item in self.items if item.kind == "spotlight"]
@@ -783,6 +869,20 @@ class AnnotationDocument:
                 b = item.bounds()
                 draw = ImageDraw.Draw(out)
                 draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
+            elif item.kind == "ellipse":
+                b = item.bounds()
+                draw = ImageDraw.Draw(out)
+                draw.ellipse((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
+            elif item.kind == "callout":
+                out = _draw_callout_pil(
+                    out,
+                    item.bounds(),
+                    item.text,
+                    rgb,
+                    width=item.width,
+                    font_size=item.font_size,
+                    bold=item.bold,
+                )
             elif item.kind == "rect_text":
                 b = item.bounds()
                 draw = ImageDraw.Draw(out)
