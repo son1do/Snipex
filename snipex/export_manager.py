@@ -110,6 +110,32 @@ def compress_and_resize(
     return data, work, actual_ext
 
 
+def resolve_unique_output_path(
+    save_dir: str | Path,
+    pattern: str = "{date}_{time}_{app}",
+    app_name: str = "Desktop",
+    ext: str = "png",
+    subfolder_mode: str = "none",
+) -> Path:
+    """Resolve output directory (with optional subfolder_mode) and unique non-colliding filename."""
+    out_dir = Path(save_dir)
+    if subfolder_mode == "monthly":
+        out_dir = out_dir / datetime.datetime.now().strftime("%Y-%m")
+    elif subfolder_mode == "app":
+        out_dir = out_dir / sanitize_filename_part(app_name)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    clean_ext = ext.lstrip(".").lower() or "png"
+    fname = generate_filename(pattern=pattern, app_name=app_name, ext=clean_ext)
+    out_path = out_dir / fname
+    base_stem = out_path.stem
+    counter = 1
+    while out_path.exists():
+        out_path = out_dir / f"{base_stem}_{counter}.{clean_ext}"
+        counter += 1
+    return out_path
+
+
 def save_image_auto(
     img: Image.Image,
     save_dir: str | Path,
@@ -119,13 +145,6 @@ def save_image_auto(
     subfolder_mode: str = "none",
 ) -> tuple[Path, bytes]:
     """Save image using auto-naming rule, optional subfolder mode, and compression preset."""
-    out_dir = Path(save_dir)
-    if subfolder_mode == "monthly":
-        out_dir = out_dir / datetime.datetime.now().strftime("%Y-%m")
-    elif subfolder_mode == "app":
-        out_dir = out_dir / sanitize_filename_part(app_name)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     if preset:
         data, _resized, ext = compress_and_resize(
             img,
@@ -137,13 +156,12 @@ def save_image_auto(
     else:
         data, ext = encode_image(img, "png")
 
-    fname = generate_filename(pattern=pattern, app_name=app_name, ext=ext)
-    out_path = out_dir / fname
-    base_stem = out_path.stem
-    counter = 1
-    while out_path.exists():
-        out_path = out_dir / f"{base_stem}_{counter}.{ext}"
-        counter += 1
-
+    out_path = resolve_unique_output_path(
+        save_dir=save_dir,
+        pattern=pattern,
+        app_name=app_name,
+        ext=ext,
+        subfolder_mode=subfolder_mode,
+    )
     out_path.write_bytes(data)
     return out_path, data

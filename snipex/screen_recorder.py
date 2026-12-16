@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from .capture_engine import capture_region
-from .export_manager import generate_filename, resize_long_edge, sanitize_filename_part
+from .export_manager import resize_long_edge, resolve_unique_output_path
 from .win32_utils import Rect
 
 
@@ -72,13 +72,6 @@ def save_animation(
     if not frames:
         raise ValueError("録画フレームがありません。")
 
-    out_dir = Path(save_dir)
-    if subfolder_mode == "monthly":
-        out_dir = out_dir / datetime.now().strftime("%Y-%m")
-    elif subfolder_mode == "app":
-        out_dir = out_dir / sanitize_filename_part(app_name)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
     fmt_low = fmt.lower().lstrip(".")
     if fmt_low == "mp4":
         ext = "mp4"
@@ -86,13 +79,13 @@ def save_animation(
         ext = "gif"
     else:
         ext = "webp"
-    fname = generate_filename(pattern=pattern, app_name=app_name, ext=ext)
-    out_path = out_dir / fname
-    base_stem = out_path.stem
-    counter = 1
-    while out_path.exists():
-        out_path = out_dir / f"{base_stem}_{counter}.{ext}"
-        counter += 1
+    out_path = resolve_unique_output_path(
+        save_dir=save_dir,
+        pattern=pattern,
+        app_name=app_name,
+        ext=ext,
+        subfolder_mode=subfolder_mode,
+    )
 
     processed = [
         (f if f.mode == "RGB" else f.convert("RGB"))

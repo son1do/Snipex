@@ -7,7 +7,7 @@ import os
 import time
 from dataclasses import dataclass
 
-from .win32_utils import Rect, get_virtual_screen_rect
+from .win32_utils import Rect, get_virtual_screen_rect, is_window_cloaked
 
 user32 = ctypes.windll.user32
 dwmapi = ctypes.windll.dwmapi
@@ -89,17 +89,7 @@ class UIElementSnapshot:
 
 
 def _is_window_cloaked(hwnd: int) -> bool:
-    cloaked = wintypes.DWORD(0)
-    try:
-        hr = dwmapi.DwmGetWindowAttribute(
-            wintypes.HWND(hwnd),
-            wintypes.DWORD(DWMWA_CLOAKED),
-            ctypes.byref(cloaked),
-            ctypes.sizeof(cloaked),
-        )
-        return hr == 0 and cloaked.value != 0
-    except Exception:
-        return False
+    return is_window_cloaked(hwnd)
 
 
 def _is_transparent_ghost_window(hwnd: int) -> bool:

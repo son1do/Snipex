@@ -289,6 +289,23 @@ def _get_hwnd_process_name(hwnd: int) -> str:
     return ""
 
 
+def is_window_cloaked(hwnd: int) -> bool:
+    """Return True if a top-level window is cloaked (hidden UWP / other virtual desktop)."""
+    if not hwnd:
+        return False
+    try:
+        cloaked = wintypes.DWORD(0)
+        hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
+            wintypes.HWND(hwnd),
+            wintypes.DWORD(14),  # DWMWA_CLOAKED
+            ctypes.byref(cloaked),
+            ctypes.sizeof(cloaked),
+        )
+        return hr == 0 and cloaked.value != 0
+    except Exception:
+        return False
+
+
 def get_window_info_at_point(x: int, y: int, exclude_pids: set[int] | None = None) -> tuple[str, str]:
     """Return (window_title, process_name) for the top-level window under physical point (x, y)."""
     exclude = exclude_pids or set()
@@ -315,16 +332,8 @@ def get_window_info_at_point(x: int, y: int, exclude_pids: set[int] | None = Non
         user32.GetWindowThreadProcessId(h, ctypes.byref(pid))
         if pid.value in exclude:
             return True
-        # Skip Windows 10/11 cloaked (hidden UWP / other virtual desktop) windows (#31)
-        try:
-            cloaked = wintypes.DWORD(0)
-            hr = ctypes.windll.dwmapi.DwmGetWindowAttribute(
-                wintypes.HWND(h), wintypes.DWORD(14), ctypes.byref(cloaked), ctypes.sizeof(cloaked)
-            )
-            if hr == 0 and cloaked.value != 0:
-                return True
-        except Exception:
-            pass
+        if is_window_cloaked(h):
+            return True
         r = wintypes.RECT()
         if user32.GetWindowRect(h, ctypes.byref(r)):
             if r.left <= x < r.right and r.top <= y < r.bottom:
