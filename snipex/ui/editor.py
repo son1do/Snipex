@@ -27,11 +27,13 @@ from PySide6.QtGui import (
     QColor,
     QDragEnterEvent,
     QDropEvent,
+    QIcon,
     QKeyEvent,
     QKeySequence,
     QMouseEvent,
     QPainter,
     QPen,
+    QPixmap,
     QShortcut,
     QWheelEvent,
 )
@@ -69,7 +71,7 @@ from PySide6.QtWidgets import (
 from ..annotations import AnnotationDocument, AnnotationItem, load_pil_font
 from ..config import ConfigManager
 from ..export_manager import compress_and_resize, save_image_auto
-from ..image_effects import GRADIENT_PRESETS
+from ..image_effects import GRADIENT_PRESETS, extract_dominant_colors
 from ..ocr_engine import (
     OcrResult,
     extract_table_rows,
@@ -868,6 +870,7 @@ class EditorWindow(QMainWindow):
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
         self.crop_aspect_ratio: float | None = None
         self._last_saved_path: Path | None = None
+        self._comparing_original = False
 
         self._ocr_thread: QThread | None = None
         self._ocr_worker: _OcrWorker | None = None
@@ -1059,11 +1062,6 @@ class EditorWindow(QMainWindow):
         # Top drawing toolbar (QFrame + QHBoxLayout so all buttons stay expanded with no '...' overflow)
         tb = QFrame()
         tb.setObjectName("editorToolbar")
-        tb.setStyleSheet(
-            "QFrame#editorToolbar { background-color: rgba(255, 255, 255, 8); "
-            "border-bottom: 1px solid rgba(148, 163, 184, 52); }"
-            "QFrame#editorToolbar QPushButton { padding: 4px 6px; font-size: 11.5px; border-radius: 7px; }"
-        )
         tb_lay = QHBoxLayout(tb)
         tb_lay.setContentsMargins(6, 5, 6, 5)
         tb_lay.setSpacing(3)
@@ -1122,6 +1120,13 @@ class EditorWindow(QMainWindow):
         _icon_btn("undo", "元に戻す (Ctrl+Z)", self.undo)
         _icon_btn("redo", "やり直し (Ctrl+Y)", self.redo)
 
+        self.btn_compare = QPushButton("比較")
+        self.btn_compare.setFixedHeight(28)
+        self.btn_compare.setToolTip("押している間だけ加工前の元画像を表示 (\\ キー長押しでも可)")
+        self.btn_compare.pressed.connect(lambda: self._set_compare_original(True))
+        self.btn_compare.released.connect(lambda: self._set_compare_original(False))
+        tb_lay.addWidget(self.btn_compare)
+
         tb_lay.addStretch()
 
         self.btn_toggle_panel = QPushButton("パネル")
@@ -1138,12 +1143,9 @@ class EditorWindow(QMainWindow):
         root_v.addWidget(tb)
 
         preset_bar = QLabel(
-            "  [1-5]プリセット  |  ホイール:縦スクロール  Ctrl+ホイール:拡大縮小  中ドラッグ/Space+ドラッグ:パン  Ctrl+D:複製  Del:削除  画像D&D対応"
+            "  [1-5]プリセット  |  \\長押し:元画像比較  Ctrl+ホイール:拡大縮小  中ドラッグ/Space+ドラッグ:パン  Ctrl+D:複製  Del:削除  画像D&D対応"
         )
-        preset_bar.setStyleSheet(
-            "background-color: rgba(255, 255, 255, 8); color: #bae6fd; "
-            "border-bottom: 1px solid rgba(255, 255, 255, 24); padding: 4px 10px; font-size: 11px;"
-        )
+        preset_bar.setObjectName("presetBar")
         root_v.addWidget(preset_bar)
 
         body_h = QHBoxLayout()
@@ -1166,19 +1168,15 @@ class EditorWindow(QMainWindow):
         # Interactive crop confirmation bar (shown only while crop tool is active)
         self.crop_bar = QFrame()
         self.crop_bar.setObjectName("cropConfirmBar")
-        self.crop_bar.setStyleSheet(
-            "QFrame#cropConfirmBar { background-color: rgba(15, 23, 42, 225); "
-            "border-top: 1px solid rgba(56, 189, 248, 130); }"
-        )
         cbar_lay = QHBoxLayout(self.crop_bar)
         cbar_lay.setContentsMargins(12, 6, 12, 6)
         cbar_lay.setSpacing(8)
         cbar_lbl = QLabel("四隅・辺をドラッグして調整（ダブルクリック / Enter で確定）")
-        cbar_lbl.setStyleSheet("color: #e0f2fe; font-size: 12px; border: none; background: transparent;")
+        cbar_lbl.setStyleSheet("font-size: 12px; border: none; background: transparent;")
         cbar_lay.addWidget(cbar_lbl, 1)
 
         aspect_lbl = QLabel("比率:")
-        aspect_lbl.setStyleSheet("color: #bae6fd; font-size: 11px; border: none; background: transparent;")
+        aspect_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
         cbar_lay.addWidget(aspect_lbl)
         self.crop_aspect_combo = QComboBox()
         self.crop_aspect_combo.setFixedWidth(92)
@@ -1213,22 +1211,13 @@ class EditorWindow(QMainWindow):
 
         self._status_bar = QStatusBar()
         self._status_bar.setSizeGripEnabled(False)
-        self._status_bar.setStyleSheet(
-            "QStatusBar { background-color: rgba(15, 23, 42, 160); border-top: 1px solid rgba(148, 163, 184, 52); padding: 2px 8px; }"
-            "QStatusBar::item { border: none; }"
-        )
-        chip_css = (
-            "QLabel { background-color: rgba(255, 255, 255, 16); color: #e2e8f0; "
-            "border: 1px solid rgba(255, 255, 255, 34); border-radius: 9px; "
-            "padding: 2px 9px; font-size: 11px; margin-right: 4px; }"
-        )
         self._chip_size = QLabel("")
         self._chip_zoom = QLabel("")
         self._chip_tool = QLabel("")
         self._chip_annot = QLabel("")
         self._chip_hist = QLabel("")
         for chip in (self._chip_size, self._chip_zoom, self._chip_tool, self._chip_annot, self._chip_hist):
-            chip.setStyleSheet(chip_css)
+            chip.setObjectName("statusChip")
             self._status_bar.addPermanentWidget(chip)
         root_v.addWidget(self._status_bar)
 
@@ -1243,18 +1232,15 @@ class EditorWindow(QMainWindow):
     def _build_zoom_pill(self, parent: QWidget) -> QFrame:
         pill = QFrame(parent)
         pill.setObjectName("zoomPill")
-        pill.setStyleSheet(
-            "QFrame#zoomPill { background-color: rgba(15, 23, 42, 175); "
-            "border: 1px solid rgba(224, 242, 254, 110); border-radius: 16px; }"
-        )
         lay = QHBoxLayout(pill)
         lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(4)
 
         b_out = QPushButton("")
-        b_out.setIcon(svg_icon("zoom_out", "#e2e8f0", 14))
+        b_out.setIcon(svg_icon("zoom_out", None, 14))
         b_out.setFixedSize(26, 24)
         b_out.clicked.connect(lambda: self.canvas.set_zoom(self.canvas.zoom / 1.15))
+        self._themed_icon_buttons.append((b_out, "zoom_out"))
 
         self.zoom_pct_btn = QPushButton("100%")
         self.zoom_pct_btn.setFixedHeight(24)
@@ -1262,9 +1248,10 @@ class EditorWindow(QMainWindow):
         self.zoom_pct_btn.clicked.connect(lambda: self.canvas.set_zoom(1.0))
 
         b_in = QPushButton("")
-        b_in.setIcon(svg_icon("zoom_in", "#e2e8f0", 14))
+        b_in.setIcon(svg_icon("zoom_in", None, 14))
         b_in.setFixedSize(26, 24)
         b_in.clicked.connect(lambda: self.canvas.set_zoom(self.canvas.zoom * 1.15))
+        self._themed_icon_buttons.append((b_in, "zoom_in"))
 
         b_fit = QPushButton("Fit")
         b_fit.setFixedHeight(24)
@@ -1296,14 +1283,11 @@ class EditorWindow(QMainWindow):
 
     def _build_inspector_panel(self) -> QWidget:
         scroll = QScrollArea()
+        scroll.setObjectName("inspectorScroll")
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
         scroll.setFixedWidth(296)
-        scroll.setStyleSheet(
-            "QScrollArea { background-color: rgba(255, 255, 255, 8); "
-            "border-left: 1px solid rgba(255, 255, 255, 40); }"
-        )
 
         panel = QWidget()
         panel.setStyleSheet("background: transparent;")
@@ -1313,7 +1297,7 @@ class EditorWindow(QMainWindow):
 
         def _sec_title(text: str) -> QLabel:
             lbl = QLabel(text)
-            lbl.setStyleSheet("color: #bae6fd; font-size: 11px; font-weight: 700; border: none; background: transparent;")
+            lbl.setObjectName("sectionTitle")
             return lbl
 
         # 1. Style & live redaction intensity
@@ -1386,8 +1370,39 @@ class EditorWindow(QMainWindow):
         self.text_outline_chk.toggled.connect(self._on_text_outline_toggled)
         lay.addWidget(self.text_outline_chk)
 
-        # 1.5 Non-destructive Image Quality Enhancement (Case C)
-        lay.addWidget(_sec_title("画質補正（非破壊・ワンクリック美画質）"))
+        # 1.5 Non-destructive Image Quality Enhancement & Style Presets (#4)
+        lay.addWidget(_sec_title("加工スタイル・画質補正（非破壊）"))
+        sp_row = QHBoxLayout()
+        sp_row.setSpacing(4)
+        self.style_preset_combo = QComboBox()
+        self.style_preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.style_preset_combo.setMinimumContentsLength(4)
+        self.style_preset_combo.setFixedHeight(26)
+        self._reload_style_presets()
+
+        btn_sp_apply = QPushButton("適用")
+        btn_sp_apply.setFixedSize(36, 26)
+        btn_sp_apply.setStyleSheet("QPushButton { font-size: 11px; padding: 0; }")
+        btn_sp_apply.setToolTip("選択中の加工スタイルを適用")
+        btn_sp_apply.clicked.connect(self._apply_selected_style_preset)
+
+        btn_sp_save = QPushButton("保存")
+        btn_sp_save.setFixedSize(36, 26)
+        btn_sp_save.setStyleSheet("QPushButton { font-size: 11px; padding: 0; }")
+        btn_sp_save.setToolTip("現在の画質補正・フレーム設定をプリセット保存")
+        btn_sp_save.clicked.connect(self._save_current_style_preset)
+
+        btn_sp_del = QPushButton("×")
+        btn_sp_del.setFixedSize(24, 26)
+        btn_sp_del.setStyleSheet("QPushButton { font-size: 11px; padding: 0; }")
+        btn_sp_del.setToolTip("選択中の加工スタイルを削除")
+        btn_sp_del.clicked.connect(self._delete_selected_style_preset)
+
+        sp_row.addWidget(self.style_preset_combo, 1)
+        sp_row.addWidget(btn_sp_apply)
+        sp_row.addWidget(btn_sp_save)
+        sp_row.addWidget(btn_sp_del)
+        lay.addLayout(sp_row)
         enh_top = QHBoxLayout()
         enh_top.setSpacing(5)
         self.btn_auto_enhance = QPushButton("✨ 自動補正")
@@ -1597,6 +1612,14 @@ class EditorWindow(QMainWindow):
         ocr_qr_row.addWidget(btn_qr)
         lay.addLayout(ocr_qr_row)
 
+        # Extracted Dominant Color Palette (#17)
+        lay.addWidget(_sec_title("主要カラーパレット (クリックでコピー)"))
+        self._palette_row = QHBoxLayout()
+        self._palette_row.setSpacing(4)
+        self._palette_buttons: list[QPushButton] = []
+        lay.addLayout(self._palette_row)
+        self._refresh_dominant_palette()
+
         # 4. Export & Compression
         lay.addWidget(_sec_title("圧縮プリセット・出力"))
         self.preset_combo = QComboBox()
@@ -1654,6 +1677,97 @@ class EditorWindow(QMainWindow):
     def _toggle_inspector(self) -> None:
         self.inspector.setVisible(self.btn_toggle_panel.isChecked())
         QTimer.singleShot(0, self._reposition_zoom_pill)
+
+    def _set_compare_original(self, show_orig: bool) -> None:
+        if self._comparing_original == show_orig:
+            return
+        self._comparing_original = show_orig
+        if show_orig:
+            self.canvas.set_image(self.doc.active_base_image)
+            self.statusBar().showMessage("比較中: 加工前の元画像を表示しています", 2000)
+        else:
+            self.canvas.set_image(self._rendered_image)
+            self._update_status()
+
+    def _reload_style_presets(self) -> None:
+        if not hasattr(self, "style_preset_combo"):
+            return
+        cur = self.style_preset_combo.currentData()
+        self.style_preset_combo.blockSignals(True)
+        self.style_preset_combo.clear()
+        presets = self.config.get("editor_style_presets", {}) or {}
+        for key, info in presets.items():
+            self.style_preset_combo.addItem(str(info.get("label", key)), key)
+        idx = self.style_preset_combo.findData(cur)
+        if idx >= 0:
+            self.style_preset_combo.setCurrentIndex(idx)
+        self.style_preset_combo.blockSignals(False)
+
+    def _apply_selected_style_preset(self) -> None:
+        key = self.style_preset_combo.currentData()
+        presets = self.config.get("editor_style_presets", {}) or {}
+        info = presets.get(key)
+        if not isinstance(info, dict):
+            self._toast("適用するスタイルプリセットがありません")
+            return
+        self.doc.apply_style_preset(info)
+        self._refresh_canvas()
+        self._toast(f"加工スタイル適用: {info.get('label', key)}")
+
+    def _save_current_style_preset(self) -> None:
+        name, ok = QInputDialog.getText(self, "加工スタイルを保存", "スタイル名:")
+        if not ok or not name.strip():
+            return
+        label = name.strip()
+        presets = dict(self.config.get("editor_style_presets", {}) or {})
+        slug = f"custom_{int(time.time())}"
+        presets[slug] = self.doc.export_style_preset(label)
+        self.config.set("editor_style_presets", presets)
+        self._reload_style_presets()
+        idx = self.style_preset_combo.findData(slug)
+        if idx >= 0:
+            self.style_preset_combo.setCurrentIndex(idx)
+        self._toast(f"加工スタイルを保存しました: {label}")
+
+    def _delete_selected_style_preset(self) -> None:
+        key = self.style_preset_combo.currentData()
+        if not key:
+            return
+        presets = dict(self.config.get("editor_style_presets", {}) or {})
+        if key in presets:
+            label = presets[key].get("label", key)
+            del presets[key]
+            self.config.set("editor_style_presets", presets)
+            self._reload_style_presets()
+            self._toast(f"加工スタイルを削除しました: {label}")
+
+    def _refresh_dominant_palette(self) -> None:
+        if not hasattr(self, "_palette_row"):
+            return
+        while self._palette_row.count() > 0:
+            it = self._palette_row.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        self._palette_buttons.clear()
+        colors = extract_dominant_colors(self.doc.active_base_image, count=5)
+        for hex_col in colors:
+            btn = QPushButton("")
+            btn.setMinimumWidth(0)
+            btn.setFixedHeight(22)
+            btn.setToolTip(f"{hex_col} をクリックでコピー")
+            btn.setStyleSheet(
+                f"QPushButton {{ background-color: {hex_col}; border: 1px solid rgba(255,255,255,110); "
+                f"border-radius: 6px; padding: 0; }}"
+                f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
+            )
+            btn.clicked.connect(lambda _c=False, h=hex_col: self._copy_palette_hex(h))
+            self._palette_row.addWidget(btn, 1)
+            self._palette_buttons.append(btn)
+
+    def _copy_palette_hex(self, hex_col: str) -> None:
+        QApplication.clipboard().setText(hex_col)
+        self._toast(f"カラーコードをコピーしました: {hex_col}")
 
     def _refresh_canvas_preview(self) -> None:
         self._rendered_image = self.doc.render()
@@ -2028,6 +2142,10 @@ class EditorWindow(QMainWindow):
             self.canvas.setCursor(Qt.CursorShape.OpenHandCursor)
             event.accept()
             return
+        if event.key() == Qt.Key.Key_Backslash and not in_text_input and not event.isAutoRepeat():
+            self._set_compare_original(True)
+            event.accept()
+            return
 
         if not in_text_input:
             if self.active_tool == "crop":
@@ -2067,6 +2185,8 @@ class EditorWindow(QMainWindow):
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self.canvas.space_held = False
             self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+        elif event.key() == Qt.Key.Key_Backslash and not event.isAutoRepeat():
+            self._set_compare_original(False)
         super().keyReleaseEvent(event)
 
     def closeEvent(self, event) -> None:
@@ -2152,15 +2272,41 @@ class EditorWindow(QMainWindow):
             f"border-radius: 8px; border: 1px solid rgba(255,255,255,120);"
         )
 
+    def _apply_stroke_color(self, hex_color: str) -> None:
+        self.stroke_color = hex_color.upper()
+        self.config.set("editor_default_color", self.stroke_color)
+        self._refresh_color_btn()
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, color=self.stroke_color):
+                self._refresh_canvas()
+
     def _pick_color(self) -> None:
+        menu = QMenu(self)
+        quick_colors = [
+            ("レッド", "#FF3B30"),
+            ("オレンジ", "#FF9500"),
+            ("イエロー", "#FFCC00"),
+            ("グリーン", "#34C759"),
+            ("シアン", "#38BDF8"),
+            ("ブルー", "#0A84FF"),
+            ("パープル", "#AF52DE"),
+            ("ホワイト", "#FFFFFF"),
+            ("ブラック", "#0F172A"),
+        ]
+        for label, hex_col in quick_colors:
+            pm = QPixmap(14, 14)
+            pm.fill(QColor(hex_col))
+            act = menu.addAction(QIcon(pm), f"{label} ({hex_col})")
+            act.triggered.connect(lambda _c=False, h=hex_col: self._apply_stroke_color(h))
+        menu.addSeparator()
+        act_custom = menu.addAction("カスタム色を選択...")
+        act_custom.triggered.connect(self._pick_custom_color_dialog)
+        menu.exec(self.color_btn.mapToGlobal(QPoint(0, self.color_btn.height() + 2)))
+
+    def _pick_custom_color_dialog(self) -> None:
         col = QColorDialog.getColor(QColor(self.stroke_color), self, "色を選択")
         if col.isValid():
-            self.stroke_color = col.name().upper()
-            self.config.set("editor_default_color", self.stroke_color)
-            self._refresh_color_btn()
-            if self.selected_item_idx is not None:
-                if self.doc.update_item_style(self.selected_item_idx, color=self.stroke_color):
-                    self._refresh_canvas()
+            self._apply_stroke_color(col.name())
 
     def _update_status(self) -> None:
         img = self.current_image
@@ -2224,7 +2370,12 @@ class EditorWindow(QMainWindow):
         item = self.doc.items[idx]
         text, ok = QInputDialog.getMultiLineText(self, "テキスト編集", "テキスト内容:", item.text)
         if ok:
-            self.doc.update_item_text(idx, text.strip())
+            cleaned = text.strip()
+            if not cleaned and item.kind == "text":
+                self.doc.delete_item(idx)
+                self.selected_item_idx = None
+            else:
+                self.doc.update_item_text(idx, cleaned)
             self._refresh_canvas()
 
     def apply_text_at(self, pos: tuple[int, int]) -> None:
@@ -2434,18 +2585,22 @@ class EditorWindow(QMainWindow):
         preset = presets.get(preset_key, {})
         self.config.set("active_export_preset", preset_key)
 
-        data, resized, ext = compress_and_resize(
-            self.current_image,
-            max_edge=int(preset.get("max_edge", 0)),
-            fmt=str(preset.get("format", "png")),
-            max_mb=float(preset.get("max_mb", 0.0)),
-            quality=int(preset.get("quality", 88)),
-        )
+        try:
+            data, resized, ext = compress_and_resize(
+                self.current_image,
+                max_edge=int(preset.get("max_edge", 0)),
+                fmt=str(preset.get("format", "png")),
+                max_mb=float(preset.get("max_mb", 0.0)),
+                quality=int(preset.get("quality", 88)),
+            )
 
-        tmp_dir = Path(tempfile.gettempdir()) / "SnipexClipboard"
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        tmp_path = tmp_dir / f"snipex_clip_{int(time.time() * 1000)}.{ext}"
-        tmp_path.write_bytes(data)
+            tmp_dir = Path(tempfile.gettempdir()) / "SnipexClipboard"
+            tmp_dir.mkdir(parents=True, exist_ok=True)
+            tmp_path = tmp_dir / f"snipex_clip_{int(time.time() * 1000)}.{ext}"
+            tmp_path.write_bytes(data)
+        except Exception as exc:
+            QMessageBox.warning(self, "圧縮コピーエラー", f"画像の書き出しに失敗しました:\n{exc}")
+            return
 
         try:
             old_files = sorted(tmp_dir.glob("snipex_clip_*.*"), key=lambda p: p.stat().st_mtime, reverse=True)
@@ -2473,14 +2628,18 @@ class EditorWindow(QMainWindow):
             self.config.set("active_export_preset", preset_key)
         presets = self.config.get("export_presets", {})
         preset = presets.get(preset_key)
-        out_path, data = save_image_auto(
-            self.current_image,
-            save_dir=self.config.get("save_dir"),
-            pattern=self.config.get("filename_pattern", "{date}_{time}_{app}"),
-            app_name=self.app_name,
-            preset=preset,
-            subfolder_mode=str(self.config.get("subfolder_mode", "none")),
-        )
+        try:
+            out_path, data = save_image_auto(
+                self.current_image,
+                save_dir=self.config.get("save_dir"),
+                pattern=self.config.get("filename_pattern", "{date}_{time}_{app}"),
+                app_name=self.app_name,
+                preset=preset,
+                subfolder_mode=str(self.config.get("subfolder_mode", "none")),
+            )
+        except Exception as exc:
+            QMessageBox.warning(self, "自動保存エラー", f"ファイルを保存できませんでした:\n{exc}")
+            return
         self._last_saved_path = out_path
         self._dirty_since_export = False
         kb = len(data) / 1024.0
@@ -2497,8 +2656,12 @@ class EditorWindow(QMainWindow):
             return
         p = Path(path_str)
         ext = p.suffix.lstrip(".").lower() or "png"
-        data, _img, _ext = compress_and_resize(self.current_image, fmt=ext, quality=90)
-        p.write_bytes(data)
+        try:
+            data, _img, _ext = compress_and_resize(self.current_image, fmt=ext, quality=90)
+            p.write_bytes(data)
+        except Exception as exc:
+            QMessageBox.warning(self, "保存エラー", f"ファイルを保存できませんでした:\n{exc}")
+            return
         self._last_saved_path = p
         self._dirty_since_export = False
         self._toast(f"保存完了: {p.name}")
