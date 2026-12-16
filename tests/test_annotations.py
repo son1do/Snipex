@@ -1,0 +1,327 @@
+from __future__ import annotations
+
+import numpy as np
+from PIL import Image, ImageDraw
+
+from snipex.annotations import AnnotationDocument, AnnotationItem
+from snipex.image_effects import apply_beautify_frame, apply_spotlight
+from snipex.win32_utils import Rect
+
+
+def test_spotlight_and_beautify_frame():
+    img = Image.new("RGB", (200, 120), (240, 240, 240))
+    spot = apply_spotlight(img, [Rect(50, 30, 60, 40)], dim_alpha=180)
+    # Inside focus stays bright; outside is darkened
+    assert spot.getpixel((80, 50))[0] > 220
+    assert spot.getpixel((10, 10))[0] < 100
+
+    framed = apply_beautify_frame(img, preset_name="Ocean", padding=40)
+    assert framed.width == 200 + 80
+    assert framed.height == 120 + 80
+
+
+def test_annotation_document_vector_ops_and_non_destructive_frame():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (300, 200), (240, 240, 240))
+    doc = AnnotationDocument(base)
+
+    idx = doc.add_item(AnnotationItem(kind="rect", x0=20, y0=20, x1=120, y1=80, color="#FF3B30"))
+    assert doc.hit_test(50, 50) == idx
+
+    doc.move_item(idx, 30, 10)
+    assert doc.items[idx].x0 == 50 and doc.items[idx].y0 == 30
+
+    # Toggle non-destructive frame multiple times -> must never nest or grow repeatedly
+    doc.set_frame(True, "Lavender")
+    r1 = doc.render()
+    doc.set_frame(True, "Ocean")
+    r2 = doc.render()
+    assert r1.size == r2.size == (300 + 96, 200 + 96)
+
+    # Hit-test works with frame padding offset
+    assert doc.hit_test(50 + 48 + 10, 30 + 48 + 10) == idx
+
+    doc.set_frame(False)
+    assert doc.render().size == (300, 200)
+
+    assert doc.delete_item(idx) is True
+    assert len(doc.items) == 0
+
+
+def test_annotation_document_undo_history_limit():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (100, 100), (255, 255, 255))
+    doc = AnnotationDocument(base, max_history=25)
+    for i in range(35):
+        doc.add_item(AnnotationItem(kind="rect", x0=i, y0=i, x1=i + 10, y1=i + 10))
+    assert doc.history_length == 25
+    assert doc.undo() is True
+    assert doc.redo() is True
+
+
+def test_annotation_style_resize_zorder_duplicate_and_text_bounds():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (400, 300), (240, 240, 240))
+    doc = AnnotationDocument(base)
+
+    i0 = doc.add_item(AnnotationItem(kind="rect", x0=10, y0=10, x1=90, y1=70, color="#FF3B30", width=3))
+    i1 = doc.add_item(AnnotationItem(kind="mosaic", x0=40, y0=40, x1=140, y1=110, intensity=10))
+    i2 = doc.add_item(AnnotationItem(kind="text", x0=100, y0=150, x1=100, y1=150, text="日本語テスト"))
+
+    # Exact text bbox measurement should yield sensible positive dimensions
+    tb = doc.items[i2].bounds()
+    assert tb.w > 60 and tb.h >= 16
+
+    # Live style & intensity update
+    assert doc.update_item_style(i0, color="#0A84FF", width=6) is True
+    assert doc.items[i0].color == "#0A84FF" and doc.items[i0].width == 6
+    assert doc.update_item_style(i1, intensity=22) is True
+    assert doc.items[i1].intensity == 22
+
+    # Resize & duplicate & z-order
+    doc.resize_item(i0, 15, 20, 130, 100)
+    assert doc.items[i0].x1 == 130 and doc.items[i0].y1 == 100
+
+    dup_idx = doc.duplicate_item(i0, offset=10)
+    assert dup_idx == 3 and doc.items[dup_idx].x0 == 25
+
+    front_idx = doc.bring_to_front(0)
+    assert front_idx == len(doc.items) - 1
+    back_idx = doc.send_to_back(front_idx)
+    assert back_idx == 0
+
+
+def test_annotation_crop_and_auto_trim():
+    from snipex.annotations import AnnotationDocument
+
+    # White border around a central colored box
+    img = Image.new("RGB", (200, 160), (255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((40, 30, 159, 129), fill=(40, 120, 220))
+
+    doc = AnnotationDocument(img)
+    assert doc.auto_trim_margins(tolerance=10) is True
+    trimmed = doc.render()
+    assert trimmed.size == (120, 100)
+
+    # Non-destructive undo restores full image
+    assert doc.undo() is True
+    assert doc.render().size == (200, 160)
+
+
+def test_freehand_pen_and_highlighter_render_and_hittest():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (240, 180), (255, 255, 255))
+    doc = AnnotationDocument(base)
+
+    pen_pts = [(20, 20), (60, 40), (100, 30)]
+    hl_pts = [(30, 100), (140, 100)]
+    i_pen = doc.add_item(AnnotationItem(kind="pen", x0=20, y0=20, x1=100, y1=40, color="#FF3B30", width=4, points=pen_pts))
+    i_hl = doc.add_item(AnnotationItem(kind="highlighter", x0=30, y0=100, x1=140, y1=100, color="#FFD60A", width=5, points=hl_pts))
+
+    assert doc.hit_test(60, 40) == i_pen
+    assert doc.hit_test(85, 100) == i_hl
+
+    rendered = doc.render()
+    assert rendered.size == (240, 180)
+    # Highlighter pixel should be tinted yellow rather than pure white
+    assert rendered.getpixel((85, 100)) != (255, 255, 255)
+    # Pen pixel should be red-ish
+    pr, pg, pb = rendered.getpixel((60, 40))
+    assert pr > 200 and pg < 120
+
+
+def test_non_destructive_rotate_flip_watermark_and_custom_gradient():
+    from snipex.annotations import AnnotationDocument
+
+    base = Image.new("RGB", (200, 100), (30, 50, 80))
+    doc = AnnotationDocument(base)
+
+    doc.rotate_90(clockwise=True)
+    assert doc.render().size == (100, 200)
+    assert doc.undo() is True
+    assert doc.render().size == (200, 100)
+
+    doc.toggle_flip_h()
+    doc.toggle_flip_v()
+    doc.set_watermark(True, "@SnipexTest")
+    doc.set_frame(True, "Custom", ((10, 20, 30), (200, 100, 50)))
+    out = doc.render()
+    assert out.size == (200 + 96, 100 + 96)
+    # Top-left corner of custom gradient should be close to start color (10, 20, 30)
+    r0, g0, b0 = out.getpixel((0, 0))
+    assert abs(r0 - 10) <= 5 and abs(g0 - 20) <= 5 and abs(b0 - 30) <= 5
+
+
+def test_text_outline_style_update():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (200, 100), (20, 20, 20))
+    doc = AnnotationDocument(base)
+    idx = doc.add_item(AnnotationItem(kind="text", x0=20, y0=20, x1=20, y1=20, text="Hello", font_size=24, outline=True))
+    assert doc.update_item_style(idx, font_size=32, outline=False) is True
+    assert doc.items[idx].font_size == 32
+    assert doc.items[idx].outline is False
+    out = doc.render()
+    assert out.size == (200, 100)
+
+
+def test_non_destructive_image_enhance_and_blur_frame_aspect_fit():
+    from snipex.annotations import AnnotationDocument
+
+    # Low-contrast gradient test image
+    arr = np.linspace(80, 160, 120, dtype=np.uint8)[None, :, None]
+    arr = np.broadcast_to(arr, (80, 120, 3)).copy()
+    base = Image.fromarray(arr, mode="RGB")
+
+    doc = AnnotationDocument(base)
+    assert doc.set_enhance(auto_enhance=True, brightness=1.15, contrast=1.2, saturation=1.1, sharpness=1.4) is True
+    enhanced = doc.render()
+    assert enhanced.size == (120, 80)
+    # Autocontrast + brightness should widen dynamic range compared to original [80..160]
+    earr = np.asarray(enhanced)
+    assert int(earr.max()) - int(earr.min()) > 100
+
+    assert doc.reset_enhance() is True
+    assert doc.is_modified is False
+
+    # Blurred backdrop + 16:9 aspect fit + custom padding/radius/shadow
+    assert doc.set_frame_style(backdrop="blur", padding=30, radius=16, shadow=18, border=True, aspect="16:9", enable_frame=True) is True
+    framed = doc.render()
+    ratio = framed.width / float(framed.height)
+    assert abs(ratio - (16.0 / 9.0)) < 0.03
+    ox, oy = doc.content_offset
+    assert ox >= 30 and oy >= 30
+
+    assert doc.undo() is True
+    assert doc.frame_enabled is False
+
+
+def test_rotate_and_flip_transform_existing_annotation_coords():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (200, 100), (255, 255, 255))
+    doc = AnnotationDocument(base)
+    idx = doc.add_item(AnnotationItem(kind="rect", x0=10, y0=20, x1=50, y1=40, color="#FF3B30"))
+
+    # Rotate 90° clockwise: (w=200, h=100) -> (100, 200)
+    # Point (10,20) -> (79,10), (50,40) -> (59,50) => rect [59..79, 10..50]
+    doc.rotate_90(clockwise=True)
+    it = doc.items[idx]
+    assert (it.x0, it.y0, it.x1, it.y1) == (59, 10, 79, 50)
+    assert doc.render().size == (100, 200)
+
+    # Flip horizontally on (100, 200): x -> 99 - x => [20..40, 10..50]
+    doc.toggle_flip_h()
+    it = doc.items[idx]
+    assert (it.x0, it.y0, it.x1, it.y1) == (20, 10, 40, 50)
+
+    # Undo restores coordinates too
+    assert doc.undo() is True
+    it = doc.items[idx]
+    assert (it.x0, it.y0, it.x1, it.y1) == (59, 10, 79, 50)
+
+
+def test_extract_dominant_colors_and_style_preset():
+    from snipex.annotations import AnnotationDocument
+    from snipex.image_effects import extract_dominant_colors
+
+    img = Image.new("RGB", (100, 100), (255, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((50, 0, 99, 99), fill=(0, 0, 255))
+    colors = extract_dominant_colors(img, count=5)
+    assert len(colors) >= 2
+    assert all(c.startswith("#") and len(c) == 7 for c in colors)
+
+    doc = AnnotationDocument(img)
+    preset = {
+        "label": "TestStyle",
+        "auto_enhance": True,
+        "brightness": 1.1,
+        "frame_enabled": True,
+        "frame_backdrop": "blur",
+        "frame_aspect": "1:1",
+    }
+    doc.apply_style_preset(preset)
+    assert doc.state.auto_enhance is True
+    assert doc.state.frame_backdrop == "blur"
+    exported = doc.export_style_preset("Exported")
+    assert exported["label"] == "Exported" and exported["frame_aspect"] == "1:1"
+
+
+def test_ellipse_callout_mosaic_brush_and_canvas_expand():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (200, 160), (240, 240, 240))
+    draw = ImageDraw.Draw(base)
+    draw.rectangle((40, 40, 120, 100), fill=(30, 80, 200))
+    doc = AnnotationDocument(base)
+
+    doc.add_item(AnnotationItem(kind="ellipse", x0=20, y0=20, x1=100, y1=80, color="#FF3B30", width=3))
+    doc.add_item(AnnotationItem(kind="callout", x0=60, y0=70, x1=180, y1=140, color="#0A84FF", width=2, text="注目!"))
+    doc.add_item(
+        AnnotationItem(
+            kind="mosaic_brush",
+            x0=40,
+            y0=40,
+            x1=120,
+            y1=90,
+            width=4,
+            intensity=12,
+            points=[(45, 50), (80, 65), (115, 85)],
+        )
+    )
+    out = doc.render()
+    assert out.size == (200, 160)
+
+    # Non-destructive canvas expand (+40px all sides) shifts annotations too
+    old_x0 = doc.items[0].x0
+    doc.expand_canvas(40)
+    assert doc.render().size == (280, 240)
+    assert doc.items[0].x0 == old_x0 + 40
+    assert doc.undo() is True
+    assert doc.render().size == (200, 160)
+
+
+def test_expand_canvas_then_crop_keeps_exact_coordinates():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (200, 100), (255, 255, 255))
+    doc = AnnotationDocument(base)
+    idx = doc.add_item(AnnotationItem(kind="rect", x0=20, y0=10, x1=80, y1=50, color="#FF3B30"))
+
+    doc.expand_canvas(40)
+    assert doc.render().size == (280, 180)
+    # Crop back to the original image region inside the expanded canvas: (40, 40, 200, 100)
+    assert doc.crop(Rect(40, 40, 200, 100)) is True
+    assert doc.render().size == (200, 100)
+    it = doc.items[idx]
+    assert (it.x0, it.y0, it.x1, it.y1) == (20, 10, 80, 50)
+
+
+def test_annotation_document_intermediate_render_caches():
+    img = Image.new("RGB", (240, 160), (40, 70, 120))
+    doc = AnnotationDocument(img)
+    doc.set_enhance(brightness=1.15, sharpness=1.3)
+
+    first = doc.render()
+    base_cached_1 = doc._base_cache
+    enh_cached_1 = doc._enh_cache
+    assert base_cached_1 is not None and enh_cached_1 is not None
+
+    # Adding an annotation should reuse both base and enhanced caches without recomputing
+    doc.add_item(AnnotationItem(kind="rect", x0=10, y0=10, x1=80, y1=60))
+    second = doc.render()
+    assert doc._base_cache[0] == base_cached_1[0]
+    assert doc._enh_cache[0] == enh_cached_1[0]
+    assert second.size == first.size
+
+    # Changing enhancement invalidates enhanced cache while preserving base cache
+    doc.set_enhance(brightness=1.25)
+    doc.render()
+    assert doc._base_cache[0] == base_cached_1[0]
+    assert doc._enh_cache[0] != enh_cached_1[0]
