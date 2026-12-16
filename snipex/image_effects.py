@@ -64,6 +64,7 @@ def apply_beautify_frame(
     padding: int = 48,
     corner_radius: int = 14,
     shadow_blur: int = 24,
+    custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None,
 ) -> Image.Image:
     """Wrap image with rounded corners, drop shadow, and gradient background."""
     card = img.convert("RGBA")
@@ -80,7 +81,10 @@ def apply_beautify_frame(
     pad = max(16, int(padding))
     canvas_w = win_w + pad * 2
     canvas_h = win_h + pad * 2
-    c1, c2 = GRADIENT_PRESETS.get(preset_name, GRADIENT_PRESETS["Lavender"])
+    if custom_colors is not None:
+        c1, c2 = custom_colors
+    else:
+        c1, c2 = GRADIENT_PRESETS.get(preset_name, GRADIENT_PRESETS["Lavender"])
     bg = _create_gradient(canvas_w, canvas_h, c1, c2).convert("RGBA")
 
     # Drop shadow layer

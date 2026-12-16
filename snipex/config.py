@@ -25,6 +25,7 @@ def get_default_save_dir() -> str:
 DEFAULT_CONFIG: dict[str, Any] = {
     "save_dir": get_default_save_dir(),
     "filename_pattern": "{date}_{time}_{app}",
+    "subfolder_mode": "none",  # "none" | "monthly" | "app"
     "default_format": "png",
     "last_region": None,  # {"x": int, "y": int, "w": int, "h": int}
     "delay_seconds": 3,
@@ -42,7 +43,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "editor_inspector_open": True,
     "editor_default_color": "#FF3B30",
     "editor_default_width": 4,
+    "editor_default_font_size": 20,
+    "editor_text_outline": True,
     "editor_default_intensity": 12,
+    "watermark_text": "@Snipex",
+    "custom_gradient_colors": ["#0EA5E9", "#8B5CF6"],
     "window_geometries": {},
     "ng_words": ["password", "secret", "token", "社内秘", "社外秘"],
     "redact_mode": "mosaic",  # "mosaic" | "blur" | "black"

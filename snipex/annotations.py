@@ -44,7 +44,8 @@ def hex_to_rgb(color_hex: str) -> tuple[int, int, int]:
 
 @dataclass
 class AnnotationItem:
-    kind: str  # "arrow" | "rect" | "rect_text" | "text" | "mosaic" | "blur" | "black" | "spotlight"
+    # kind: "arrow"|"rect"|"rect_text"|"text"|"mosaic"|"blur"|"black"|"spotlight"|"pen"|"highlighter"
+    kind: str
     x0: int
     y0: int
     x1: int
@@ -52,18 +53,25 @@ class AnnotationItem:
     color: str = "#FF3B30"
     width: int = 4
     text: str = ""
-    font_size: int = 18
+    font_size: int = 20
     bold: bool = True
+    outline: bool = True
     intensity: int = 12  # block_size for mosaic / radius for blur
+    points: list[tuple[int, int]] = field(default_factory=list)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
     def bounds(self) -> Rect:
+        if self.kind in ("pen", "highlighter") and self.points:
+            xs = [p[0] for p in self.points]
+            ys = [p[1] for p in self.points]
+            pad = max(4, self.width)
+            return Rect(min(xs) - pad, min(ys) - pad, max(8, max(xs) - min(xs) + pad * 2), max(8, max(ys) - min(ys) + pad * 2))
         if self.kind == "text":
             font = load_pil_font(self.font_size, bold=self.bold)
             sample = self.text.strip() or "Text"
             bbox = _MEASURE_DRAW.multiline_textbbox((0, 0), sample, font=font)
-            tw = max(12, int(bbox[2] - bbox[0])) + 4
-            th = max(12, int(bbox[3] - bbox[1])) + 4
+            tw = max(12, int(bbox[2] - bbox[0])) + 6
+            th = max(12, int(bbox[3] - bbox[1])) + 6
             return Rect(self.x0, self.y0, tw, th)
         lx0, ly0 = min(self.x0, self.x1), min(self.y0, self.y1)
         lx1, ly1 = max(self.x0, self.x1), max(self.y0, self.y1)
@@ -74,8 +82,17 @@ class AnnotationItem:
         self.y0 += dy
         self.x1 += dx
         self.y1 += dy
+        if self.points:
+            self.points = [(px + dx, py + dy) for (px, py) in self.points]
 
     def hit_test(self, px: int, py: int, tolerance: int = 8) -> bool:
+        if self.kind in ("pen", "highlighter") and len(self.points) >= 2:
+            tol = max(tolerance, self.width + 6)
+            for i in range(len(self.points) - 1):
+                p0, p1 = self.points[i], self.points[i + 1]
+                if _point_to_segment_dist(px, py, p0[0], p0[1], p1[0], p1[1]) <= tol:
+                    return True
+            return False
         if self.kind == "arrow":
             return _point_to_segment_dist(px, py, self.x0, self.y0, self.x1, self.y1) <= max(tolerance, self.width + 6)
         b = self.bounds()
@@ -120,8 +137,9 @@ def _draw_plain_text_pil(
     pos: tuple[int, int],
     text: str,
     color: tuple[int, int, int],
-    font_size: int = 18,
+    font_size: int = 20,
     bold: bool = True,
+    outline: bool = True,
 ) -> Image.Image:
     out = img.copy()
     draw = ImageDraw.Draw(out)
@@ -131,8 +149,68 @@ def _draw_plain_text_pil(
     th = bbox[3] - bbox[1]
     x = max(2, min(max(2, out.width - tw - 2), pos[0]))
     y = max(2, min(max(2, out.height - th - 2), pos[1]))
-    draw.multiline_text((x - bbox[0], y - bbox[1]), text, font=font, fill=color)
+    if outline:
+        luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
+        stroke_fill = (15, 20, 30) if luma >= 120 else (255, 255, 255)
+        draw.multiline_text(
+            (x - bbox[0], y - bbox[1]),
+            text,
+            font=font,
+            fill=color,
+            stroke_width=max(1, min(3, font_size // 10)),
+            stroke_fill=stroke_fill,
+        )
+    else:
+        draw.multiline_text((x - bbox[0], y - bbox[1]), text, font=font, fill=color)
     return out
+
+
+def _draw_freehand_pil(
+    img: Image.Image,
+    points: list[tuple[int, int]],
+    color: tuple[int, int, int],
+    width: int,
+    translucent: bool = False,
+) -> Image.Image:
+    if len(points) < 2:
+        return img
+    if translucent:
+        base = img.convert("RGBA")
+        overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        draw = ImageDraw.Draw(overlay)
+        w = max(10, width * 3)
+        draw.line(points, fill=(*color, 95), width=w, joint="curve")
+        r = w // 2
+        for px, py in (points[0], points[-1]):
+            draw.ellipse((px - r, py - r, px + r, py + r), fill=(*color, 95))
+        return Image.alpha_composite(base, overlay).convert("RGB")
+    out = img.copy()
+    draw = ImageDraw.Draw(out)
+    draw.line(points, fill=color, width=max(1, width), joint="curve")
+    r = max(1, width // 2)
+    for px, py in (points[0], points[-1]):
+        draw.ellipse((px - r, py - r, px + r, py + r), fill=color)
+    return out
+
+
+def _draw_watermark_pil(img: Image.Image, text: str) -> Image.Image:
+    clean = (text or "").strip()
+    if not clean:
+        return img
+    base = img.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    fsize = max(14, min(28, int(min(base.width, base.height) * 0.04)))
+    font = load_pil_font(fsize, bold=True)
+    bbox = draw.textbbox((0, 0), clean, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    margin = 16
+    x = max(margin, base.width - tw - margin)
+    y = max(margin, base.height - th - margin)
+    draw.text((x + 1, y + 1), clean, font=font, fill=(0, 0, 0, 120))
+    draw.text((x, y), clean, font=font, fill=(255, 255, 255, 165))
+    return Image.alpha_composite(base, overlay).convert("RGB")
 
 
 def detect_solid_margin_crop(img: Image.Image, tolerance: int = 12) -> Rect | None:
@@ -142,7 +220,6 @@ def detect_solid_margin_crop(img: Image.Image, tolerance: int = 12) -> Rect | No
     if w < 16 or h < 16:
         return None
 
-    # Use median of 4 corners as border reference color
     corners = np.array([arr[0, 0], arr[0, w - 1], arr[h - 1, 0], arr[h - 1, w - 1]])
     ref = np.median(corners, axis=0)
     diff = np.max(np.abs(arr - ref[None, None, :]), axis=2)
@@ -166,10 +243,16 @@ class _DocState:
     frame_enabled: bool
     frame_preset: str
     crop_box: Rect | None = None
+    rotation: int = 0  # 0 | 90 | 180 | 270
+    flip_h: bool = False
+    flip_v: bool = False
+    watermark_enabled: bool = False
+    watermark_text: str = ""
+    frame_custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None
 
 
 class AnnotationDocument:
-    """Non-destructive vector annotation + crop + beautify frame document with bounded Undo/Redo."""
+    """Non-destructive vector annotation + crop + transform + watermark + frame document."""
 
     def __init__(self, base_image: Image.Image, max_history: int = MAX_UNDO_HISTORY) -> None:
         self.base_image: Image.Image = base_image.convert("RGB")
@@ -197,6 +280,14 @@ class AnnotationDocument:
         return self.state.frame_preset
 
     @property
+    def watermark_enabled(self) -> bool:
+        return self.state.watermark_enabled
+
+    @property
+    def watermark_text(self) -> str:
+        return self.state.watermark_text
+
+    @property
     def crop_box(self) -> Rect:
         if self.state.crop_box is not None:
             return self.state.crop_box
@@ -205,9 +296,19 @@ class AnnotationDocument:
     @property
     def active_base_image(self) -> Image.Image:
         cb = self.state.crop_box
-        if cb is None:
-            return self.base_image
-        return self.base_image.crop((cb.x, cb.y, cb.right, cb.bottom))
+        img = self.base_image if cb is None else self.base_image.crop((cb.x, cb.y, cb.right, cb.bottom))
+        if self.state.flip_h:
+            img = img.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
+        if self.state.flip_v:
+            img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
+        rot = self.state.rotation % 360
+        if rot == 90:
+            img = img.transpose(Image.Transpose.ROTATE_270)
+        elif rot == 180:
+            img = img.transpose(Image.Transpose.ROTATE_180)
+        elif rot == 270:
+            img = img.transpose(Image.Transpose.ROTATE_90)
+        return img
 
     @property
     def history_index(self) -> int:
@@ -219,7 +320,8 @@ class AnnotationDocument:
 
     @property
     def is_modified(self) -> bool:
-        return bool(self.items) or self.frame_enabled or self.state.crop_box is not None
+        s = self.state
+        return bool(s.items) or s.frame_enabled or s.crop_box is not None or s.rotation != 0 or s.flip_h or s.flip_v or s.watermark_enabled
 
     @property
     def content_offset(self) -> tuple[int, int]:
@@ -273,6 +375,7 @@ class AnnotationDocument:
         width: int | None = None,
         font_size: int | None = None,
         intensity: int | None = None,
+        outline: bool | None = None,
     ) -> bool:
         if not (0 <= index < len(self.items)):
             return False
@@ -291,6 +394,9 @@ class AnnotationDocument:
             changed = True
         if intensity is not None and intensity != cur.intensity:
             it.intensity = int(intensity)
+            changed = True
+        if outline is not None and outline != cur.outline:
+            it.outline = bool(outline)
             changed = True
         if changed:
             self._push_state(nxt)
@@ -340,8 +446,32 @@ class AnnotationDocument:
         self._push_state(nxt)
         return len(nxt.items) - 1
 
+    def rotate_90(self, clockwise: bool = True) -> None:
+        nxt = self._clone_state()
+        nxt.rotation = (nxt.rotation + (90 if clockwise else 270)) % 360
+        self._push_state(nxt)
+
+    def toggle_flip_h(self) -> None:
+        nxt = self._clone_state()
+        nxt.flip_h = not nxt.flip_h
+        self._push_state(nxt)
+
+    def toggle_flip_v(self) -> None:
+        nxt = self._clone_state()
+        nxt.flip_v = not nxt.flip_v
+        self._push_state(nxt)
+
+    def set_watermark(self, enabled: bool, text: str | None = None) -> None:
+        target_text = self.state.watermark_text if text is None else text
+        if self.state.watermark_enabled == enabled and self.state.watermark_text == target_text:
+            return
+        nxt = self._clone_state()
+        nxt.watermark_enabled = enabled
+        nxt.watermark_text = target_text
+        self._push_state(nxt)
+
     def crop(self, rel_rect: Rect) -> bool:
-        """Non-destructively crop active canvas to `rel_rect` (in current cropped coordinates)."""
+        """Non-destructively crop active canvas to `rel_rect`."""
         cur = self.crop_box
         nx = max(cur.x, cur.x + rel_rect.x)
         ny = max(cur.y, cur.y + rel_rect.y)
@@ -363,13 +493,24 @@ class AnnotationDocument:
             return False
         return self.crop(tight)
 
-    def set_frame(self, enabled: bool, preset: str | None = None) -> None:
+    def set_frame(
+        self,
+        enabled: bool,
+        preset: str | None = None,
+        custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None,
+    ) -> None:
         target_preset = preset or self.frame_preset
-        if self.frame_enabled == enabled and self.frame_preset == target_preset:
+        use_custom = custom_colors if preset == "Custom" else (self.state.frame_custom_colors if target_preset == "Custom" else None)
+        if (
+            self.frame_enabled == enabled
+            and self.frame_preset == target_preset
+            and self.state.frame_custom_colors == use_custom
+        ):
             return
         nxt = self._clone_state()
         nxt.frame_enabled = enabled
         nxt.frame_preset = target_preset
+        nxt.frame_custom_colors = use_custom
         self._push_state(nxt)
 
     def undo(self) -> bool:
@@ -386,9 +527,9 @@ class AnnotationDocument:
 
     def rendered_to_base_pt(self, rx: int, ry: int) -> tuple[int, int]:
         ox, oy = self.content_offset
-        cb = self.crop_box
-        bx = max(0, min(cb.w - 1, rx - ox))
-        by = max(0, min(cb.h - 1, ry - oy))
+        w, h = self.active_base_image.size
+        bx = max(0, min(w - 1, rx - ox))
+        by = max(0, min(h - 1, ry - oy))
         return bx, by
 
     def hit_test(self, rendered_x: int, rendered_y: int) -> int | None:
@@ -402,7 +543,7 @@ class AnnotationDocument:
     def render(self) -> Image.Image:
         out = self.active_base_image.copy()
 
-        # 1. Privacy redactions first (mosaic, blur, black)
+        # 1. Privacy redactions
         for item in self.items:
             if item.kind in ("mosaic", "blur", "black"):
                 out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
@@ -412,10 +553,17 @@ class AnnotationDocument:
         if spotlights:
             out = apply_spotlight(out, spotlights)
 
-        # 3. Vector drawings (rects, arrows, text badges)
+        # 3. Freehand highlighters (behind crisp lines/text)
+        for item in self.items:
+            if item.kind == "highlighter" and item.points:
+                out = _draw_freehand_pil(out, item.points, hex_to_rgb(item.color), item.width, translucent=True)
+
+        # 4. Vector drawings (rects, arrows, pens, text)
         for item in self.items:
             rgb = hex_to_rgb(item.color)
-            if item.kind == "arrow":
+            if item.kind == "pen" and item.points:
+                out = _draw_freehand_pil(out, item.points, rgb, item.width, translucent=False)
+            elif item.kind == "arrow":
                 out = _draw_arrow_pil(out, (item.x0, item.y0), (item.x1, item.y1), rgb, width=item.width)
             elif item.kind == "rect":
                 b = item.bounds()
@@ -433,6 +581,7 @@ class AnnotationDocument:
                         rgb,
                         font_size=item.font_size,
                         bold=item.bold,
+                        outline=item.outline,
                     )
             elif item.kind == "text" and item.text.strip():
                 out = _draw_plain_text_pil(
@@ -442,14 +591,20 @@ class AnnotationDocument:
                     rgb,
                     font_size=item.font_size,
                     bold=item.bold,
+                    outline=item.outline,
                 )
 
-        # 4. Non-destructive gradient frame + rounded corners + drop shadow
+        # 5. Watermark
+        if self.state.watermark_enabled and self.state.watermark_text.strip():
+            out = _draw_watermark_pil(out, self.state.watermark_text)
+
+        # 6. Non-destructive gradient frame + rounded corners + drop shadow
         if self.frame_enabled:
             out = apply_beautify_frame(
                 out,
                 preset_name=self.frame_preset,
                 padding=self.frame_padding,
+                custom_colors=self.state.frame_custom_colors,
             )
 
         return out

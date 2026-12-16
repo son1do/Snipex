@@ -104,9 +104,14 @@ def save_image_auto(
     pattern: str = "{date}_{time}_{app}",
     app_name: str = "Desktop",
     preset: dict | None = None,
+    subfolder_mode: str = "none",
 ) -> tuple[Path, bytes]:
-    """Save image using auto-naming rule and optional compression/resize preset."""
+    """Save image using auto-naming rule, optional subfolder mode, and compression preset."""
     out_dir = Path(save_dir)
+    if subfolder_mode == "monthly":
+        out_dir = out_dir / datetime.datetime.now().strftime("%Y-%m")
+    elif subfolder_mode == "app":
+        out_dir = out_dir / sanitize_filename_part(app_name)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if preset:

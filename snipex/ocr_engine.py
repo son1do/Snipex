@@ -272,6 +272,8 @@ def table_to_csv(rows: Iterable[list[str]]) -> str:
 def table_to_markdown(rows: list[list[str]]) -> str:
     if not rows:
         return ""
+    if len(rows) == 1:
+        return " ".join(c.strip() for c in rows[0] if c.strip())
     num_cols = max(len(r) for r in rows)
     norm = [r + [""] * (num_cols - len(r)) for r in rows]
 
