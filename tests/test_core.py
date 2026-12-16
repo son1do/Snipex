@@ -497,3 +497,34 @@ def test_uia_snapshot_respects_z_order_occlusion():
     assert snap.find_best_at(60, 60).name == "FrontPanel"
     # Outside front window -> background window is visible and snappable
     assert snap.find_best_at(650, 300).name == "BackWin"
+
+
+def test_non_destructive_image_enhance_and_blur_frame_aspect_fit():
+    from snipex.annotations import AnnotationDocument
+
+    # Low-contrast gradient test image
+    arr = np.linspace(80, 160, 120, dtype=np.uint8)[None, :, None]
+    arr = np.broadcast_to(arr, (80, 120, 3)).copy()
+    base = Image.fromarray(arr, mode="RGB")
+
+    doc = AnnotationDocument(base)
+    assert doc.set_enhance(auto_enhance=True, brightness=1.15, contrast=1.2, saturation=1.1, sharpness=1.4) is True
+    enhanced = doc.render()
+    assert enhanced.size == (120, 80)
+    # Autocontrast + brightness should widen dynamic range compared to original [80..160]
+    earr = np.asarray(enhanced)
+    assert int(earr.max()) - int(earr.min()) > 100
+
+    assert doc.reset_enhance() is True
+    assert doc.is_modified is False
+
+    # Blurred backdrop + 16:9 aspect fit + custom padding/radius/shadow
+    assert doc.set_frame_style(backdrop="blur", padding=30, radius=16, shadow=18, border=True, aspect="16:9", enable_frame=True) is True
+    framed = doc.render()
+    ratio = framed.width / float(framed.height)
+    assert abs(ratio - (16.0 / 9.0)) < 0.03
+    ox, oy = doc.content_offset
+    assert ox >= 30 and oy >= 30
+
+    assert doc.undo() is True
+    assert doc.frame_enabled is False

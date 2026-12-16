@@ -938,10 +938,51 @@ class EditorWindow(QMainWindow):
         self.frame_chk.setChecked(self.doc.frame_enabled)
         self.frame_chk.blockSignals(False)
 
+        s = self.doc.state
+        is_blur_bg = s.frame_enabled and s.frame_backdrop == "blur"
         for name, btn in self._swatch_buttons.items():
-            btn.setChecked(self.doc.frame_enabled and self.doc.frame_preset == name)
+            btn.setChecked(s.frame_enabled and not is_blur_bg and s.frame_preset == name)
         if hasattr(self, "btn_custom_grad"):
-            self.btn_custom_grad.setChecked(self.doc.frame_enabled and self.doc.frame_preset == "Custom")
+            self.btn_custom_grad.setChecked(s.frame_enabled and not is_blur_bg and s.frame_preset == "Custom")
+        if hasattr(self, "btn_blur_bg"):
+            self.btn_blur_bg.blockSignals(True)
+            self.btn_blur_bg.setChecked(is_blur_bg)
+            self.btn_blur_bg.blockSignals(False)
+        if hasattr(self, "frame_pad_slider"):
+            for sl, lbl, val, prefix in (
+                (self.frame_pad_slider, self.frame_pad_lbl, s.frame_padding, "余白"),
+                (self.frame_rad_slider, self.frame_rad_lbl, s.frame_radius, "角丸"),
+                (self.frame_shd_slider, self.frame_shd_lbl, s.frame_shadow, "影"),
+            ):
+                sl.blockSignals(True)
+                sl.setValue(val)
+                sl.blockSignals(False)
+                lbl.setText(f"{prefix}: {val}")
+        if hasattr(self, "frame_border_chk"):
+            self.frame_border_chk.blockSignals(True)
+            self.frame_border_chk.setChecked(s.frame_border)
+            self.frame_border_chk.blockSignals(False)
+        if hasattr(self, "frame_aspect_combo"):
+            aidx = self.frame_aspect_combo.findData(s.frame_aspect)
+            if aidx >= 0:
+                self.frame_aspect_combo.blockSignals(True)
+                self.frame_aspect_combo.setCurrentIndex(aidx)
+                self.frame_aspect_combo.blockSignals(False)
+        if hasattr(self, "btn_auto_enhance"):
+            self.btn_auto_enhance.blockSignals(True)
+            self.btn_auto_enhance.setChecked(s.auto_enhance)
+            self.btn_auto_enhance.blockSignals(False)
+            for sl, lbl, fval, prefix in (
+                (self.enh_bright_slider, self.enh_bright_lbl, s.brightness, "明るさ"),
+                (self.enh_contrast_slider, self.enh_contrast_lbl, s.contrast, "コントラスト"),
+                (self.enh_sat_slider, self.enh_sat_lbl, s.saturation, "彩度"),
+                (self.enh_sharp_slider, self.enh_sharp_lbl, s.sharpness, "シャープ"),
+            ):
+                ival = int(round(fval * 100))
+                sl.blockSignals(True)
+                sl.setValue(ival)
+                sl.blockSignals(False)
+                lbl.setText(f"{prefix}: {ival}%")
         if hasattr(self, "watermark_chk"):
             self.watermark_chk.blockSignals(True)
             self.watermark_chk.setChecked(self.doc.watermark_enabled)
@@ -1345,7 +1386,62 @@ class EditorWindow(QMainWindow):
         self.text_outline_chk.toggled.connect(self._on_text_outline_toggled)
         lay.addWidget(self.text_outline_chk)
 
-        # 2. Non-destructive gradient frame with visual swatch chips
+        # 1.5 Non-destructive Image Quality Enhancement (Case C)
+        lay.addWidget(_sec_title("画質補正（非破壊・ワンクリック美画質）"))
+        enh_top = QHBoxLayout()
+        enh_top.setSpacing(5)
+        self.btn_auto_enhance = QPushButton("✨ 自動補正")
+        self.btn_auto_enhance.setCheckable(True)
+        self.btn_auto_enhance.setFixedHeight(26)
+        self.btn_auto_enhance.setToolTip("オートレベル＋軽シャープでくっきり鮮やかに補正")
+        self.btn_auto_enhance.clicked.connect(self._on_auto_enhance_toggled)
+        btn_enh_reset = QPushButton("リセット")
+        btn_enh_reset.setFixedHeight(26)
+        btn_enh_reset.setFixedWidth(68)
+        btn_enh_reset.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 6px; }")
+        btn_enh_reset.clicked.connect(self._reset_enhance)
+        enh_top.addWidget(self.btn_auto_enhance, 1)
+        enh_top.addWidget(btn_enh_reset)
+        lay.addLayout(enh_top)
+
+        def _make_slider_row(label_text: str, lo: int, hi: int, val: int, on_preview, on_commit):
+            row = QHBoxLayout()
+            row.setSpacing(6)
+            lbl = QLabel(label_text)
+            lbl.setFixedWidth(86)
+            lbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
+            sl = QSlider(Qt.Orientation.Horizontal)
+            sl.setRange(lo, hi)
+            sl.setValue(val)
+            sl.valueChanged.connect(on_preview)
+            sl.sliderReleased.connect(on_commit)
+            row.addWidget(lbl)
+            row.addWidget(sl, 1)
+            lay.addLayout(row)
+            return lbl, sl
+
+        self.enh_bright_lbl, self.enh_bright_slider = _make_slider_row(
+            "明るさ: 100%", 50, 150, 100,
+            lambda v: self._on_enhance_preview("brightness", v),
+            lambda: self._commit_enhance_slider("brightness"),
+        )
+        self.enh_contrast_lbl, self.enh_contrast_slider = _make_slider_row(
+            "コントラスト: 100%", 50, 150, 100,
+            lambda v: self._on_enhance_preview("contrast", v),
+            lambda: self._commit_enhance_slider("contrast"),
+        )
+        self.enh_sat_lbl, self.enh_sat_slider = _make_slider_row(
+            "彩度: 100%", 0, 180, 100,
+            lambda v: self._on_enhance_preview("saturation", v),
+            lambda: self._commit_enhance_slider("saturation"),
+        )
+        self.enh_sharp_lbl, self.enh_sharp_slider = _make_slider_row(
+            "シャープ: 100%", 50, 250, 100,
+            lambda v: self._on_enhance_preview("sharpness", v),
+            lambda: self._commit_enhance_slider("sharpness"),
+        )
+
+        # 2. Non-destructive gradient / blur frame with visual swatch chips
         lay.addWidget(_sec_title("背景フレーム装飾（非破壊）"))
         self.frame_chk = QCheckBox("グラデーション背景＋角丸・影")
         self.frame_chk.setChecked(False)
@@ -1381,6 +1477,49 @@ class EditorWindow(QMainWindow):
         self.btn_custom_grad.clicked.connect(self._pick_custom_gradient)
         swatch_grid.addWidget(self.btn_custom_grad, 1, 3)
         lay.addLayout(swatch_grid)
+
+        # Blurred screenshot backdrop + aspect fit + border
+        bg_row = QHBoxLayout()
+        bg_row.setSpacing(5)
+        self.btn_blur_bg = QPushButton("ぼかし背景")
+        self.btn_blur_bg.setCheckable(True)
+        self.btn_blur_bg.setFixedHeight(25)
+        self.btn_blur_bg.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 6px; }")
+        self.btn_blur_bg.setToolTip("キャプチャ自身をぼかした背景を敷く")
+        self.btn_blur_bg.clicked.connect(self._on_blur_bg_clicked)
+
+        self.frame_aspect_combo = QComboBox()
+        self.frame_aspect_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.frame_aspect_combo.setMinimumContentsLength(4)
+        self.frame_aspect_combo.setFixedHeight(25)
+        for albl, aval in (("比率:自動", "auto"), ("16:9", "16:9"), ("4:3", "4:3"), ("1:1", "1:1")):
+            self.frame_aspect_combo.addItem(albl, aval)
+        self.frame_aspect_combo.currentIndexChanged.connect(self._on_frame_aspect_changed)
+
+        self.frame_border_chk = QCheckBox("枠線")
+        self.frame_border_chk.setChecked(True)
+        self.frame_border_chk.toggled.connect(self._on_frame_border_toggled)
+
+        bg_row.addWidget(self.btn_blur_bg, 1)
+        bg_row.addWidget(self.frame_aspect_combo, 1)
+        bg_row.addWidget(self.frame_border_chk)
+        lay.addLayout(bg_row)
+
+        self.frame_pad_lbl, self.frame_pad_slider = _make_slider_row(
+            "余白: 48", 0, 120, 48,
+            lambda v: self._on_frame_slider_preview("frame_padding", v),
+            lambda: self._commit_frame_slider("frame_padding"),
+        )
+        self.frame_rad_lbl, self.frame_rad_slider = _make_slider_row(
+            "角丸: 14", 0, 40, 14,
+            lambda v: self._on_frame_slider_preview("frame_radius", v),
+            lambda: self._commit_frame_slider("frame_radius"),
+        )
+        self.frame_shd_lbl, self.frame_shd_slider = _make_slider_row(
+            "影: 24", 0, 48, 24,
+            lambda v: self._on_frame_slider_preview("frame_shadow", v),
+            lambda: self._commit_frame_slider("frame_shadow"),
+        )
 
         # Non-destructive watermark (#16)
         wm_row = QHBoxLayout()
@@ -1515,6 +1654,89 @@ class EditorWindow(QMainWindow):
     def _toggle_inspector(self) -> None:
         self.inspector.setVisible(self.btn_toggle_panel.isChecked())
         QTimer.singleShot(0, self._reposition_zoom_pill)
+
+    def _refresh_canvas_preview(self) -> None:
+        self._rendered_image = self.doc.render()
+        self.canvas.set_image(self._rendered_image)
+        if hasattr(self, "title_bar") and hasattr(self.title_bar, "sub_lbl"):
+            self.title_bar.sub_lbl.setText(f"{self._rendered_image.width}×{self._rendered_image.height}")
+        self._update_status()
+
+    def _on_auto_enhance_toggled(self, checked: bool) -> None:
+        self.doc.set_enhance(auto_enhance=checked)
+        self._refresh_canvas()
+
+    def _reset_enhance(self) -> None:
+        if self.doc.reset_enhance():
+            self._refresh_canvas()
+            self._toast("画質補正をリセットしました")
+
+    def _on_enhance_preview(self, field_name: str, val: int) -> None:
+        lbl_map = {
+            "brightness": (self.enh_bright_lbl, self.enh_bright_slider, "明るさ"),
+            "contrast": (self.enh_contrast_lbl, self.enh_contrast_slider, "コントラスト"),
+            "saturation": (self.enh_sat_lbl, self.enh_sat_slider, "彩度"),
+            "sharpness": (self.enh_sharp_lbl, self.enh_sharp_slider, "シャープ"),
+        }
+        lbl, sl, prefix = lbl_map[field_name]
+        lbl.setText(f"{prefix}: {val}%")
+        if sl.isSliderDown():
+            self.doc.set_preview_overrides(**{field_name: val / 100.0})
+            self._refresh_canvas_preview()
+        else:
+            self._commit_enhance_slider(field_name)
+
+    def _commit_enhance_slider(self, field_name: str) -> None:
+        sl_map = {
+            "brightness": self.enh_bright_slider,
+            "contrast": self.enh_contrast_slider,
+            "saturation": self.enh_sat_slider,
+            "sharpness": self.enh_sharp_slider,
+        }
+        val = sl_map[field_name].value() / 100.0
+        self.doc.set_enhance(**{field_name: val})
+        self._refresh_canvas()
+
+    def _on_blur_bg_clicked(self, checked: bool) -> None:
+        if checked:
+            self.doc.set_frame_style(backdrop="blur", enable_frame=True)
+        else:
+            self.doc.set_frame_style(backdrop="gradient")
+        self._refresh_canvas()
+
+    def _on_frame_aspect_changed(self) -> None:
+        aspect = str(self.frame_aspect_combo.currentData() or "auto")
+        self.doc.set_frame_style(aspect=aspect, enable_frame=(aspect != "auto"))
+        self._refresh_canvas()
+
+    def _on_frame_border_toggled(self, checked: bool) -> None:
+        self.doc.set_frame_style(border=checked)
+        self._refresh_canvas()
+
+    def _on_frame_slider_preview(self, field_name: str, val: int) -> None:
+        lbl_map = {
+            "frame_padding": (self.frame_pad_lbl, self.frame_pad_slider, "余白"),
+            "frame_radius": (self.frame_rad_lbl, self.frame_rad_slider, "角丸"),
+            "frame_shadow": (self.frame_shd_lbl, self.frame_shd_slider, "影"),
+        }
+        lbl, sl, prefix = lbl_map[field_name]
+        lbl.setText(f"{prefix}: {val}")
+        if sl.isSliderDown():
+            if self.doc.frame_enabled:
+                self.doc.set_preview_overrides(**{field_name: val})
+                self._refresh_canvas_preview()
+        else:
+            self._commit_frame_slider(field_name)
+
+    def _commit_frame_slider(self, field_name: str) -> None:
+        arg_map = {
+            "frame_padding": ("padding", self.frame_pad_slider.value()),
+            "frame_radius": ("radius", self.frame_rad_slider.value()),
+            "frame_shadow": ("shadow", self.frame_shd_slider.value()),
+        }
+        arg_name, val = arg_map[field_name]
+        self.doc.set_frame_style(**{arg_name: val}, enable_frame=True)
+        self._refresh_canvas()
 
     def _on_frame_changed(self, checked: bool) -> None:
         self.doc.set_frame(checked, self.doc.frame_preset, self.doc.frame_custom_colors)
