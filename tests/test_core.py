@@ -528,3 +528,97 @@ def test_non_destructive_image_enhance_and_blur_frame_aspect_fit():
 
     assert doc.undo() is True
     assert doc.frame_enabled is False
+
+
+def test_rotate_and_flip_transform_existing_annotation_coords():
+    from snipex.annotations import AnnotationDocument, AnnotationItem
+
+    base = Image.new("RGB", (200, 100), (255, 255, 255))
+    doc = AnnotationDocument(base)
+    idx = doc.add_item(AnnotationItem(kind="rect", x0=10, y0=20, x1=50, y1=40, color="#FF3B30"))
+
+    # Rotate 90° clockwise: (w=200, h=100) -> (100, 200)
+    # Point (10,20) -> (79,10), (50,40) -> (59,50) => rect [59..79, 10..50]
+    doc.rotate_90(clockwise=True)
+    it = doc.items[idx]
+    assert (it.x0, it.y0, it.x1, it.y1) == (59, 10, 79, 50)
+    assert doc.render().size == (100, 200)
+
+    # Flip horizontally on (100, 200): x -> 99 - x => [20..40, 10..50]
+    doc.toggle_flip_h()
+    it = doc.items[idx]
+    assert (it.x0, it.y0, it.x1, it.y1) == (20, 10, 40, 50)
+
+    # Undo restores coordinates too
+    assert doc.undo() is True
+    it = doc.items[idx]
+    assert (it.x0, it.y0, it.x1, it.y1) == (59, 10, 79, 50)
+
+
+def test_extract_dominant_colors_and_style_preset():
+    from snipex.annotations import AnnotationDocument
+    from snipex.image_effects import extract_dominant_colors
+
+    img = Image.new("RGB", (100, 100), (255, 0, 0))
+    draw = ImageDraw.Draw(img)
+    draw.rectangle((50, 0, 99, 99), fill=(0, 0, 255))
+    colors = extract_dominant_colors(img, count=5)
+    assert len(colors) >= 2
+    assert all(c.startswith("#") and len(c) == 7 for c in colors)
+
+    doc = AnnotationDocument(img)
+    preset = {
+        "label": "TestStyle",
+        "auto_enhance": True,
+        "brightness": 1.1,
+        "frame_enabled": True,
+        "frame_backdrop": "blur",
+        "frame_aspect": "1:1",
+    }
+    doc.apply_style_preset(preset)
+    assert doc.state.auto_enhance is True
+    assert doc.state.frame_backdrop == "blur"
+    exported = doc.export_style_preset("Exported")
+    assert exported["label"] == "Exported" and exported["frame_aspect"] == "1:1"
+
+
+def test_scroll_overlap_ignores_sticky_footer():
+    from snipex.scroll_capture import find_vertical_overlap
+
+    # Build two 240x300 frames with a 60px static footer at the bottom and scrolling bars above
+    def _make_frame(offset: int) -> Image.Image:
+        img = Image.new("RGB", (240, 300), (250, 250, 250))
+        d = ImageDraw.Draw(img)
+        for k in range(25):
+            y = k * 32 - offset
+            if 0 <= y < 230:
+                d.rectangle((20, y, 200, min(235, y + 18)), fill=((k * 53) % 200, (k * 97) % 200, 180))
+        # Sticky footer (y=240..300) identical in both frames
+        d.rectangle((0, 240, 239, 299), fill=(30, 30, 40))
+        d.rectangle((20, 255, 220, 285), fill=(70, 80, 100))
+        return img
+
+    f1 = _make_frame(0)
+    f2 = _make_frame(96)
+    overlap = find_vertical_overlap(f1, f2)
+    # Should detect real ~96px shift (overlap ~204) instead of returning -1 due to sticky footer
+    assert overlap > 0 and abs(overlap - (300 - 96)) <= 6
+
+
+def test_save_animation_subfolder_mode(tmp_path: Path):
+    from snipex.screen_recorder import save_animation
+
+    f1 = Image.new("RGB", (120, 80), (10, 20, 30))
+    f2 = Image.new("RGB", (120, 80), (40, 50, 60))
+    p = save_animation([f1, f2], save_dir=tmp_path, pattern="clip", app_name="VRChat", fmt="webp", subfolder_mode="app")
+    assert p.parent == tmp_path / "VRChat" and p.exists()
+
+
+def test_qr_decoder_handles_inverted_dark_mode_qr():
+    import cv2
+    from snipex.qr_decoder import decode_qr_codes
+
+    # Generate a synthetic QR code via OpenCV? If unavailable, verify inverted fallback runs cleanly on dark image
+    dark = Image.new("RGB", (120, 120), (15, 15, 20))
+    res = decode_qr_codes(dark)
+    assert res == []

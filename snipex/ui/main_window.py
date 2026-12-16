@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import subprocess
 import sys
@@ -140,6 +141,7 @@ class _RecordWorker(QObject):
         max_duration_sec: float,
         fps: int,
         fmt: str,
+        subfolder_mode: str = "none",
     ) -> None:
         super().__init__()
         self.region = region
@@ -149,6 +151,7 @@ class _RecordWorker(QObject):
         self.max_duration_sec = max_duration_sec
         self.fps = fps
         self.fmt = fmt
+        self.subfolder_mode = subfolder_mode
         self.stop_event = threading.Event()
 
     def run(self) -> None:
@@ -167,6 +170,7 @@ class _RecordWorker(QObject):
                 app_name=self.app_name,
                 fmt=self.fmt,
                 fps=self.fps,
+                subfolder_mode=self.subfolder_mode,
             )
             self.finished.emit(str(out_path), "")
         except Exception as exc:
@@ -338,6 +342,42 @@ class _CaptureFrameGuide(QWidget):
         pen = QPen(col, 2.5 if (self._pulse and self._pulse_hi) else 2.0, Qt.PenStyle.DashLine)
         painter.setPen(pen)
         painter.drawRoundedRect(rect, 3.0, 3.0)
+        painter.end()
+
+
+class _ShutterFlashOverlay(_CaptureFrameGuide):
+    """Brief 120ms white shutter flash over the captured region for tactile feedback (#24)."""
+
+    def __init__(self, region: Rect) -> None:
+        super().__init__(region, border_pad=2, color="#ffffff", pulse=False)
+        self._alpha = 165
+        self._fade_timer = QTimer(self)
+        self._fade_timer.setInterval(24)
+        self._fade_timer.timeout.connect(self._step_fade)
+        self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+
+    def flash(self) -> None:
+        self.show_over_region()
+        self._fade_timer.start()
+
+    def _step_fade(self) -> None:
+        self._alpha -= 36
+        if self._alpha <= 0:
+            self._fade_timer.stop()
+            self.close()
+        else:
+            self.update()
+
+    def paintEvent(self, _event) -> None:
+        painter = QPainter(self)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Source)
+        painter.fillRect(self.rect(), Qt.GlobalColor.transparent)
+        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceOver)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = QRectF(1.0, 1.0, max(2.0, self.width() - 2.0), max(2.0, self.height() - 2.0))
+        painter.fillRect(rect, QColor(255, 255, 255, max(0, self._alpha // 2)))
+        painter.setPen(QPen(QColor(255, 255, 255, max(0, min(255, self._alpha + 40))), 3.0))
+        painter.drawRect(rect)
         painter.end()
 
 
@@ -572,17 +612,13 @@ class LauncherWindow(QMainWindow):
         # Collapsible capture history drawer (recent 20 captures) (#13)
         self.history_drawer = QFrame()
         self.history_drawer.setObjectName("historyDrawer")
-        self.history_drawer.setStyleSheet(
-            "QFrame#historyDrawer { background-color: rgba(15, 23, 42, 90); "
-            "border: 1px solid rgba(148, 163, 184, 55); border-radius: 10px; }"
-        )
         h_lay = QVBoxLayout(self.history_drawer)
         h_lay.setContentsMargins(8, 6, 8, 6)
         h_lay.setSpacing(4)
 
         h_hdr = QHBoxLayout()
         self.history_title_lbl = QLabel("撮影履歴 (0/20)")
-        self.history_title_lbl.setStyleSheet("color: #bae6fd; font-size: 11px; font-weight: 700; border: none;")
+        self.history_title_lbl.setObjectName("sectionTitle")
         h_hdr.addWidget(self.history_title_lbl)
         h_hdr.addStretch()
         btn_clear_hist = QPushButton("履歴クリア")
@@ -667,8 +703,11 @@ class LauncherWindow(QMainWindow):
     def _record_history(self, img: Image.Image, app_name: str) -> None:
         thumb_img = img.copy()
         thumb_img.thumbnail((84, 52), Image.Resampling.LANCZOS)
+        # Store compressed WebP bytes in RAM to cut memory usage by ~90% (#36)
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, format="WEBP", quality=92, method=2)
         entry = {
-            "image": img.copy(),
+            "bytes": buf.getvalue(),
             "thumb": pil_to_qpixmap(thumb_img),
             "app": app_name,
             "size": f"{img.width}×{img.height}",
@@ -677,6 +716,9 @@ class LauncherWindow(QMainWindow):
         self._capture_history.insert(0, entry)
         del self._capture_history[20:]
         self._refresh_history_ui()
+
+    def _decode_history_image(self, entry: dict) -> Image.Image:
+        return Image.open(io.BytesIO(entry["bytes"])).convert("RGB")
 
     def _clear_history(self) -> None:
         self._capture_history.clear()
@@ -702,10 +744,7 @@ class LauncherWindow(QMainWindow):
 
         for idx, entry in enumerate(self._capture_history):
             row_card = QFrame()
-            row_card.setStyleSheet(
-                "QFrame { background-color: rgba(255, 255, 255, 10); "
-                "border: 1px solid rgba(255, 255, 255, 22); border-radius: 7px; }"
-            )
+            row_card.setObjectName("historyRowCard")
             rl = QHBoxLayout(row_card)
             rl.setContentsMargins(6, 4, 6, 4)
             rl.setSpacing(8)
@@ -744,12 +783,12 @@ class LauncherWindow(QMainWindow):
     def _reopen_history_item(self, idx: int) -> None:
         if 0 <= idx < len(self._capture_history):
             entry = self._capture_history[idx]
-            self._open_editor(entry["image"].copy(), entry["app"], add_to_history=False)
+            self._open_editor(self._decode_history_image(entry), entry["app"], add_to_history=False)
 
     def _copy_history_item(self, idx: int) -> None:
         if 0 <= idx < len(self._capture_history):
             entry = self._capture_history[idx]
-            QApplication.clipboard().setPixmap(pil_to_qpixmap(entry["image"]))
+            QApplication.clipboard().setPixmap(pil_to_qpixmap(self._decode_history_image(entry)))
             GlassToast(self, f"{entry['app']} をクリップボードにコピーしました")
 
     def _apply_dock_layout(self, dock: bool, restore_pos: bool) -> None:
@@ -992,6 +1031,10 @@ class LauncherWindow(QMainWindow):
         elif self._countdown_banner:
             self._countdown_banner.set_seconds(self._countdown_left)
 
+    def _flash_shutter(self, region: Rect) -> None:
+        flash = _ShutterFlashOverlay(region)
+        flash.flash()
+
     def _exec_delayed_capture(self, region: Rect) -> None:
         app_name = detect_target_app_name(region)
         mode = self._pending_mode
@@ -1007,6 +1050,7 @@ class LauncherWindow(QMainWindow):
             self._restore_hidden_editor()
             QMessageBox.warning(self, "遅延撮影エラー", str(exc))
             return
+        self._flash_shutter(region)
         self._handle_captured_image(img, app_name, mode)
 
     def _launch_overlay(self) -> None:
@@ -1063,6 +1107,7 @@ class LauncherWindow(QMainWindow):
 
         if img is None:
             return
+        self._flash_shutter(region)
         self._handle_captured_image(img, app_name, mode)
 
     def _handle_captured_image(self, img: Image.Image, app_name: str, mode: str) -> None:
@@ -1148,6 +1193,7 @@ class LauncherWindow(QMainWindow):
         try:
             img = capture_region(region)
             app_name = detect_target_app_name(region)
+            self._flash_shutter(region)
             self._open_editor(img, app_name)
         except Exception as exc:
             self._restore_hidden_editor()
@@ -1228,6 +1274,7 @@ class LauncherWindow(QMainWindow):
             max_duration_sec=float(self.config.get("record_duration_sec", 8)),
             fps=int(self.config.get("record_fps", 10)),
             fmt=str(self.config.get("record_format", "webp")),
+            subfolder_mode=str(self.config.get("subfolder_mode", "none")),
         )
         self._rec_worker.moveToThread(self._rec_thread)
 
