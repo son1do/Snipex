@@ -102,8 +102,8 @@ class _MonitorOverlayWindow(QWidget):
         source = QRectF(0, 0, self.bg_pixmap.width(), self.bg_pixmap.height())
         painter.drawPixmap(target, self.bg_pixmap, source)
 
-        # Dim mask
-        painter.fillRect(self.rect(), QColor(0, 0, 0, 105))
+        # Dim mask (fades in smoothly over ~80ms)
+        painter.fillRect(self.rect(), QColor(0, 0, 0, self.session.dim_alpha))
 
         # Active selection or smoothly interpolated UIA snap highlight
         active_rect = self.session.current_selection_rect()
@@ -134,6 +134,22 @@ class _MonitorOverlayWindow(QWidget):
                 painter.setPen(pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRect(local_sel)
+
+                # Crisp L-shaped corner brackets at the 4 corners
+                blen = max(6.0, min(16.0, local_sel.width() * 0.28, local_sel.height() * 0.28))
+                bpen = QPen(QColor("#e0f2fe") if is_snap else QColor("#ffffff"), 3.0)
+                bpen.setCapStyle(Qt.PenCapStyle.SquareCap)
+                painter.setPen(bpen)
+                x0, y0 = local_sel.left(), local_sel.top()
+                x1, y1 = local_sel.right(), local_sel.bottom()
+                painter.drawLine(QPointF(x0, y0), QPointF(x0 + blen, y0))
+                painter.drawLine(QPointF(x0, y0), QPointF(x0, y0 + blen))
+                painter.drawLine(QPointF(x1, y0), QPointF(x1 - blen, y0))
+                painter.drawLine(QPointF(x1, y0), QPointF(x1, y0 + blen))
+                painter.drawLine(QPointF(x0, y1), QPointF(x0 + blen, y1))
+                painter.drawLine(QPointF(x0, y1), QPointF(x0, y1 - blen))
+                painter.drawLine(QPointF(x1, y1), QPointF(x1 - blen, y1))
+                painter.drawLine(QPointF(x1, y1), QPointF(x1, y1 - blen))
 
                 # Dimension badge (width x height px)
                 dim_text = f"{active_rect.w} × {active_rect.h} px"
@@ -341,6 +357,7 @@ class CaptureOverlaySession(QObject):
         self.last_color_hex = "#000000"
         self.last_color_rgb = "rgb(0, 0, 0)"
         self.toast_text = ""
+        self.dim_alpha = 0
 
         # Polling timer keeps cross-monitor cursor tracking responsive even while dragging
         self._poll_timer = QTimer(self)
@@ -384,11 +401,17 @@ class CaptureOverlaySession(QObject):
         self._poll_timer.start()
 
     def _poll_cursor(self) -> None:
+        needs_repaint = False
+        if self.dim_alpha < 105:
+            self.dim_alpha = min(105, self.dim_alpha + 21)
+            needs_repaint = True
         px, py = get_cursor_pos()
         moved = (px, py) != self.cursor_phys
         if moved:
             self.on_mouse_move(px, py)
         if self._step_snap_animation():
+            needs_repaint = True
+        if needs_repaint:
             self._repaint_all()
 
     def _step_snap_animation(self) -> bool:
