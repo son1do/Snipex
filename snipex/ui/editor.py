@@ -853,6 +853,7 @@ class EditorWindow(QMainWindow):
         app_name: str = "Desktop",
         parent: QWidget | None = None,
         on_new_capture=None,
+        on_open_settings=None,
     ) -> None:
         super().__init__(parent)
         self.setWindowFlags(self.windowFlags() | Qt.WindowType.FramelessWindowHint)
@@ -861,6 +862,7 @@ class EditorWindow(QMainWindow):
         self.config = config
         self.app_name = app_name
         self._on_new_capture = on_new_capture
+        self._on_open_settings = on_open_settings
         self.doc = AnnotationDocument(image)
         self._rendered_image: Image.Image = self.doc.render()
         self.selected_item_idx: int | None = None
@@ -1056,6 +1058,15 @@ class EditorWindow(QMainWindow):
             btn_cap_menu.setMenu(cap_menu)
 
             hdr_extras.extend([btn_new_cap, btn_cap_menu])
+
+        btn_settings_hdr = QPushButton("")
+        btn_settings_hdr.setIcon(svg_icon("settings", None, 15))
+        btn_settings_hdr.setIconSize(QSize(15, 15))
+        btn_settings_hdr.setFixedSize(28, 26)
+        btn_settings_hdr.setToolTip("Snipex 設定 (Ctrl+,)")
+        btn_settings_hdr.clicked.connect(self.open_settings)
+        self._themed_icon_buttons.append((btn_settings_hdr, "settings"))
+        hdr_extras.append(btn_settings_hdr)
 
         self.title_bar = GlassTitleBar(
             self,
@@ -2076,8 +2087,29 @@ class EditorWindow(QMainWindow):
             except TypeError:
                 self._on_new_capture(action)
 
+    def open_settings(self) -> None:
+        if self._on_open_settings is not None:
+            try:
+                self._on_open_settings(self)
+            except TypeError:
+                self._on_open_settings()
+            return
+        from .settings_dialog import SettingsDialog
+
+        dlg = SettingsDialog(self.config, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.refresh_theme_icons()
+            self.reload_presets()
+            self._toast("設定を保存しました")
+
     def _spawn_child_editor(self, img: Image.Image, app_name: str) -> None:
-        ed = EditorWindow(img, self.config, app_name=app_name, on_new_capture=self._on_new_capture)
+        ed = EditorWindow(
+            img,
+            self.config,
+            app_name=app_name,
+            on_new_capture=self._on_new_capture,
+            on_open_settings=self._on_open_settings,
+        )
         ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._child_editors.append(ed)
         ed.destroyed.connect(lambda _obj=None, w=ed: self._remove_child_editor(w))
@@ -2099,6 +2131,7 @@ class EditorWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+D"), self, self.duplicate_selected_annotation)
         QShortcut(QKeySequence("Ctrl+V"), self, self.open_from_clipboard)
         QShortcut(QKeySequence("Ctrl+N"), self, lambda: self._request_new_capture("normal"))
+        QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
         QShortcut(QKeySequence("Ctrl++"), self, lambda: self.canvas.set_zoom(self.canvas.zoom * 1.15))
         QShortcut(QKeySequence("Ctrl+-"), self, lambda: self.canvas.set_zoom(self.canvas.zoom / 1.15))
         QShortcut(QKeySequence("Ctrl+0"), self, lambda: self.canvas.set_zoom(1.0))

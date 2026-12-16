@@ -945,8 +945,9 @@ class LauncherWindow(QMainWindow):
             if shiboken6.isValid(ed):
                 ed.refresh_theme_icons()
 
-    def open_settings(self) -> None:
-        dlg = SettingsDialog(self.config, self)
+    def open_settings(self, parent_widget: QWidget | None = None) -> None:
+        owner = parent_widget if isinstance(parent_widget, QWidget) else self
+        dlg = SettingsDialog(self.config, owner)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self._hotkey_filter.register_all(self.config.get("hotkeys", {}))
             self.refresh_theme_icons()
@@ -954,7 +955,8 @@ class LauncherWindow(QMainWindow):
                 if shiboken6.isValid(ed):
                     ed.reload_presets()
             self.status_lbl.setText("設定を保存しました。")
-            GlassToast(self, "設定を保存しました")
+            toast_parent = owner if shiboken6.isValid(owner) else self
+            GlassToast(toast_parent, "設定を保存しました")
 
     def trigger_capture(self, mode: str = "normal", force_delay: int | None = None) -> None:
         self._cancel_countdown()
@@ -1348,7 +1350,13 @@ class LauncherWindow(QMainWindow):
         self._restore_hidden_editor()
         if add_to_history:
             self._record_history(img, app_name)
-        ed = EditorWindow(img, self.config, app_name=app_name, on_new_capture=self._trigger_from_editor)
+        ed = EditorWindow(
+            img,
+            self.config,
+            app_name=app_name,
+            on_new_capture=self._trigger_from_editor,
+            on_open_settings=self.open_settings,
+        )
         ed.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
         self._editors.append(ed)
         ed.destroyed.connect(lambda _obj=None, w=ed: self._remove_editor(w))
