@@ -147,3 +147,51 @@ def save_animation(
         )
 
     return out_path
+
+
+def load_recording_frames(src_path: str | Path, max_frames: int = 300) -> tuple[list[Image.Image], float]:
+    """Read frames and estimated FPS from an existing MP4, GIF, or animated WebP recording."""
+    p = Path(src_path)
+    frames: list[Image.Image] = []
+    fps = 10.0
+    if p.suffix.lower() == ".mp4":
+        cap = cv2.VideoCapture(str(p))
+        try:
+            read_fps = cap.get(cv2.CAP_PROP_FPS)
+            if read_fps and read_fps > 1.0:
+                fps = float(read_fps)
+            while len(frames) < max_frames:
+                ok, bgr = cap.read()
+                if not ok or bgr is None:
+                    break
+                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                frames.append(Image.fromarray(rgb, mode="RGB"))
+        finally:
+            cap.release()
+    else:
+        with Image.open(p) as im:
+            n = min(max_frames, getattr(im, "n_frames", 1))
+            dur = im.info.get("duration", 100)
+            if isinstance(dur, (int, float)) and dur > 0:
+                fps = max(2.0, min(30.0, 1000.0 / float(dur)))
+            for idx in range(n):
+                im.seek(idx)
+                frames.append(im.convert("RGB").copy())
+    return frames, fps
+
+
+def convert_recording_format(src_path: str | Path, target_fmt: str) -> Path:
+    """Convert an existing MP4/WebP/GIF recording into `target_fmt` in the same folder (#13)."""
+    p = Path(src_path)
+    frames, fps = load_recording_frames(p)
+    if not frames:
+        raise ValueError("変換元の動画フレームを読み込めませんでした。")
+    return save_animation(
+        frames,
+        save_dir=p.parent,
+        pattern=p.stem,
+        app_name="Recording",
+        fmt=target_fmt,
+        fps=fps,
+        max_edge=0,
+    )

@@ -461,6 +461,18 @@ class AnnotationDocument:
         return img
 
     @property
+    def enhanced_base_image(self) -> Image.Image:
+        """Return active_base_image with current non-destructive quality enhancements applied (#31)."""
+        return apply_image_enhance(
+            self.active_base_image,
+            auto_enhance=bool(self._effective("auto_enhance")),
+            brightness=float(self._effective("brightness")),
+            contrast=float(self._effective("contrast")),
+            saturation=float(self._effective("saturation")),
+            sharpness=float(self._effective("sharpness")),
+        )
+
+    @property
     def history_index(self) -> int:
         return self._idx
 

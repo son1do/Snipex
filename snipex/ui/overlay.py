@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Callable
 
+from PIL import Image
 from PySide6.QtCore import QObject, QPoint, QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
@@ -232,20 +233,23 @@ class _MonitorOverlayWindow(QWidget):
         painter.setBrush(QColor(15, 23, 42, 135))
         painter.drawRoundedRect(QRect(box_x, box_y, loupe_w, loupe_h), 12, 12)
 
-        # Draw zoomed pixel patch (15x11 pixels magnified) with 1px pixel grid
+        # Draw zoomed pixel patch (fixed 15x15 canvas so screen edges never distort scale #30)
         patch_r = 7
+        patch_sz = patch_r * 2 + 1
         sx0 = max(0, ix - patch_r)
         sy0 = max(0, iy - patch_r)
         sx1 = min(vcap.image.width, ix + patch_r + 1)
         sy1 = min(vcap.image.height, iy + patch_r + 1)
-        patch = vcap.image.crop((sx0, sy0, sx1, sy1))
+        patch = Image.new("RGB", (patch_sz, patch_sz), (15, 23, 42))
+        crop_part = vcap.image.crop((sx0, sy0, sx1, sy1))
+        patch.paste(crop_part, (sx0 - (ix - patch_r), sy0 - (iy - patch_r)))
         patch_pm = pil_to_qpixmap(patch)
         preview_rect = QRect(box_x + 6, box_y + 6, loupe_w - 12, 92)
         painter.drawPixmap(preview_rect, patch_pm)
 
         # Subtle 1px pixel grid lines inside loupe
-        cols = max(1, sx1 - sx0)
-        rows = max(1, sy1 - sy0)
+        cols = patch_sz
+        rows = patch_sz
         cell_w = preview_rect.width() / float(cols)
         cell_h = preview_rect.height() / float(rows)
         painter.setPen(QPen(QColor(255, 255, 255, 28), 0.7))
@@ -256,11 +260,11 @@ class _MonitorOverlayWindow(QWidget):
             gy = preview_rect.top() + rr * cell_h
             painter.drawLine(QPointF(preview_rect.left(), gy), QPointF(preview_rect.right(), gy))
 
-        # Auto-contrast center pixel reticle based on center pixel luminance
+        # Auto-contrast center pixel reticle (always centered at patch_r, patch_r)
         luma = 0.299 * r + 0.587 * g + 0.114 * b
         reticle_color = QColor("#0f172a") if luma >= 145 else QColor("#f8fafc")
-        rcx = preview_rect.left() + (ix - sx0) * cell_w
-        rcy = preview_rect.top() + (iy - sy0) * cell_h
+        rcx = preview_rect.left() + patch_r * cell_w
+        rcy = preview_rect.top() + patch_r * cell_h
         painter.setPen(QPen(reticle_color, 1.8))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRect(QRectF(rcx, rcy, cell_w, cell_h))
@@ -395,7 +399,11 @@ class CaptureOverlaySession(QObject):
             win.show()
             win.raise_()
         if self.windows:
-            self.windows[0].activateWindow()
+            # Focus the monitor window containing the cursor so Esc/C/F/W work immediately on sub-monitors (#28)
+            cx, cy = self.cursor_phys
+            focus_win = next((w for w in self.windows if w.phys_rect.contains(cx, cy)), self.windows[0])
+            focus_win.activateWindow()
+            focus_win.setFocus()
 
         self._update_snap()
         self._poll_timer.start()

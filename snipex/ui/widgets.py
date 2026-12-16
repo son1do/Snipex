@@ -191,17 +191,50 @@ class GlassTitleBar(QWidget):
             self._toggle_max()
 
 
-class GlassToast(QLabel):
-    """Non-blocking translucent glass toast pill that fades in/out in the bottom-right corner."""
+class GlassToast(QFrame):
+    """Non-blocking translucent glass toast pill that fades in/out in the bottom-right corner.
 
-    def __init__(self, parent: QWidget, message: str, duration_ms: int = 2200) -> None:
-        super().__init__(message, parent)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+    Supports an optional clickable action link (e.g. '開く') when `action_text` and `on_action` are supplied (#25).
+    """
+
+    def __init__(
+        self,
+        parent: QWidget,
+        message: str,
+        duration_ms: int = 2200,
+        action_text: str | None = None,
+        on_action=None,
+    ) -> None:
+        super().__init__(parent)
+        has_action = bool(action_text and on_action is not None)
+        if not has_action:
+            self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         self.setStyleSheet(
-            "background-color: rgba(15, 23, 42, 200); color: #f8fafc; "
-            "border: 1px solid rgba(186, 230, 253, 170); border-radius: 10px; "
-            "padding: 8px 14px; font-size: 12px; font-weight: 600;"
+            "QFrame { background-color: rgba(15, 23, 42, 212); "
+            "border: 1px solid rgba(186, 230, 253, 175); border-radius: 10px; }"
         )
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(13, 7, 13, 7)
+        lay.setSpacing(10)
+
+        lbl = QLabel(message)
+        lbl.setStyleSheet("color: #f8fafc; font-size: 12px; font-weight: 600; border: none; background: transparent;")
+        lay.addWidget(lbl)
+
+        if has_action:
+            btn = QPushButton(str(action_text))
+            btn.setCursor(Qt.CursorShape.PointingHandCursor)
+            btn.setStyleSheet(
+                "QPushButton { background-color: rgba(56, 189, 248, 70); color: #e0f2fe; "
+                "border: 1px solid rgba(125, 211, 252, 180); border-radius: 6px; "
+                "padding: 2px 9px; font-size: 11px; font-weight: 700; }"
+                "QPushButton:hover { background-color: rgba(56, 189, 248, 120); }"
+            )
+            btn.clicked.connect(lambda: (on_action(), self._fade_out()))
+            lay.addWidget(btn)
+            duration_ms = max(duration_ms, 3800)
+
         self.adjustSize()
 
         self._effect = QGraphicsOpacityEffect(self)
