@@ -19,6 +19,7 @@ from PySide6.QtGui import (
     QDropEvent,
     QIcon,
     QKeySequence,
+    QMovie,
     QPainter,
     QPen,
     QPixmap,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -48,7 +50,12 @@ from ..capture_engine import capture_region, capture_virtual_screen, detect_targ
 from ..config import ConfigManager
 from ..ocr_engine import run_ocr
 from ..qr_decoder import decode_qr_codes
-from ..screen_recorder import record_region_frames, save_animation
+from ..screen_recorder import (
+    convert_recording_format,
+    load_recording_frames,
+    record_region_frames,
+    save_animation,
+)
 from ..scroll_capture import run_scroll_capture
 from ..uia_snap import collect_ui_elements
 from ..win32_utils import Rect, create_global_hotkey_filter
@@ -435,24 +442,57 @@ class _ShutterFlashOverlay(_CaptureFrameGuide):
 
 
 class _RecordDoneDialog(QDialog):
-    """Quick action dialog after saving a short GIF/WebP recording."""
+    """Quick action dialog with mini animated preview and one-click format conversion (#13)."""
 
     def __init__(self, saved_path: Path, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.saved_path = saved_path
+        self._movie: QMovie | None = None
+        self._mp4_frames: list[QPixmap] = []
+        self._mp4_idx = 0
+        self._mp4_timer: QTimer | None = None
+
         self.setWindowTitle("録画保存完了")
-        self.setFixedSize(440, 150)
+        self.resize(480, 340)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
         lay.setSpacing(10)
 
-        lbl = QLabel(f"録画を保存しました（パスをクリップボードにコピー済み）:\n{saved_path.name}")
-        lbl.setWordWrap(True)
-        lay.addWidget(lbl)
+        self.info_lbl = QLabel(f"録画を保存しました（ファイル＆パスをコピー済み）:\n{saved_path.name}")
+        self.info_lbl.setWordWrap(True)
+        lay.addWidget(self.info_lbl)
+
+        # Mini animated preview area
+        self.preview_lbl = QLabel("プレビュー読込中...")
+        self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_lbl.setMinimumHeight(170)
+        self.preview_lbl.setStyleSheet(
+            "background-color: rgba(10, 14, 24, 180); border: 1px solid rgba(148, 163, 184, 70); border-radius: 10px;"
+        )
+        lay.addWidget(self.preview_lbl, 1)
+        self._init_preview()
+
+        # One-click cross-format conversion row
+        ext = saved_path.suffix.lstrip(".").lower()
+        conv_row = QHBoxLayout()
+        conv_row.setSpacing(6)
+        conv_lbl = QLabel("別形式にも変換:")
+        conv_lbl.setStyleSheet("font-size: 11px; color: #94a3b8;")
+        conv_row.addWidget(conv_lbl)
+        for target_fmt, btn_txt in (("mp4", "MP4 変換"), ("gif", "GIF 変換"), ("webp", "WebP 変換")):
+            if target_fmt == ext:
+                continue
+            b_conv = QPushButton(btn_txt)
+            b_conv.setFixedHeight(26)
+            b_conv.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
+            b_conv.clicked.connect(lambda _c=False, tf=target_fmt, btn=b_conv: self._convert_to(tf, btn))
+            conv_row.addWidget(b_conv)
+        conv_row.addStretch()
+        lay.addLayout(conv_row)
 
         row = QHBoxLayout()
-        btn_play = QPushButton("再生して確認")
+        btn_play = QPushButton("外部アプリで再生")
         btn_play.setObjectName("primaryBtn")
         btn_play.clicked.connect(self._open_file)
 
@@ -468,6 +508,65 @@ class _RecordDoneDialog(QDialog):
         row.addWidget(btn_close)
         lay.addLayout(row)
         enable_clear_window(self, mode="acrylic")
+
+    def _init_preview(self) -> None:
+        ext = self.saved_path.suffix.lstrip(".").lower()
+        try:
+            if ext in ("gif", "webp"):
+                movie = QMovie(str(self.saved_path))
+                if movie.isValid():
+                    movie.setScaledSize(QSize(420, 180))
+                    self._movie = movie
+                    self.preview_lbl.setMovie(movie)
+                    movie.start()
+                    return
+            frames, fps = load_recording_frames(self.saved_path, max_frames=45)
+            if frames:
+                for f in frames:
+                    pm = pil_to_qpixmap(f).scaled(
+                        420, 176, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+                    )
+                    self._mp4_frames.append(pm)
+                self.preview_lbl.setPixmap(self._mp4_frames[0])
+                if len(self._mp4_frames) > 1:
+                    self._mp4_timer = QTimer(self)
+                    self._mp4_timer.setInterval(max(50, int(round(1000.0 / max(2.0, fps)))))
+                    self._mp4_timer.timeout.connect(self._tick_mp4_preview)
+                    self._mp4_timer.start()
+                return
+        except Exception:
+            pass
+        self.preview_lbl.setText("プレビュー表示非対応の形式です（「外部アプリで再生」で確認できます）")
+
+    def _tick_mp4_preview(self) -> None:
+        if not self._mp4_frames:
+            return
+        self._mp4_idx = (self._mp4_idx + 1) % len(self._mp4_frames)
+        self.preview_lbl.setPixmap(self._mp4_frames[self._mp4_idx])
+
+    def _convert_to(self, target_fmt: str, btn: QPushButton) -> None:
+        btn.setEnabled(False)
+        btn.setText("変換中...")
+        QApplication.processEvents()
+        try:
+            new_path = convert_recording_format(self.saved_path, target_fmt)
+            mime = QMimeData()
+            mime.setUrls([QUrl.fromLocalFile(str(new_path))])
+            mime.setText(str(new_path))
+            QApplication.clipboard().setMimeData(mime)
+            btn.setText(f"✓ {target_fmt.upper()}保存済")
+            GlassToast(self, f"{new_path.name} を保存＆コピーしました")
+        except Exception as exc:
+            btn.setEnabled(True)
+            btn.setText(f"{target_fmt.upper()} 変換")
+            QMessageBox.warning(self, "変換エラー", str(exc))
+
+    def closeEvent(self, event) -> None:
+        if self._movie is not None:
+            self._movie.stop()
+        if self._mp4_timer is not None:
+            self._mp4_timer.stop()
+        super().closeEvent(event)
 
     def _open_file(self) -> None:
         try:
@@ -514,6 +613,9 @@ class LauncherWindow(QMainWindow):
         self._countdown_banner: _CountdownBanner | None = None
         self._capture_frame_guide: _CaptureFrameGuide | None = None
         self._countdown_timer: QTimer | None = None
+        self._overlay_launch_timer = QTimer(self)
+        self._overlay_launch_timer.setSingleShot(True)
+        self._overlay_launch_timer.timeout.connect(self._launch_overlay)
         self._countdown_left = 0
         self._pending_mode = "normal"
         self._pending_delay = 0
@@ -676,6 +778,12 @@ class LauncherWindow(QMainWindow):
         self.history_title_lbl.setObjectName("sectionTitle")
         h_hdr.addWidget(self.history_title_lbl)
         h_hdr.addStretch()
+        self.history_search_edit = QLineEdit()
+        self.history_search_edit.setPlaceholderText("アプリ名で検索...")
+        self.history_search_edit.setFixedSize(140, 22)
+        self.history_search_edit.setStyleSheet("QLineEdit { font-size: 11px; padding: 1px 6px; border-radius: 6px; }")
+        self.history_search_edit.textChanged.connect(lambda _t: self._refresh_history_ui())
+        h_hdr.addWidget(self.history_search_edit)
         btn_clear_hist = QPushButton("履歴クリア")
         btn_clear_hist.setFixedHeight(22)
         btn_clear_hist.setStyleSheet("QPushButton { font-size: 10.5px; padding: 1px 8px; }")
@@ -779,6 +887,11 @@ class LauncherWindow(QMainWindow):
         self._capture_history.clear()
         self._refresh_history_ui()
 
+    def _delete_history_item(self, idx: int) -> None:
+        if 0 <= idx < len(self._capture_history):
+            self._capture_history.pop(idx)
+            self._refresh_history_ui()
+
     def _refresh_history_ui(self) -> None:
         if not hasattr(self, "history_list_lay"):
             return
@@ -789,20 +902,27 @@ class LauncherWindow(QMainWindow):
             if w is not None:
                 w.deleteLater()
 
-        if not self._capture_history:
-            empty = QLabel("まだ撮影履歴がありません")
+        query = self.history_search_edit.text().strip().lower() if hasattr(self, "history_search_edit") else ""
+        filtered = [
+            (idx, e)
+            for idx, e in enumerate(self._capture_history)
+            if not query or query in str(e.get("app", "")).lower() or query in str(e.get("time", "")).lower()
+        ]
+
+        if not filtered:
+            empty = QLabel("一致する撮影履歴がありません" if query else "まだ撮影履歴がありません")
             empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
             empty.setStyleSheet("color: #64748b; font-size: 11px; padding: 18px;")
             self.history_list_lay.addWidget(empty)
             self.history_list_lay.addStretch()
             return
 
-        for idx, entry in enumerate(self._capture_history):
+        for idx, entry in filtered:
             row_card = QFrame()
             row_card.setObjectName("historyRowCard")
             rl = QHBoxLayout(row_card)
             rl.setContentsMargins(6, 4, 6, 4)
-            rl.setSpacing(8)
+            rl.setSpacing(6)
 
             th_lbl = QLabel()
             th_lbl.setFixedSize(56, 36)
@@ -830,6 +950,13 @@ class LauncherWindow(QMainWindow):
             btn_copy.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 8px; }")
             btn_copy.clicked.connect(lambda _c=False, i=idx: self._copy_history_item(i))
             rl.addWidget(btn_copy)
+
+            btn_del = QPushButton("×")
+            btn_del.setFixedSize(22, 24)
+            btn_del.setToolTip("この履歴を削除")
+            btn_del.setStyleSheet("QPushButton { font-size: 11px; padding: 0; }")
+            btn_del.clicked.connect(lambda _c=False, i=idx: self._delete_history_item(i))
+            rl.addWidget(btn_del)
 
             self.history_list_lay.addWidget(row_card)
 
@@ -1001,7 +1128,45 @@ class LauncherWindow(QMainWindow):
                 2000,
             )
 
+    def _set_tray_badge(self, color_hex: str | None) -> None:
+        """Overlay a colored status dot on the tray icon (red=recording, blue=countdown, None=normal #21)."""
+        if not hasattr(self, "tray"):
+            return
+        if not color_hex:
+            self.tray.setIcon(self.app_icon)
+            return
+        pm = self.app_icon.pixmap(64, 64)
+        if pm.isNull():
+            pm = QPixmap(64, 64)
+            pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        p.setPen(QPen(QColor("#0f172a"), 4))
+        p.setBrush(QColor(color_hex))
+        p.drawEllipse(36, 36, 24, 24)
+        p.end()
+        self.tray.setIcon(QIcon(pm))
+
     def quit_app(self) -> None:
+        # Restore hidden editor and check for unsaved changes before exiting (#32)
+        self._restore_hidden_editor()
+        dirty_editors = [
+            ed for ed in list(self._editors)
+            if shiboken6.isValid(ed) and ed._dirty_since_export and ed.doc.is_modified
+        ]
+        if dirty_editors and self.config.get("confirm_unsaved_close", True):
+            ans = QMessageBox.question(
+                dirty_editors[0],
+                "未保存の編集があります",
+                f"未保存・未コピーの編集画面が {len(dirty_editors)} 件開いています。Snipex を終了しますか？",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans != QMessageBox.StandardButton.Yes:
+                return
+
+        self._overlay_launch_timer.stop()
+        if self._active_overlay is not None:
+            self._active_overlay.cancel()
         self._cancel_countdown()
         if self._scroll_worker is not None:
             self._scroll_worker.stop_event.set()
@@ -1046,6 +1211,10 @@ class LauncherWindow(QMainWindow):
         hdr.addWidget(hdr_lbl)
         hdr.addStretch()
 
+        search_edit = QLineEdit()
+        search_edit.setPlaceholderText("アプリ名・時刻で絞り込み...")
+        search_edit.setFixedHeight(26)
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -1064,19 +1233,25 @@ class LauncherWindow(QMainWindow):
                 w = it.widget()
                 if w is not None:
                     w.deleteLater()
-            if not self._capture_history:
-                empty = QLabel("まだ撮影履歴がありません")
+            q = search_edit.text().strip().lower()
+            filtered = [
+                (i, e)
+                for i, e in enumerate(self._capture_history)
+                if not q or q in str(e.get("app", "")).lower() or q in str(e.get("time", "")).lower()
+            ]
+            if not filtered:
+                empty = QLabel("一致する撮影履歴がありません" if q else "まだ撮影履歴がありません")
                 empty.setAlignment(Qt.AlignmentFlag.AlignCenter)
                 empty.setStyleSheet("color: #94a3b8; font-size: 12px; padding: 28px;")
                 list_lay.addWidget(empty)
                 list_lay.addStretch()
                 return
-            for idx, entry in enumerate(self._capture_history):
+            for idx, entry in filtered:
                 card = QFrame()
                 card.setObjectName("historyRowCard")
                 rl = QHBoxLayout(card)
                 rl.setContentsMargins(8, 6, 8, 6)
-                rl.setSpacing(8)
+                rl.setSpacing(6)
 
                 th = QLabel()
                 th.setFixedSize(64, 40)
@@ -1110,8 +1285,17 @@ class LauncherWindow(QMainWindow):
                 )
                 rl.addWidget(b_copy)
 
+                b_del = QPushButton("×")
+                b_del.setFixedSize(24, 26)
+                b_del.setToolTip("この履歴を削除")
+                b_del.setStyleSheet("QPushButton { font-size: 11px; padding: 0; }")
+                b_del.clicked.connect(lambda _c=False, i=idx: (self._delete_history_item(i), _populate()))
+                rl.addWidget(b_del)
+
                 list_lay.addWidget(card)
             list_lay.addStretch()
+
+        search_edit.textChanged.connect(lambda _t: _populate())
 
         btn_clear = QPushButton("履歴クリア")
         btn_clear.setFixedHeight(24)
@@ -1120,6 +1304,7 @@ class LauncherWindow(QMainWindow):
         hdr.addWidget(btn_clear)
 
         lay.addLayout(hdr)
+        lay.addWidget(search_edit)
         lay.addWidget(scroll, 1)
 
         btn_close = QPushButton("閉じる")
@@ -1148,6 +1333,10 @@ class LauncherWindow(QMainWindow):
                 GlassToast(toast_parent, "設定を保存しました")
 
     def trigger_capture(self, mode: str = "normal", force_delay: int | None = None) -> None:
+        # Guard against duplicate overlay spawns on rapid hotkey presses (#27)
+        self._overlay_launch_timer.stop()
+        if self._active_overlay is not None:
+            self._active_overlay.cancel()
         self._cancel_countdown()
         delay = self.delay_combo.currentData() if force_delay is None else force_delay
         delay_sec = max(0, int(delay or 0))
@@ -1158,7 +1347,7 @@ class LauncherWindow(QMainWindow):
         self._pending_delay = delay_sec
         self._pending_region = None
         self.hide()
-        QTimer.singleShot(140, self._launch_overlay)
+        self._overlay_launch_timer.start(140)
 
     def _cancel_countdown(self) -> None:
         if self._countdown_timer is not None:
@@ -1175,6 +1364,7 @@ class LauncherWindow(QMainWindow):
             self._capture_frame_guide = None
         self._pending_region = None
         self._countdown_left = 0
+        self._set_tray_badge(None)
 
     def _start_countdown(self, seconds: int, region: Rect) -> None:
         self._cancel_countdown()
@@ -1204,6 +1394,7 @@ class LauncherWindow(QMainWindow):
         self._countdown_timer.setInterval(1000)
         self._countdown_timer.timeout.connect(self._tick_countdown)
         self._countdown_timer.start()
+        self._set_tray_badge("#38bdf8")
 
     def _restore_hidden_editor(self) -> None:
         ed = self._hidden_editor_for_capture
@@ -1462,6 +1653,7 @@ class LauncherWindow(QMainWindow):
 
         self._rec_guide = _CaptureFrameGuide(region, color="#f87171", pulse=True, show_rec_badge=True)
         self._rec_guide.show_over_region()
+        self._set_tray_badge("#ef4444")
 
         self._rec_thread = QThread(self)
         self._rec_worker = _RecordWorker(
@@ -1526,6 +1718,7 @@ class LauncherWindow(QMainWindow):
             self._rec_worker = None
             w.deleteLater()
 
+        self._set_tray_badge(None)
         self._restore_hidden_editor()
         if err:
             QMessageBox.warning(self, "録画エラー", err)

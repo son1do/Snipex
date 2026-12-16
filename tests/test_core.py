@@ -761,3 +761,31 @@ def test_brush_modes_callout_tail_dirs_and_recorder_effective_fps(monkeypatch):
     frames = sr.record_region_frames(Rect(0, 0, 160, 100), max_duration_sec=2.0, fps=10, stop_event=stop, progress_cb=_p, stats_out=stats)
     assert len(frames) == 2
     assert 2.0 <= stats.get("effective_fps", 0.0) <= 10.0
+
+
+def test_convert_recording_format_between_mp4_and_gif(tmp_path: Path):
+    from snipex.screen_recorder import convert_recording_format, save_animation
+
+    f1 = Image.new("RGB", (120, 80), (30, 80, 180))
+    f2 = Image.new("RGB", (120, 80), (180, 80, 30))
+    mp4_path = save_animation([f1, f2], save_dir=tmp_path, pattern="conv_src", fmt="mp4", fps=8)
+    gif_path = convert_recording_format(mp4_path, "gif")
+    assert gif_path.exists() and gif_path.suffix == ".gif"
+    webp_path = convert_recording_format(gif_path, "webp")
+    assert webp_path.exists() and webp_path.suffix == ".webp"
+
+
+def test_config_atomic_save_and_enhanced_base_image(tmp_path: Path):
+    from snipex.annotations import AnnotationDocument
+
+    cfg_path = tmp_path / "config.json"
+    cfg = ConfigManager(cfg_path)
+    cfg.set("ui_tone", "frost_light")
+    assert cfg_path.exists()
+    assert not cfg_path.with_suffix(".json.tmp").exists()
+
+    base = Image.new("RGB", (60, 60), (80, 80, 80))
+    doc = AnnotationDocument(base)
+    doc.set_enhance(brightness=1.5)
+    enh = doc.enhanced_base_image
+    assert enh.getpixel((30, 30))[0] > 100
