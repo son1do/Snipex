@@ -240,8 +240,8 @@ class _ImageCanvas(QWidget):
         return None
 
     def start_crop_mode(self) -> None:
-        cb = self.editor.doc.crop_box
-        self.crop_rect_base = [0, 0, cb.w, cb.h]
+        w, h = self.editor.doc.active_base_image.size
+        self.crop_rect_base = [0, 0, w, h]
         self._crop_drag_mode = None
         self.update()
 
@@ -307,7 +307,7 @@ class _ImageCanvas(QWidget):
         ratio = self.editor.crop_aspect_ratio
         if ratio is None or ratio <= 0:
             return
-        cb = self.editor.doc.crop_box
+        cb_w, cb_h = self.editor.doc.active_base_image.size
         x0, y0, x1, y1 = self.crop_rect_base
         cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
         w, h = max(8, x1 - x0), max(8, y1 - y0)
@@ -315,10 +315,10 @@ class _ImageCanvas(QWidget):
             w = max(8, int(round(h * ratio)))
         else:
             h = max(8, int(round(w / ratio)))
-        w = min(w, cb.w)
-        h = min(h, cb.h)
-        nx0 = max(0, min(cb.w - w, int(round(cx - w / 2.0))))
-        ny0 = max(0, min(cb.h - h, int(round(cy - h / 2.0))))
+        w = min(w, cb_w)
+        h = min(h, cb_h)
+        nx0 = max(0, min(cb_w - w, int(round(cx - w / 2.0))))
+        ny0 = max(0, min(cb_h - h, int(round(cy - h / 2.0))))
         self.crop_rect_base = [nx0, ny0, nx0 + w, ny0 + h]
         self.update()
 
@@ -416,13 +416,21 @@ class _ImageCanvas(QWidget):
                 painter.fillRect(QRectF(0, cr.top(), max(0.0, cr.left()), cr.height()), dim)
                 painter.fillRect(QRectF(cr.right(), cr.top(), max(0.0, w_all - cr.right()), cr.height()), dim)
 
-                # Rule-of-thirds grid inside crop box
-                painter.setPen(QPen(QColor(255, 255, 255, 75), 1.0))
-                for k in (1, 2):
-                    gx = cr.left() + cr.width() * k / 3.0
-                    gy = cr.top() + cr.height() * k / 3.0
-                    painter.drawLine(QPointF(gx, cr.top()), QPointF(gx, cr.bottom()))
-                    painter.drawLine(QPointF(cr.left(), gy), QPointF(cr.right(), gy))
+                # Composition guide overlay inside crop box (#19: thirds / golden / cross / none)
+                gmode = getattr(self.editor, "crop_guide_mode", "thirds")
+                if gmode != "none":
+                    painter.setPen(QPen(QColor(255, 255, 255, 85), 1.0))
+                    if gmode == "thirds":
+                        ratios = (1.0 / 3.0, 2.0 / 3.0)
+                    elif gmode == "golden":
+                        ratios = (0.382, 0.618)
+                    else:  # cross
+                        ratios = (0.5,)
+                    for rv in ratios:
+                        gx = cr.left() + cr.width() * rv
+                        gy = cr.top() + cr.height() * rv
+                        painter.drawLine(QPointF(gx, cr.top()), QPointF(gx, cr.bottom()))
+                        painter.drawLine(QPointF(cr.left(), gy), QPointF(cr.right(), gy))
 
                 # Crisp crop border
                 painter.setPen(QPen(QColor("#38bdf8"), 2.0))
@@ -603,8 +611,7 @@ class _ImageCanvas(QWidget):
         if self._crop_drag_mode is not None and self._crop_drag_anchor is not None and self._crop_drag_orig is not None:
             rx, ry = self._to_rendered_pt(event.position().toPoint())
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
-            cb = self.editor.doc.crop_box
-            max_w, max_h = cb.w, cb.h
+            max_w, max_h = self.editor.doc.active_base_image.size
             ox0, oy0, ox1, oy1 = self._crop_drag_orig
             m = self._crop_drag_mode
             if m == "new":
@@ -888,7 +895,10 @@ class EditorWindow(QMainWindow):
         self.font_bold = True
         self.text_outline = bool(config.get("editor_text_outline", True))
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
+        self.brush_mode = "mosaic"
+        self.callout_tail_dir = "bl"
         self.crop_aspect_ratio: float | None = None
+        self.crop_guide_mode = "thirds"
         self._last_saved_path: Path | None = None
         self._comparing_original = False
 
@@ -1055,6 +1065,18 @@ class EditorWindow(QMainWindow):
             self.intensity_slider.setValue(item.intensity)
             self.intensity_slider.blockSignals(False)
             self.intensity_lbl.setText(f"モザイク/ぼかし強度: {item.intensity}")
+            if hasattr(self, "brush_mode_combo") and item.kind == "mosaic_brush":
+                bidx = self.brush_mode_combo.findData(item.brush_mode)
+                if bidx >= 0:
+                    self.brush_mode_combo.blockSignals(True)
+                    self.brush_mode_combo.setCurrentIndex(bidx)
+                    self.brush_mode_combo.blockSignals(False)
+            if hasattr(self, "tail_dir_combo") and item.kind == "callout":
+                tidx = self.tail_dir_combo.findData(item.tail_dir)
+                if tidx >= 0:
+                    self.tail_dir_combo.blockSignals(True)
+                    self.tail_dir_combo.setCurrentIndex(tidx)
+                    self.tail_dir_combo.blockSignals(False)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -1150,6 +1172,9 @@ class EditorWindow(QMainWindow):
             ("crop", "crop", "切抜", "インタラクティブ切り抜き"),
         ]
         for tid, icon_name, label, tip in tools:
+            if tid == "mosaic":
+                # Visual group separator between Drawing tools and Privacy/Crop tools (#22)
+                tb_lay.addWidget(_sep())
             btn = QPushButton(label)
             btn.setIcon(svg_icon(icon_name, None, 14))
             btn.setIconSize(icon_sz)
@@ -1253,6 +1278,13 @@ class EditorWindow(QMainWindow):
             self.crop_aspect_combo.addItem(alabel, aval)
         self.crop_aspect_combo.currentIndexChanged.connect(self._on_crop_aspect_changed)
         cbar_lay.addWidget(self.crop_aspect_combo)
+
+        self.crop_guide_combo = QComboBox()
+        self.crop_guide_combo.setFixedWidth(92)
+        for glbl, gval in (("三分割", "thirds"), ("黄金比", "golden"), ("中央十字", "cross"), ("ガイドなし", "none")):
+            self.crop_guide_combo.addItem(glbl, gval)
+        self.crop_guide_combo.currentIndexChanged.connect(self._on_crop_guide_changed)
+        cbar_lay.addWidget(self.crop_guide_combo)
 
         btn_crop_cancel = QPushButton("キャンセル (Esc)")
         btn_crop_cancel.clicked.connect(self.cancel_interactive_crop)
@@ -1445,6 +1477,31 @@ class EditorWindow(QMainWindow):
         self.text_outline_chk.setChecked(self.text_outline)
         self.text_outline_chk.toggled.connect(self._on_text_outline_toggled)
         s_style.addWidget(self.text_outline_chk)
+
+        # Freehand brush mode (#18) & Callout tail direction (#26)
+        extra_style_row = QHBoxLayout()
+        extra_style_row.setSpacing(4)
+        self.brush_mode_combo = QComboBox()
+        self.brush_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.brush_mode_combo.setMinimumContentsLength(4)
+        self.brush_mode_combo.setFixedHeight(25)
+        self.brush_mode_combo.setToolTip("自由塗りブラシのマスク方式")
+        for blbl, bval in (("塗:モザイク", "mosaic"), ("塗:ぼかし", "blur"), ("塗:黒塗り", "black")):
+            self.brush_mode_combo.addItem(blbl, bval)
+        self.brush_mode_combo.currentIndexChanged.connect(self._on_brush_mode_changed)
+
+        self.tail_dir_combo = QComboBox()
+        self.tail_dir_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.tail_dir_combo.setMinimumContentsLength(4)
+        self.tail_dir_combo.setFixedHeight(25)
+        self.tail_dir_combo.setToolTip("吹き出しのしっぽ向き")
+        for tlbl, tval in (("吹出:下左", "bl"), ("吹出:下右", "br"), ("吹出:上左", "tl"), ("吹出:上右", "tr")):
+            self.tail_dir_combo.addItem(tlbl, tval)
+        self.tail_dir_combo.currentIndexChanged.connect(self._on_tail_dir_changed)
+
+        extra_style_row.addWidget(self.brush_mode_combo, 1)
+        extra_style_row.addWidget(self.tail_dir_combo, 1)
+        s_style.addLayout(extra_style_row)
 
         # 1.5 Non-destructive Image Quality Enhancement & Style Presets (#4)
         s_enh = _sec("enhance", "加工スタイル・画質補正（非破壊）")
@@ -1857,18 +1914,29 @@ class EditorWindow(QMainWindow):
             btn.setMinimumWidth(0)
             btn.setFixedHeight(22)
             btn.setToolTip(f"{hex_col} をクリックでコピー")
+            qc = QColor(hex_col)
+            luma = 0.299 * qc.red() + 0.587 * qc.green() + 0.114 * qc.blue()
+            fg = "#0f172a" if luma >= 150 else "#ffffff"
             btn.setStyleSheet(
-                f"QPushButton {{ background-color: {hex_col}; border: 1px solid rgba(255,255,255,110); "
-                f"border-radius: 6px; padding: 0; }}"
+                f"QPushButton {{ background-color: {hex_col}; color: {fg}; font-weight: 700; font-size: 11px; "
+                f"border: 1px solid rgba(255,255,255,110); border-radius: 6px; padding: 0; }}"
                 f"QPushButton:hover {{ border: 2px solid #ffffff; }}"
             )
-            btn.clicked.connect(lambda _c=False, h=hex_col: self._copy_palette_hex(h))
+            btn.clicked.connect(lambda _c=False, h=hex_col, b=btn: self._copy_palette_hex(h, b))
             self._palette_row.addWidget(btn, 1)
             self._palette_buttons.append(btn)
 
-    def _copy_palette_hex(self, hex_col: str) -> None:
+    def _copy_palette_hex(self, hex_col: str, btn: QPushButton | None = None) -> None:
         QApplication.clipboard().setText(hex_col)
         self._toast(f"カラーコードをコピーしました: {hex_col}")
+        if btn is not None and shiboken6.isValid(btn):
+            btn.setText("✓")
+
+            def _clear() -> None:
+                if shiboken6.isValid(btn):
+                    btn.setText("")
+
+            QTimer.singleShot(1100, self, _clear)
 
     def _refresh_canvas_preview(self) -> None:
         self._rendered_image = self.doc.render()
@@ -2048,6 +2116,22 @@ class EditorWindow(QMainWindow):
         self.crop_aspect_ratio = self.crop_aspect_combo.currentData()
         if self.active_tool == "crop":
             self.canvas.snap_crop_to_aspect()
+
+    def _on_crop_guide_changed(self) -> None:
+        self.crop_guide_mode = str(self.crop_guide_combo.currentData() or "thirds")
+        self.canvas.update()
+
+    def _on_brush_mode_changed(self) -> None:
+        self.brush_mode = str(self.brush_mode_combo.currentData() or "mosaic")
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, brush_mode=self.brush_mode):
+                self._refresh_canvas()
+
+    def _on_tail_dir_changed(self) -> None:
+        self.callout_tail_dir = str(self.tail_dir_combo.currentData() or "bl")
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, tail_dir=self.callout_tail_dir):
+                self._refresh_canvas()
 
     def _on_export_preset_changed(self) -> None:
         preset_key = self.preset_combo.currentData()
@@ -2558,6 +2642,7 @@ class EditorWindow(QMainWindow):
             color=self.stroke_color,
             width=self.stroke_width,
             intensity=self.redact_intensity,
+            brush_mode=self.brush_mode,
             points=points,
         )
         idx = self.doc.add_item(item)
@@ -2594,6 +2679,7 @@ class EditorWindow(QMainWindow):
             bold=self.font_bold,
             outline=self.text_outline,
             intensity=self.redact_intensity,
+            tail_dir=self.callout_tail_dir,
         )
         idx = self.doc.add_item(item)
         self.set_selected_item(idx)
