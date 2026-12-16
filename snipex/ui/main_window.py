@@ -942,7 +942,7 @@ class LauncherWindow(QMainWindow):
         if self._rec_runner.is_running:
             return
 
-        self._rec_guide = _CaptureFrameGuide(region, color="#f87171", pulse=True, show_rec_badge=True)
+        self._rec_guide = _CaptureFrameGuide(region, color="#f87171", pulse=True)
         self._rec_guide.show_over_region()
         self._set_tray_badge("#ef4444")
 
@@ -967,7 +967,6 @@ class LauncherWindow(QMainWindow):
         self._rec_dialog.show()
 
         BackgroundTaskRunner.connect_queued(worker.progress, self._rec_dialog.update_record_progress)
-        BackgroundTaskRunner.connect_queued(worker.progress, self._rec_guide.set_elapsed)
         BackgroundTaskRunner.connect_queued(worker.encoding, self._rec_dialog.set_encoding_state)
         BackgroundTaskRunner.connect_queued(worker.finished, self._on_record_finished)
         self._rec_runner.start(worker)
