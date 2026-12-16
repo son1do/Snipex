@@ -479,3 +479,21 @@ def test_text_outline_style_update():
     assert doc.items[idx].outline is False
     out = doc.render()
     assert out.size == (200, 100)
+
+
+def test_uia_snapshot_respects_z_order_occlusion():
+    # Front window (z_index=0) covers (0,0,500,500), background window (z_index=1) has a smaller button at (50,50,40,40).
+    # Hovering at (60, 60) must snap to the front window (or its own elements), NEVER the hidden background button.
+    snap = UIElementSnapshot(
+        [
+            UIElementBox(Rect(0, 0, 500, 500), "FrontWin", "Window", 0, owner_hwnd=100, z_index=0),
+            UIElementBox(Rect(20, 20, 200, 180), "FrontPanel", "Pane", 2, owner_hwnd=100, z_index=0),
+            UIElementBox(Rect(0, 0, 800, 600), "BackWin", "Window", 0, owner_hwnd=200, z_index=1),
+            UIElementBox(Rect(50, 50, 40, 40), "HiddenBackBtn", "Button", 4, owner_hwnd=200, z_index=1),
+        ]
+    )
+    hits = snap.find_all_at(60, 60)
+    assert [h.name for h in hits] == ["FrontPanel", "FrontWin"]
+    assert snap.find_best_at(60, 60).name == "FrontPanel"
+    # Outside front window -> background window is visible and snappable
+    assert snap.find_best_at(650, 300).name == "BackWin"
