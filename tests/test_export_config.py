@@ -138,3 +138,16 @@ def test_resolve_unique_output_path_shared_helper(tmp_path: Path):
 
     p2 = resolve_unique_output_path(tmp_path, "{app}", "App", "mp4", subfolder_mode="app")
     assert p2.name == "App_1.mp4"
+
+
+def test_jpeg_export_composites_rgba_onto_white():
+    import io
+
+    from snipex.export_manager import encode_image
+
+    rgba = Image.new("RGBA", (40, 40), (0, 0, 0, 0))
+    data, ext = encode_image(rgba, fmt="jpg", quality=95)
+    assert ext == "jpg"
+    decoded = Image.open(io.BytesIO(data)).convert("RGB")
+    r, g, b = decoded.getpixel((20, 20))
+    assert r > 240 and g > 240 and b > 240

@@ -452,3 +452,53 @@ def test_history_timeline_labels_and_jump():
     assert doc.state.vignette == 0.0
     assert doc.jump_to_history(3) is True
     assert doc.state.cutout_shape == "circle"
+
+
+def test_style_preset_preserves_photo_grading_and_grain_fade():
+    img = Image.new("RGB", (140, 100), (60, 90, 140))
+    doc = AnnotationDocument(img)
+    doc.set_photo_grading(
+        temperature=0.35,
+        tint=-0.15,
+        highlights=-0.25,
+        shadows=0.3,
+        vignette=0.45,
+        grain=0.4,
+        fade=0.3,
+        color_pop_enabled=True,
+        color_pop_color="#FF9500",
+        free_angle=6.0,
+    )
+    exported = doc.export_style_preset("My Film")
+    assert exported["grain"] == 0.4
+    assert exported["fade"] == 0.3
+    assert exported["temperature"] == 0.35
+
+    doc2 = AnnotationDocument(img)
+    doc2.apply_style_preset(exported)
+    assert doc2.state.grain == 0.4
+    assert doc2.state.fade == 0.3
+    assert doc2.state.vignette == 0.45
+    assert "My Film" in doc2.history_labels[-1]
+
+
+def test_rgba_preserved_with_highlighter_callout_watermark():
+    img = Image.new("RGB", (180, 140), (255, 255, 255))
+    ImageDraw.Draw(img).rectangle((40, 40, 140, 100), fill=(30, 120, 200))
+    doc = AnnotationDocument(img)
+    doc.add_color_key((255, 255, 255), tolerance=20)
+    doc.add_item(AnnotationItem(kind="highlighter", x0=50, y0=50, x1=120, y1=80, points=[(50, 50), (120, 80)]))
+    doc.add_item(AnnotationItem(kind="callout", x0=45, y0=45, x1=130, y1=95, text="Hi"))
+    doc.set_watermark(True, "@Snipex")
+
+    out = doc.render()
+    assert out.mode == "RGBA"
+    assert out.getpixel((5, 5))[3] == 0
+
+
+def test_curved_arrow_hit_test_matches_midpoint_curve():
+    # Horizontal arrow from (20, 100) to (220, 100) curves upward/downward by ~48px
+    item = AnnotationItem(kind="arrow", x0=20, y0=100, x1=220, y1=100, arrow_style="curve", width=4)
+    # Bezier midpoint at t=0.5 is offset by 0.5 * bend (~24px) from straight line
+    assert item.hit_test(120, 124) is True
+    assert item.hit_test(120, 20) is False
