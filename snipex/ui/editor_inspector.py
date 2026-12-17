@@ -1087,6 +1087,14 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     btn_resize.setToolTip("ピクセル・%・SNSサイズ指定で画像をリサイズ（Undo対応）")
     btn_resize.clicked.connect(editor.run_resize_dialog)
     res_persp_row.addWidget(btn_resize, 1)
+
+    editor.btn_perspective = QPushButton("台形補正")
+    editor.btn_perspective.setObjectName("compactBtn")
+    editor.btn_perspective.setCheckable(True)
+    editor.btn_perspective.setMinimumWidth(0)
+    editor.btn_perspective.setToolTip("4隅をドラッグして斜めの書類・ホワイトボードを正面に補正 (#12)")
+    editor.btn_perspective.clicked.connect(lambda: editor.select_tool("perspective"))
+    res_persp_row.addWidget(editor.btn_perspective, 1)
     c_tf.addLayout(res_persp_row)
 
     c_ocr = _card(tab_tools, "OCR・機密マスク・QR")

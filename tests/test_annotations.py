@@ -742,3 +742,15 @@ def test_clone_stamp_and_local_retouch_brushes():
     for m in ("sponge_up", "sponge_down", "local_blur", "local_sharpen"):
         res = apply_local_brush_stroke(mid, [(30, 40), (70, 40)], m, radius=12, strength=0.6)
         assert res.size == mid.size
+
+
+def test_perspective_correction_warps_quad_to_rectangle():
+    from snipex.image_effects import apply_perspective_correction
+
+    img = Image.new("RGB", (200, 150), (30, 60, 90))
+    ImageDraw.Draw(img).polygon([(30, 20), (170, 30), (185, 130), (15, 120)], fill=(220, 200, 180))
+    warped = apply_perspective_correction(img, [(30, 20), (170, 30), (185, 130), (15, 120)])
+    assert warped.width >= 140 and warped.height >= 90
+    # Center of warped quadrilateral should be the bright inner polygon color
+    c = warped.getpixel((warped.width // 2, warped.height // 2))
+    assert c[0] > 180 and c[1] > 160

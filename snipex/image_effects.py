@@ -680,3 +680,40 @@ def build_clipping_overlay_image(img: Image.Image) -> Image.Image:
     overlay[hi_mask] = (239, 68, 68, 175)
     overlay[lo_mask] = (59, 130, 246, 175)
     return Image.fromarray(overlay, mode="RGBA")
+
+
+def apply_perspective_correction(
+    img: Image.Image,
+    quad_points: list[tuple[float, float]],
+) -> Image.Image:
+    """Warp a 4-corner quadrilateral [TL, TR, BR, BL] into a straight front-facing rectangle (#12)."""
+    if len(quad_points) != 4:
+        return img.copy()
+
+    import cv2
+
+    pts = np.array(quad_points, dtype=np.float32)
+    tl, tr, br, bl = pts[0], pts[1], pts[2], pts[3]
+
+    w_top = float(np.linalg.norm(tr - tl))
+    w_bot = float(np.linalg.norm(br - bl))
+    h_left = float(np.linalg.norm(bl - tl))
+    h_right = float(np.linalg.norm(br - tr))
+    out_w = max(16, int(round(max(w_top, w_bot))))
+    out_h = max(16, int(round(max(h_left, h_right))))
+
+    dst = np.array(
+        [[0.0, 0.0], [out_w - 1.0, 0.0], [out_w - 1.0, out_h - 1.0], [0.0, out_h - 1.0]],
+        dtype=np.float32,
+    )
+    mat = cv2.getPerspectiveTransform(pts, dst)
+    has_alpha = img.mode == "RGBA"
+    src_arr = np.asarray(img.convert("RGBA") if has_alpha else img.convert("RGB"), dtype=np.uint8)
+    warped = cv2.warpPerspective(
+        src_arr,
+        mat,
+        (out_w, out_h),
+        flags=cv2.INTER_CUBIC,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    return Image.fromarray(warped, mode="RGBA" if has_alpha else "RGB")

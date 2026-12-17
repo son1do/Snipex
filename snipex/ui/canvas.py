@@ -101,12 +101,37 @@ class _ImageCanvas(QWidget):
         # AI hard-mask brush strokes in base image coordinates (#10)
         self._ai_mask_strokes: list[tuple[list[tuple[int, int]], int]] = []
         self._clone_source_base: tuple[int, int] | None = None
+        self._persp_points: list[list[float]] | None = None  # [TL, TR, BR, BL] in base coords (#12)
+        self._persp_drag_idx: int | None = None
         self.setMouseTracking(True)
         self._update_size()
 
     def clear_ai_mask(self) -> None:
         self._ai_mask_strokes.clear()
         self.update()
+
+    def start_perspective_mode(self) -> None:
+        base = self.editor.doc.active_base_image
+        bw, bh = float(base.width), float(base.height)
+        mx, my = bw * 0.08, bh * 0.08
+        self._persp_points = [
+            [mx, my],
+            [bw - mx, my],
+            [bw - mx, bh - my],
+            [mx, bh - my],
+        ]
+        self._persp_drag_idx = None
+        self.update()
+
+    def clear_perspective_mode(self) -> None:
+        self._persp_points = None
+        self._persp_drag_idx = None
+        self.update()
+
+    def get_perspective_points(self) -> list[tuple[float, float]] | None:
+        if not self._persp_points or len(self._persp_points) != 4:
+            return None
+        return [(float(p[0]), float(p[1])) for p in self._persp_points]
 
     def has_ai_mask(self) -> bool:
         return bool(self._ai_mask_strokes)
@@ -601,6 +626,30 @@ class _ImageCanvas(QWidget):
                 painter.drawEllipse(QPointF(sx_w, sy_w), 6.0, 6.0)
 
         # Non-destructive overlay guides (thirds / grid / 16:9 safe zone) (#24)
+        if self.editor.active_tool == "perspective" and self._persp_points and len(self._persp_points) == 4:
+            wpts = [self._base_to_widget_pt(int(round(p[0])), int(round(p[1]))) for p in self._persp_points]
+            painter.setPen(QPen(QColor("#38bdf8"), 2.0))
+            painter.setBrush(QColor(56, 189, 248, 28))
+            poly = QPainterPath()
+            poly.moveTo(wpts[0])
+            for wp in wpts[1:]:
+                poly.lineTo(wp)
+            poly.closeSubpath()
+            painter.drawPath(poly)
+            painter.setPen(QPen(QColor(186, 230, 253, 120), 1.0, Qt.PenStyle.DashLine))
+            for frac in (1.0 / 3.0, 2.0 / 3.0):
+                top_p = QPointF(wpts[0].x() + (wpts[1].x() - wpts[0].x()) * frac, wpts[0].y() + (wpts[1].y() - wpts[0].y()) * frac)
+                bot_p = QPointF(wpts[3].x() + (wpts[2].x() - wpts[3].x()) * frac, wpts[3].y() + (wpts[2].y() - wpts[3].y()) * frac)
+                left_p = QPointF(wpts[0].x() + (wpts[3].x() - wpts[0].x()) * frac, wpts[0].y() + (wpts[3].y() - wpts[0].y()) * frac)
+                right_p = QPointF(wpts[1].x() + (wpts[2].x() - wpts[1].x()) * frac, wpts[1].y() + (wpts[2].y() - wpts[1].y()) * frac)
+                painter.drawLine(top_p, bot_p)
+                painter.drawLine(left_p, right_p)
+            for idx_h, wp in enumerate(wpts):
+                active = idx_h == self._persp_drag_idx
+                painter.setPen(QPen(QColor("#0284c7"), 2.0))
+                painter.setBrush(QColor("#bae6fd" if active else "#ffffff"))
+                painter.drawEllipse(wp, 7.5 if active else 6.5, 7.5 if active else 6.5)
+
         if self._overlay_guide_mode != "none":
             w, h = self.width(), self.height()
             if self._overlay_guide_mode == "thirds":
@@ -793,6 +842,15 @@ class _ImageCanvas(QWidget):
             self.editor.apply_text_at((bx, by))
             return
 
+        if self.editor.active_tool == "perspective" and self._persp_points:
+            for idx_h, p in enumerate(self._persp_points):
+                wp = self._base_to_widget_pt(int(round(p[0])), int(round(p[1])))
+                if (wp.x() - pt.x()) ** 2 + (wp.y() - pt.y()) ** 2 <= 16.0 ** 2:
+                    self._persp_drag_idx = idx_h
+                    self.update()
+                    return
+            return
+
         if self.editor.active_tool == "clone":
             self.editor.set_selected_item(None)
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
@@ -824,6 +882,17 @@ class _ImageCanvas(QWidget):
         self._hover_pos = event.position().toPoint()
         if self._dragging_split and self._split_compare_enabled:
             self._split_ratio = max(0.02, min(0.98, event.position().x() / float(max(1, self.width()))))
+            self.update()
+            event.accept()
+            return
+        if self.editor.active_tool == "perspective" and self._persp_drag_idx is not None and self._persp_points:
+            rx, ry = self._to_rendered_pt(self._hover_pos)
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            base = self.editor.doc.active_base_image
+            self._persp_points[self._persp_drag_idx] = [
+                float(max(0, min(base.width - 1, bx))),
+                float(max(0, min(base.height - 1, by))),
+            ]
             self.update()
             event.accept()
             return
@@ -1047,6 +1116,11 @@ class _ImageCanvas(QWidget):
                 self.editor.move_annotation(idx, dx, dy)
             else:
                 self.update()
+            return
+
+        if self._persp_drag_idx is not None:
+            self._persp_drag_idx = None
+            self.update()
             return
 
         if self._freehand_points:

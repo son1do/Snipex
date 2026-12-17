@@ -52,6 +52,7 @@ from ..constants import TOOL_LABELS
 from ..export_manager import compress_and_resize
 from ..image_effects import (
     GRADIENT_PRESETS,
+    apply_perspective_correction,
     build_clipping_overlay_image,
     compute_wb_from_gray_point,
     extract_dominant_colors,
@@ -788,6 +789,25 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.ai_mask_bar.setVisible(False)
         host_lay.addWidget(self.ai_mask_bar)
 
+        # Perspective 4-corner correction bar (shown only while perspective tool is active #12)
+        self.persp_bar = QFrame()
+        self.persp_bar.setObjectName("cropConfirmBar")
+        pbar_lay = QHBoxLayout(self.persp_bar)
+        pbar_lay.setContentsMargins(10, 6, 10, 6)
+        pbar_lay.setSpacing(6)
+        pbar_lbl = QLabel("4隅の丸ハンドルをドラッグして正面にしたい枠に合わせ、適用してください")
+        pbar_lbl.setStyleSheet("font-size: 11px;")
+        btn_persp_cancel = QPushButton("キャンセル (Esc)")
+        btn_persp_cancel.clicked.connect(self.cancel_perspective_correction)
+        btn_persp_apply = QPushButton("台形補正を適用 (Enter)")
+        btn_persp_apply.setObjectName("primaryBtn")
+        btn_persp_apply.clicked.connect(self.apply_interactive_perspective)
+        pbar_lay.addWidget(pbar_lbl, 1)
+        pbar_lay.addWidget(btn_persp_cancel)
+        pbar_lay.addWidget(btn_persp_apply)
+        self.persp_bar.setVisible(False)
+        host_lay.addWidget(self.persp_bar)
+
         self.zoom_pill = self._build_zoom_pill(self.canvas_host)
 
         self.left_inspector, self.inspector = build_editor_inspectors(self)
@@ -870,6 +890,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 bottom_pad += max(42, self.crop_bar.height()) + 8
             if hasattr(self, "ai_mask_bar") and self.ai_mask_bar.isVisible():
                 bottom_pad += max(42, self.ai_mask_bar.height()) + 8
+            if hasattr(self, "persp_bar") and self.persp_bar.isVisible():
+                bottom_pad += max(42, self.persp_bar.height()) + 8
             y = max(12, self.canvas_host.height() - self.zoom_pill.height() - bottom_pad)
             self.zoom_pill.move(x, y)
             self.zoom_pill.raise_()
@@ -2067,6 +2089,15 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                     self.cancel_interactive_crop()
                     event.accept()
                     return
+            if self.active_tool == "perspective":
+                if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                    self.apply_interactive_perspective()
+                    event.accept()
+                    return
+                if event.key() == Qt.Key.Key_Escape:
+                    self.cancel_perspective_correction()
+                    event.accept()
+                    return
             if event.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace) and self.selected_item_idx is not None:
                 self.delete_selected_annotation()
                 event.accept()
@@ -2174,7 +2205,17 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             self.ai_mask_bar.setVisible(tool_id == "ai_mask")
             if tool_id != "ai_mask":
                 self.canvas.clear_ai_mask()
-        if tool_id in ("eyedropper", "color_key", "color_pop_pick"):
+        if hasattr(self, "btn_perspective"):
+            self.btn_perspective.blockSignals(True)
+            self.btn_perspective.setChecked(tool_id == "perspective")
+            self.btn_perspective.blockSignals(False)
+        if hasattr(self, "persp_bar"):
+            self.persp_bar.setVisible(tool_id == "perspective")
+            if tool_id == "perspective":
+                self.canvas.start_perspective_mode()
+            else:
+                self.canvas.clear_perspective_mode()
+        if tool_id in ("eyedropper", "color_key", "color_pop_pick", "wb_pick"):
             self.canvas.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
@@ -2496,6 +2537,21 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.doc.apply_ai_background_removal(resized, label=f"リサイズ ({new_w}×{new_h})")
         self._refresh_canvas()
         self._toast(f"サイズを変更しました: {new_w}×{new_h} px（Undo可）")
+
+    def apply_interactive_perspective(self) -> None:
+        pts = self.canvas.get_perspective_points()
+        if not pts:
+            self.cancel_perspective_correction()
+            return
+        warped = apply_perspective_correction(self.doc.active_base_image, pts)
+        self.doc.apply_ai_background_removal(warped, label="台形/パース補正")
+        self.select_tool("select")
+        self._refresh_canvas()
+        self._toast(f"台形/パース補正を適用しました ({warped.width}×{warped.height} px・Undo可)")
+
+    def cancel_perspective_correction(self) -> None:
+        self.canvas.clear_perspective_mode()
+        self.select_tool("select")
 
     def _tick_ocr_pulse(self) -> None:
         self._ocr_pulse_step = (self._ocr_pulse_step + 1) % 4
