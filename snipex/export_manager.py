@@ -69,7 +69,8 @@ def encode_image(img: Image.Image, fmt: str = "png", quality: int = 88) -> tuple
         img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
         return buf.getvalue(), "jpg"
     if f == "webp":
-        img.convert("RGB").save(buf, format="WEBP", quality=quality, method=4)
+        target = img.convert("RGBA") if img.mode == "RGBA" else img.convert("RGB")
+        target.save(buf, format="WEBP", quality=quality, method=4)
         return buf.getvalue(), "webp"
     img.save(buf, format="PNG", optimize=True)
     return buf.getvalue(), "png"

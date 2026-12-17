@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import math
+
 import numpy as np
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
@@ -76,6 +78,8 @@ def apply_image_enhance(
     ):
         return img
 
+    has_alpha = img.mode == "RGBA"
+    alpha_band = img.getchannel("A") if has_alpha else None
     out = img.convert("RGB")
     if auto_enhance:
         out = ImageOps.autocontrast(out, cutoff=0.5)
@@ -94,6 +98,9 @@ def apply_image_enhance(
             out = out.filter(ImageFilter.UnsharpMask(radius=1.4, percent=pct, threshold=2))
         else:
             out = ImageEnhance.Sharpness(out).enhance(max(0.0, sharpness))
+    if has_alpha and alpha_band is not None:
+        out = out.convert("RGBA")
+        out.putalpha(alpha_band)
     return out
 
 
@@ -233,3 +240,170 @@ def extract_dominant_colors(img: Image.Image, count: int = 5) -> list[str]:
             picked.append((palette[base], palette[base + 1], palette[base + 2]))
 
     return [f"#{r:02X}{g:02X}{b:02X}" for r, g, b in picked]
+
+
+def _hex_to_rgb_tuple(hex_color: str) -> tuple[int, int, int] | None:
+    s = hex_color.strip().lstrip("#")
+    if len(s) != 6:
+        return None
+    try:
+        return (int(s[0:2], 16), int(s[2:4], 16), int(s[4:6], 16))
+    except ValueError:
+        return None
+
+
+def apply_photo_adjustments(
+    img: Image.Image,
+    *,
+    temperature: float = 0.0,
+    tint: float = 0.0,
+    highlights: float = 0.0,
+    shadows: float = 0.0,
+    vignette: float = 0.0,
+    color_pop_enabled: bool = False,
+    color_pop_hex: str = "#FF3B30",
+    color_pop_tolerance: float = 38.0,
+) -> Image.Image:
+    """Non-destructive NumPy-accelerated photo grading (WB, tone, vignette, color splash)."""
+    has_op = (
+        abs(temperature) > 0.005
+        or abs(tint) > 0.005
+        or abs(highlights) > 0.005
+        or abs(shadows) > 0.005
+        or vignette > 0.005
+        or color_pop_enabled
+    )
+    if not has_op:
+        return img.copy()
+
+    has_alpha = img.mode == "RGBA"
+    alpha_band = img.getchannel("A") if has_alpha else None
+    arr = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+
+    # 1. White balance: temperature (-1..1) & tint (-1..1)
+    if abs(temperature) > 0.005:
+        t = max(-1.0, min(1.0, float(temperature))) * 0.18
+        arr[..., 0] = np.clip(arr[..., 0] + t, 0.0, 1.0)
+        arr[..., 2] = np.clip(arr[..., 2] - t, 0.0, 1.0)
+    if abs(tint) > 0.005:
+        ti = max(-1.0, min(1.0, float(tint))) * 0.14
+        arr[..., 1] = np.clip(arr[..., 1] - ti, 0.0, 1.0)
+        arr[..., 0] = np.clip(arr[..., 0] + ti * 0.45, 0.0, 1.0)
+        arr[..., 2] = np.clip(arr[..., 2] + ti * 0.45, 0.0, 1.0)
+
+    # 2. Highlights & Shadows recovery
+    if abs(highlights) > 0.005 or abs(shadows) > 0.005:
+        luma = 0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]
+        delta = np.zeros_like(luma)
+        if abs(highlights) > 0.005:
+            hi_w = np.clip((luma - 0.45) / 0.55, 0.0, 1.0) ** 1.6
+            delta += hi_w * max(-1.0, min(1.0, float(highlights))) * 0.35
+        if abs(shadows) > 0.005:
+            sh_w = np.clip((0.55 - luma) / 0.55, 0.0, 1.0) ** 1.6
+            delta += sh_w * max(-1.0, min(1.0, float(shadows))) * 0.38
+        arr = np.clip(arr + delta[..., None], 0.0, 1.0)
+
+    # 3. Color Pop (Color Splash): keep target hue/color, desaturate the rest smoothly
+    if color_pop_enabled:
+        target = _hex_to_rgb_tuple(color_pop_hex)
+        if target is not None:
+            tr, tg, tb = target[0] / 255.0, target[1] / 255.0, target[2] / 255.0
+            dist = np.sqrt(
+                (arr[..., 0] - tr) ** 2
+                + (arr[..., 1] - tg) ** 2
+                + (arr[..., 2] - tb) ** 2
+            )
+            tol = max(0.05, min(1.0, float(color_pop_tolerance) / 100.0))
+            feather = tol * 0.35
+            keep = np.clip(1.0 - (dist - tol) / max(0.02, feather), 0.0, 1.0)
+            gray = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2])[..., None]
+            arr = gray * (1.0 - keep[..., None]) + arr * keep[..., None]
+
+    # 4. Vignette (radial edge darkening)
+    if vignette > 0.005:
+        h, w = arr.shape[:2]
+        yy, xx = np.ogrid[:h, :w]
+        nx = (xx - (w - 1) / 2.0) / max(1.0, w / 2.0)
+        ny = (yy - (h - 1) / 2.0) / max(1.0, h / 2.0)
+        r2 = nx * nx + ny * ny
+        strength = max(0.0, min(1.0, float(vignette))) * 0.72
+        mask = np.clip(1.0 - np.clip((r2 - 0.32) / 1.35, 0.0, 1.0) * strength, 0.15, 1.0)
+        arr = arr * mask[..., None]
+
+    out = Image.fromarray((np.clip(arr, 0.0, 1.0) * 255.0).astype(np.uint8), mode="RGB")
+    if has_alpha and alpha_band is not None:
+        out = out.convert("RGBA")
+        out.putalpha(alpha_band)
+    return out
+
+
+def apply_free_rotate(img: Image.Image, angle_deg: float) -> Image.Image:
+    """Straighten/rotate image by -45..+45 deg with auto-zoom crop so no black corners appear."""
+    ang = max(-45.0, min(45.0, float(angle_deg)))
+    if abs(ang) < 0.05:
+        return img.copy()
+
+    w, h = img.size
+    rad = math.radians(abs(ang))
+    cos_a, sin_a = math.cos(rad), math.sin(rad)
+    # Inscribed scale factor keeping original aspect ratio without empty corners
+    scale = max(cos_a + sin_a * (h / max(1, w)), cos_a + sin_a * (w / max(1, h)))
+    sw = max(w, int(math.ceil(w * scale)))
+    sh = max(h, int(math.ceil(h * scale)))
+
+    src = img.convert("RGBA") if img.mode == "RGBA" else img.convert("RGB")
+    enlarged = src.resize((sw, sh), Image.Resampling.BICUBIC)
+    rotated = enlarged.rotate(-ang, resample=Image.Resampling.BICUBIC, expand=False)
+    x0 = (sw - w) // 2
+    y0 = (sh - h) // 2
+    return rotated.crop((x0, y0, x0 + w, y0 + h))
+
+
+def apply_color_key_transparency(
+    img: Image.Image,
+    target_rgb: tuple[int, int, int],
+    tolerance: int = 32,
+) -> Image.Image:
+    """Make pixels close to `target_rgb` transparent with soft anti-aliased feathering."""
+    rgba = img.convert("RGBA")
+    arr = np.asarray(rgba, dtype=np.float32).copy()
+    tr, tg, tb = float(target_rgb[0]), float(target_rgb[1]), float(target_rgb[2])
+    dist = np.sqrt(
+        (arr[..., 0] - tr) ** 2 + (arr[..., 1] - tg) ** 2 + (arr[..., 2] - tb) ** 2
+    )
+    tol = max(1.0, float(tolerance))
+    feather = max(8.0, tol * 0.35)
+    factor = np.clip((dist - tol) / feather, 0.0, 1.0)
+    arr[..., 3] = np.clip(arr[..., 3] * factor, 0.0, 255.0)
+    return Image.fromarray(arr.astype(np.uint8), mode="RGBA")
+
+
+def apply_shape_cutout(
+    img: Image.Image,
+    shape: str = "circle",
+    radius: int = 40,
+) -> Image.Image:
+    """Cut out image into a transparent PNG circle (centered square) or rounded rectangle."""
+    rgba = img.convert("RGBA")
+    w, h = rgba.size
+    if shape == "circle":
+        side = min(w, h)
+        x0 = (w - side) // 2
+        y0 = (h - side) // 2
+        rgba = rgba.crop((x0, y0, x0 + side, y0 + side))
+        w, h = side, side
+        mask = Image.new("L", (w * 2, h * 2), 0)
+        ImageDraw.Draw(mask).ellipse((0, 0, w * 2 - 1, h * 2 - 1), fill=255)
+        mask = mask.resize((w, h), Image.Resampling.LANCZOS)
+    else:
+        r = max(4, min(min(w, h) // 2, int(radius)))
+        mask = Image.new("L", (w * 2, h * 2), 0)
+        ImageDraw.Draw(mask).rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), radius=r * 2, fill=255)
+        mask = mask.resize((w, h), Image.Resampling.LANCZOS)
+
+    # Combine with existing alpha if present
+    existing_a = np.asarray(rgba.getchannel("A"), dtype=np.float32)
+    mask_a = np.asarray(mask, dtype=np.float32) / 255.0
+    combined_a = Image.fromarray(np.clip(existing_a * mask_a, 0, 255).astype(np.uint8), mode="L")
+    rgba.putalpha(combined_a)
+    return rgba

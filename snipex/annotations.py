@@ -21,7 +21,11 @@ from .annotation_renderers import (
 )
 from .image_effects import (
     apply_beautify_frame,
+    apply_color_key_transparency,
+    apply_free_rotate,
     apply_image_enhance,
+    apply_photo_adjustments,
+    apply_shape_cutout,
     apply_spotlight,
     compute_beautify_layout,
 )
@@ -170,6 +174,20 @@ class _DocState:
     frame_shadow: int = 24
     frame_border: bool = True
     frame_aspect: str = "auto"  # "auto" | "16:9" | "4:3" | "1:1"
+    # Photo color grading, free rotate, background transparency & shape cutout (#1,#2,#3,#6,#13,#15,#16)
+    temperature: float = 0.0  # -1.0 .. 1.0
+    tint: float = 0.0  # -1.0 .. 1.0
+    highlights: float = 0.0  # -1.0 .. 1.0
+    shadows: float = 0.0  # -1.0 .. 1.0
+    vignette: float = 0.0  # 0.0 .. 1.0
+    color_pop_enabled: bool = False
+    color_pop_color: str = "#FF3B30"
+    color_pop_tolerance: float = 38.0
+    free_angle: float = 0.0  # -45.0 .. 45.0
+    color_keys: list[tuple[int, int, int, int]] = field(default_factory=list)
+    cutout_shape: str = "none"  # "none" | "circle" | "rounded"
+    cutout_radius: int = 40
+    label: str = "初期状態"
 
 
 class AnnotationDocument:
@@ -239,7 +257,14 @@ class AnnotationDocument:
     def _base_cache_key(self) -> tuple:
         cb = self.state.crop_box
         cb_key = None if cb is None else (cb.x, cb.y, cb.w, cb.h)
-        return (cb_key, tuple(self.state.transforms), int(self.state.canvas_pad))
+        return (
+            cb_key,
+            tuple(self.state.transforms),
+            int(self.state.canvas_pad),
+            tuple(self.state.color_keys),
+            self.state.cutout_shape,
+            int(self.state.cutout_radius),
+        )
 
     @property
     def active_base_image(self) -> Image.Image:
@@ -265,6 +290,11 @@ class AnnotationDocument:
             expanded.paste(img, (cpad, cpad))
             img = expanded
 
+        for r, g, b, tol in self.state.color_keys:
+            img = apply_color_key_transparency(img, (r, g, b), tolerance=tol)
+        if self.state.cutout_shape in ("circle", "rounded"):
+            img = apply_shape_cutout(img, shape=self.state.cutout_shape, radius=self.state.cutout_radius)
+
         self._base_cache = (key, img)
         return img
 
@@ -278,17 +308,40 @@ class AnnotationDocument:
             round(float(self._effective("contrast")), 3),
             round(float(self._effective("saturation")), 3),
             round(float(self._effective("sharpness")), 3),
+            round(float(self._effective("temperature")), 3),
+            round(float(self._effective("tint")), 3),
+            round(float(self._effective("highlights")), 3),
+            round(float(self._effective("shadows")), 3),
+            round(float(self._effective("vignette")), 3),
+            bool(self._effective("color_pop_enabled")),
+            str(self._effective("color_pop_color")),
+            round(float(self._effective("color_pop_tolerance")), 1),
+            round(float(self._effective("free_angle")), 2),
         )
         if self._enh_cache is not None and self._enh_cache[0] == enh_key:
             return self._enh_cache[1]
 
+        out = self.active_base_image
+        if abs(enh_key[14]) >= 0.05:
+            out = apply_free_rotate(out, enh_key[14])
         out = apply_image_enhance(
-            self.active_base_image,
+            out,
             auto_enhance=enh_key[1],
             brightness=enh_key[2],
             contrast=enh_key[3],
             saturation=enh_key[4],
             sharpness=enh_key[5],
+        )
+        out = apply_photo_adjustments(
+            out,
+            temperature=enh_key[6],
+            tint=enh_key[7],
+            highlights=enh_key[8],
+            shadows=enh_key[9],
+            vignette=enh_key[10],
+            color_pop_enabled=enh_key[11],
+            color_pop_hex=enh_key[12],
+            color_pop_tolerance=enh_key[13],
         )
         self._enh_cache = (enh_key, out)
         return out
@@ -302,6 +355,17 @@ class AnnotationDocument:
         return len(self._history)
 
     @property
+    def history_labels(self) -> list[str]:
+        return [st.label for st in self._history]
+
+    def jump_to_history(self, index: int) -> bool:
+        if 0 <= index < len(self._history) and index != self._idx:
+            self.clear_preview_overrides()
+            self._idx = index
+            return True
+        return False
+
+    @property
     def is_modified(self) -> bool:
         s = self.state
         enhanced = (
@@ -310,6 +374,15 @@ class AnnotationDocument:
             or abs(s.contrast - 1.0) >= 1e-3
             or abs(s.saturation - 1.0) >= 1e-3
             or abs(s.sharpness - 1.0) >= 1e-3
+            or abs(s.temperature) >= 1e-3
+            or abs(s.tint) >= 1e-3
+            or abs(s.highlights) >= 1e-3
+            or abs(s.shadows) >= 1e-3
+            or s.vignette >= 1e-3
+            or s.color_pop_enabled
+            or abs(s.free_angle) >= 0.05
+            or bool(s.color_keys)
+            or s.cutout_shape != "none"
         )
         return (
             bool(s.items)
@@ -331,7 +404,11 @@ class AnnotationDocument:
             return (ox, oy)
         return (0, 0)
 
-    def _push_state(self, new_state: _DocState) -> None:
+    def _push_state(self, new_state: _DocState, label: str | None = None) -> None:
+        if label:
+            new_state.label = label
+        elif new_state.label == self.state.label:
+            new_state.label = "編集"
         self._history = self._history[: self._idx + 1]
         self._history.append(new_state)
         if len(self._history) > self.max_history:
@@ -345,7 +422,7 @@ class AnnotationDocument:
     def add_item(self, item: AnnotationItem) -> int:
         nxt = self._clone_state()
         nxt.items.append(item)
-        self._push_state(nxt)
+        self._push_state(nxt, f"注釈追加 ({item.kind})")
         return len(nxt.items) - 1
 
     def add_items(self, new_items: list[AnnotationItem]) -> None:
@@ -638,8 +715,86 @@ class AnnotationDocument:
             sharpness=1.0,
         )
 
+    def set_photo_grading(
+        self,
+        *,
+        temperature: float | None = None,
+        tint: float | None = None,
+        highlights: float | None = None,
+        shadows: float | None = None,
+        vignette: float | None = None,
+        color_pop_enabled: bool | None = None,
+        color_pop_color: str | None = None,
+        color_pop_tolerance: float | None = None,
+        free_angle: float | None = None,
+    ) -> bool:
+        self.clear_preview_overrides()
+        nxt = self._clone_state()
+        changed = False
+        if temperature is not None:
+            v = round(max(-1.0, min(1.0, float(temperature))), 2)
+            if abs(nxt.temperature - v) >= 1e-3:
+                nxt.temperature = v
+                changed = True
+        if tint is not None:
+            v = round(max(-1.0, min(1.0, float(tint))), 2)
+            if abs(nxt.tint - v) >= 1e-3:
+                nxt.tint = v
+                changed = True
+        if highlights is not None:
+            v = round(max(-1.0, min(1.0, float(highlights))), 2)
+            if abs(nxt.highlights - v) >= 1e-3:
+                nxt.highlights = v
+                changed = True
+        if shadows is not None:
+            v = round(max(-1.0, min(1.0, float(shadows))), 2)
+            if abs(nxt.shadows - v) >= 1e-3:
+                nxt.shadows = v
+                changed = True
+        if vignette is not None:
+            v = round(max(0.0, min(1.0, float(vignette))), 2)
+            if abs(nxt.vignette - v) >= 1e-3:
+                nxt.vignette = v
+                changed = True
+        if color_pop_enabled is not None and nxt.color_pop_enabled != bool(color_pop_enabled):
+            nxt.color_pop_enabled = bool(color_pop_enabled)
+            changed = True
+        if color_pop_color is not None and nxt.color_pop_color != str(color_pop_color).upper():
+            nxt.color_pop_color = str(color_pop_color).upper()
+            changed = True
+        if color_pop_tolerance is not None:
+            v = round(max(5.0, min(95.0, float(color_pop_tolerance))), 1)
+            if abs(nxt.color_pop_tolerance - v) >= 0.1:
+                nxt.color_pop_tolerance = v
+                changed = True
+        if free_angle is not None:
+            v = round(max(-45.0, min(45.0, float(free_angle))), 1)
+            if abs(nxt.free_angle - v) >= 0.05:
+                nxt.free_angle = v
+                changed = True
+        if changed:
+            self._push_state(nxt, "写真トーン・傾き補正")
+        return changed
+
+    def add_color_key(self, rgb: tuple[int, int, int], tolerance: int = 32) -> None:
+        nxt = self._clone_state()
+        nxt.color_keys.append((int(rgb[0]), int(rgb[1]), int(rgb[2]), max(4, min(120, int(tolerance)))))
+        self._push_state(nxt, f"背景透過 (#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X})")
+
+    def set_shape_cutout(self, shape: str, radius: int = 40) -> bool:
+        s = shape if shape in ("none", "circle", "rounded") else "none"
+        r = max(4, min(300, int(radius)))
+        if self.state.cutout_shape == s and self.state.cutout_radius == r:
+            return False
+        nxt = self._clone_state()
+        nxt.cutout_shape = s
+        nxt.cutout_radius = r
+        lbl = {"circle": "円形切り抜き", "rounded": "角丸切り抜き", "none": "切り抜き解除"}[s]
+        self._push_state(nxt, lbl)
+        return True
+
     def reset_style(self) -> bool:
-        """Reset both image enhancement and background frame style to defaults in one Undo step."""
+        """Reset image enhancement, photo grading, angle, cutout, and background frame in one Undo step."""
         self.clear_preview_overrides()
         s = self.state
         if (
@@ -648,6 +803,15 @@ class AnnotationDocument:
             and s.contrast == 1.0
             and s.saturation == 1.0
             and s.sharpness == 1.0
+            and s.temperature == 0.0
+            and s.tint == 0.0
+            and s.highlights == 0.0
+            and s.shadows == 0.0
+            and s.vignette == 0.0
+            and s.color_pop_enabled is False
+            and s.free_angle == 0.0
+            and not s.color_keys
+            and s.cutout_shape == "none"
             and s.frame_enabled is False
             and s.frame_backdrop == "gradient"
             and s.frame_preset == "Lavender"
@@ -664,6 +828,15 @@ class AnnotationDocument:
         nxt.contrast = 1.0
         nxt.saturation = 1.0
         nxt.sharpness = 1.0
+        nxt.temperature = 0.0
+        nxt.tint = 0.0
+        nxt.highlights = 0.0
+        nxt.shadows = 0.0
+        nxt.vignette = 0.0
+        nxt.color_pop_enabled = False
+        nxt.free_angle = 0.0
+        nxt.color_keys = []
+        nxt.cutout_shape = "none"
         nxt.frame_enabled = False
         nxt.frame_backdrop = "gradient"
         nxt.frame_preset = "Lavender"
@@ -672,7 +845,7 @@ class AnnotationDocument:
         nxt.frame_shadow = 24
         nxt.frame_border = True
         nxt.frame_aspect = "auto"
-        self._push_state(nxt)
+        self._push_state(nxt, "スタイル初期化")
         return True
 
     def apply_style_preset(self, preset: dict) -> None:
