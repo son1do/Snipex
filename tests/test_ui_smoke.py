@@ -250,3 +250,35 @@ def test_launcher_persists_history_across_restarts(tmp_path: Path):
     win2._hotkey_filter.unregister_all()
     win2.deleteLater()
     app.processEvents()
+
+
+def test_launcher_open_image_file_dialog_opens_editor(tmp_path: Path, monkeypatch):
+    from PySide6.QtWidgets import QFileDialog
+    from snipex.config import ConfigManager
+    from snipex.ui.main_window import LauncherWindow
+
+    app = _ensure_qapp()
+    sample = tmp_path / "photo.png"
+    img = Image.new("RGBA", (96, 64), (0, 0, 0, 0))
+    img.putpixel((40, 30), (10, 200, 255, 255))
+    img.save(sample, format="PNG")
+
+    cfg = ConfigManager(config_path=tmp_path / "cfg.json")
+    cfg.set("confirm_unsaved_close", False, auto_save=False)
+    win = LauncherWindow(cfg)
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", lambda *_a, **_kw: ([str(sample)], ""))
+    win.open_image_file()
+    app.processEvents()
+
+    assert len(win._editors) == 1
+    ed = win._editors[0]
+    assert ed.app_name == "photo"
+    assert ed.current_image.mode == "RGBA"
+    assert ed.current_image.getpixel((0, 0))[3] == 0
+
+    ed.close()
+    win.tray.hide()
+    win._hotkey_filter.unregister_all()
+    win.deleteLater()
+    app.processEvents()

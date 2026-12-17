@@ -45,7 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..ai_bg_remove import remove_background_nano_banana3, resolve_gemini_api_key
-from ..annotations import AnnotationDocument, AnnotationItem, load_pil_font
+from ..annotations import AnnotationDocument, AnnotationItem, load_image_for_editor, load_pil_font
 from ..config import ConfigManager
 from ..constants import TOOL_LABELS
 from ..export_manager import compress_and_resize, save_image_auto
@@ -420,6 +420,15 @@ class EditorWindow(QMainWindow):
             btn_cap_menu.setMenu(cap_menu)
 
             hdr_extras.extend([btn_new_cap, btn_cap_menu])
+
+        btn_open_hdr = QPushButton("")
+        btn_open_hdr.setIcon(svg_icon("folder", None, 15))
+        btn_open_hdr.setIconSize(QSize(15, 15))
+        btn_open_hdr.setFixedSize(28, 26)
+        btn_open_hdr.setToolTip("画像ファイルを開く (Ctrl+O)")
+        btn_open_hdr.clicked.connect(self.open_image_file)
+        self._themed_icon_buttons.append((btn_open_hdr, "folder"))
+        hdr_extras.append(btn_open_hdr)
 
         if self._on_open_history is not None:
             btn_hist_hdr = QPushButton("")
@@ -1515,6 +1524,7 @@ class EditorWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+S"), self, self.save_auto)
         QShortcut(QKeySequence("Ctrl+D"), self, self.duplicate_selected_annotation)
         QShortcut(QKeySequence("Ctrl+V"), self, self.open_from_clipboard)
+        QShortcut(QKeySequence("Ctrl+O"), self, self.open_image_file)
         QShortcut(QKeySequence("Ctrl+N"), self, lambda: self._request_new_capture("normal"))
         QShortcut(QKeySequence("Ctrl+H"), self, self.open_history)
         QShortcut(QKeySequence("Ctrl+,"), self, self.open_settings)
@@ -1544,10 +1554,26 @@ class EditorWindow(QMainWindow):
             self._drop_overlay.hide()
         for p in extract_dropped_image_paths(event.mimeData()):
             try:
-                img = Image.open(p).convert("RGB")
+                img = load_image_for_editor(p)
                 self._spawn_child_editor(img, p.stem)
             except Exception as exc:
                 QMessageBox.warning(self, "画像読込エラー", str(exc))
+
+    def open_image_file(self) -> None:
+        start_dir = str(self.config.get("save_dir", ""))
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "編集する画像ファイルを選択",
+            start_dir,
+            "画像ファイル (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;すべてのファイル (*)",
+        )
+        for path_str in paths:
+            p = Path(path_str)
+            try:
+                img = load_image_for_editor(p)
+                self._spawn_child_editor(img, p.stem)
+            except Exception as exc:
+                QMessageBox.warning(self, "画像読込エラー", f"{p.name} を開けませんでした:\n{exc}")
 
     def open_from_clipboard(self) -> None:
         img = read_clipboard_pil_image()

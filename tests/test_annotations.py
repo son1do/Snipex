@@ -529,3 +529,24 @@ def test_expand_canvas_preserves_rgba_alpha():
     assert out.size == (140, 120)
     assert out.getpixel((5, 5))[3] == 0
     assert out.getpixel((70, 60))[3] == 255
+
+
+def test_load_image_for_editor_preserves_png_alpha(tmp_path: Path):
+    from snipex.annotations import load_image_for_editor
+
+    rgba_path = tmp_path / "alpha.png"
+    rgba = Image.new("RGBA", (64, 48), (0, 0, 0, 0))
+    ImageDraw.Draw(rgba).rectangle((16, 12, 48, 36), fill=(255, 80, 40, 255))
+    rgba.save(rgba_path, format="PNG")
+
+    loaded = load_image_for_editor(rgba_path)
+    assert loaded.mode == "RGBA"
+    doc = AnnotationDocument(loaded)
+    out = doc.render()
+    assert out.mode == "RGBA"
+    assert out.getpixel((2, 2))[3] == 0
+    assert out.getpixel((32, 24))[3] == 255
+
+    opaque_path = tmp_path / "opaque.png"
+    Image.new("RGBA", (32, 32), (10, 20, 30, 255)).save(opaque_path, format="PNG")
+    assert load_image_for_editor(opaque_path).mode == "RGB"

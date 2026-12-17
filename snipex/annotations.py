@@ -230,6 +230,23 @@ class _DocState:
     label: str = "初期状態"
 
 
+def _has_alpha_channel(img: Image.Image) -> bool:
+    if img.mode in ("RGBA", "LA", "PA"):
+        return True
+    return "transparency" in img.info
+
+
+def load_image_for_editor(path) -> Image.Image:
+    """Load an image file preserving alpha transparency when present."""
+    with Image.open(path) as raw:
+        if _has_alpha_channel(raw):
+            rgba = raw.convert("RGBA")
+            extrema = rgba.getchannel("A").getextrema()
+            if extrema[0] < 255:
+                return rgba
+        return raw.convert("RGB")
+
+
 class AnnotationDocument:
     """Non-destructive vector annotation + crop + transform + enhance + watermark + frame document.
 
@@ -238,7 +255,11 @@ class AnnotationDocument:
     """
 
     def __init__(self, base_image: Image.Image, max_history: int = MAX_UNDO_HISTORY) -> None:
-        self.base_image: Image.Image = base_image.convert("RGB")
+        if _has_alpha_channel(base_image):
+            rgba = base_image.convert("RGBA")
+            self.base_image: Image.Image = rgba if rgba.getchannel("A").getextrema()[0] < 255 else rgba.convert("RGB")
+        else:
+            self.base_image = base_image.convert("RGB")
         self.max_history: int = max(2, int(max_history))
         self.frame_padding: int = 48
         self._preview_overrides: dict[str, object] = {}

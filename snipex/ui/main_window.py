@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -44,6 +45,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, APP_VERSION
+from ..annotations import load_image_for_editor
 from ..capture_engine import capture_region, capture_virtual_screen, detect_target_app_name
 from ..config import ConfigManager
 from ..qr_decoder import decode_qr_codes
@@ -164,6 +166,7 @@ class LauncherWindow(QMainWindow):
         self._setup_tray()
         self._setup_hotkeys()
         QShortcut(QKeySequence("Ctrl+V"), self, self.open_from_clipboard)
+        QShortcut(QKeySequence("Ctrl+O"), self, self.open_image_file)
         enable_clear_window(self, mode="acrylic")
 
     def _build_ui(self) -> None:
@@ -228,6 +231,13 @@ class LauncherWindow(QMainWindow):
         self.delay_combo.addItem("5 秒後", 5)
         self.delay_combo.addItem("10 秒後", 10)
         top_row.addWidget(self.delay_combo, 1)
+
+        btn_open = QPushButton("画像を開く...")
+        btn_open.setIcon(svg_icon("folder", None, 15))
+        btn_open.setToolTip("PC 内の画像ファイルを選択してエディタで開く (Ctrl+O)")
+        btn_open.clicked.connect(self.open_image_file)
+        self._themed_buttons.append((btn_open, "folder", 15, None))
+        top_row.addWidget(btn_open)
 
         btn_clip = QPushButton("クリップボードから編集")
         btn_clip.setIcon(svg_icon("clipboard_in", None, 15))
@@ -374,6 +384,7 @@ class LauncherWindow(QMainWindow):
             ("ocr", "即OCR", None, lambda: self.trigger_capture("ocr")),
             ("qr", "即QR読取", None, lambda: self.trigger_capture("qr")),
             ("record", "短尺録画 (MP4/WebP/GIF · 3秒前カウント)", None, lambda: self.trigger_capture("record")),
+            ("folder", "画像ファイルを開く (Ctrl+O)", None, self.open_image_file),
             ("clipboard_in", "クリップボード編集", None, self.open_from_clipboard),
         ]
         for icon_name, tip, obj_name, slot in dock_items:
@@ -593,10 +604,26 @@ class LauncherWindow(QMainWindow):
             self._drop_overlay.hide()
         for p in extract_dropped_image_paths(event.mimeData()):
             try:
-                img = Image.open(p).convert("RGB")
+                img = load_image_for_editor(p)
                 self._open_editor(img, p.stem)
             except Exception as exc:
                 QMessageBox.warning(self, "画像読込エラー", str(exc))
+
+    def open_image_file(self) -> None:
+        start_dir = str(self.config.get("save_dir", ""))
+        paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "編集する画像ファイルを選択",
+            start_dir,
+            "画像ファイル (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;すべてのファイル (*)",
+        )
+        for path_str in paths:
+            p = Path(path_str)
+            try:
+                img = load_image_for_editor(p)
+                self._open_editor(img, p.stem)
+            except Exception as exc:
+                QMessageBox.warning(self, "画像読込エラー", f"{p.name} を開けませんでした:\n{exc}")
 
     def open_from_clipboard(self) -> None:
         img = read_clipboard_pil_image()
@@ -623,6 +650,8 @@ class LauncherWindow(QMainWindow):
         act_ocr.triggered.connect(lambda: self.trigger_capture("ocr"))
         act_qr = QAction("即QR読取 (Ctrl+Shift+Q)", self)
         act_qr.triggered.connect(lambda: self.trigger_capture("qr"))
+        act_open_img = QAction("画像ファイルを開く... (Ctrl+O)", self)
+        act_open_img.triggered.connect(self.open_image_file)
         self.act_replay_toggle = QAction("インスタントリプレイ待機を開始", self)
         self.act_replay_toggle.triggered.connect(self._toggle_replay_from_tray)
         self.act_replay_save = QAction("直近リプレイを保存 (Ctrl+Shift+F10)", self)
@@ -633,7 +662,7 @@ class LauncherWindow(QMainWindow):
         act_quit = QAction("終了", self)
         act_quit.triggered.connect(self.quit_app)
 
-        for a in (act_show, act_cap, act_rep, act_scroll, act_rec, act_ocr, act_qr):
+        for a in (act_show, act_cap, act_rep, act_scroll, act_rec, act_ocr, act_qr, act_open_img):
             menu.addAction(a)
         menu.addSeparator()
         menu.addAction(self.act_replay_toggle)
