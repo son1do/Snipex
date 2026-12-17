@@ -204,19 +204,22 @@ QPushButton#inspectorTabBtn {{
     background-color: transparent;
     color: {p["muted"]};
     border: none;
+    border-bottom: 2px solid transparent;
     border-radius: 7px;
-    padding: 5px 4px;
+    padding: 5px 4px 4px 4px;
     font-size: 11px;
     font-weight: 600;
 }}
 QPushButton#inspectorTabBtn:hover {{
     color: {p["text"]};
-    background-color: rgba(255, 255, 255, 16);
+    background-color: rgba(148, 163, 184, 28);
+    border-bottom: 2px solid {p["border_hover"]};
 }}
 QPushButton#inspectorTabBtn:checked {{
     background-color: {p["primary_bg"]};
     color: #ffffff;
     border: 1px solid {p["border_hover"]};
+    border-bottom: 2px solid #7dd3fc;
 }}
 QFrame#inspectorCard {{
     background-color: {p["chip_bg"]};

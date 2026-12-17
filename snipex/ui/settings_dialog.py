@@ -53,21 +53,29 @@ class SettingsDialog(QDialog):
         body = QHBoxLayout()
         body.setSpacing(12)
 
-        # Left side navigation list (#28)
+        # Left side navigation list (#27, #28)
         self.nav_list = QListWidget()
-        self.nav_list.setFixedWidth(158)
-        self.nav_list.setIconSize(QSize(16, 16))
+        self.nav_list.setFixedWidth(176)
+        self.nav_list.setIconSize(QSize(18, 18))
+        self.nav_list.setSpacing(2)
         self.nav_list.setStyleSheet(
             "QListWidget { border-radius: 10px; padding: 6px; outline: none; }"
-            "QListWidget::item { padding: 9px 10px; border-radius: 8px; margin-bottom: 3px; border-left: 3px solid transparent; }"
+            "QListWidget::item { padding: 9px 10px; border-radius: 8px; margin-bottom: 3px; "
+            "border-left: 3px solid transparent; }"
+            "QListWidget::item:hover { background-color: rgba(148, 163, 184, 30); }"
             "QListWidget::item:selected { background-color: rgba(14, 165, 233, 210); color: #ffffff; "
-            "font-weight: 600; border-left: 3px solid #e0f2fe; }"
+            "font-weight: 600; border-left: 3px solid #bae6fd; }"
         )
         self.pages = QStackedWidget()
         self._nav_items: list[tuple[QListWidgetItem, str]] = []
 
-        def _add_nav_page(widget: QWidget, label: str, icon_name: str, scrollable: bool = False) -> None:
-            it = QListWidgetItem(svg_icon(icon_name, None, 16), label)
+        def _add_nav_page(
+            widget: QWidget, label: str, icon_name: str, *, subtitle: str = "", scrollable: bool = False
+        ) -> None:
+            text = f"{label}\n{subtitle}" if subtitle else label
+            it = QListWidgetItem(svg_icon(icon_name, None, 18), text)
+            if subtitle:
+                it.setToolTip(f"{label} — {subtitle}")
             self.nav_list.addItem(it)
             self._nav_items.append((it, icon_name))
             if scrollable:
@@ -153,7 +161,7 @@ class SettingsDialog(QDialog):
         form_hk.addRow("インスタントリプレイ保存:", self.hk_replay)
         vgen.addWidget(grp_hk)
         vgen.addStretch()
-        _add_nav_page(tab_general, "一般・外観", "settings", scrollable=True)
+        _add_nav_page(tab_general, "一般・外観", "settings", subtitle="保存先・テーマ・キー", scrollable=True)
 
         # Tab 2: Privacy, Scroll & Short Recording
         tab_cap = QWidget()
@@ -345,7 +353,7 @@ class SettingsDialog(QDialog):
         vcap.addWidget(grp_ai)
 
         vcap.addStretch()
-        _add_nav_page(tab_cap, "保護・録画", "shield", scrollable=True)
+        _add_nav_page(tab_cap, "保護・録画", "shield", subtitle="マスク・リプレイ・AI", scrollable=True)
 
         # Tab 3: Custom Export Presets
         tab_presets = QWidget()
@@ -391,7 +399,7 @@ class SettingsDialog(QDialog):
         pre_btns.addWidget(btn_del_pre)
         fadd.addRow("", pre_btns)
         vpre.addWidget(grp_add)
-        _add_nav_page(tab_presets, "圧縮プリセット", "save")
+        _add_nav_page(tab_presets, "圧縮プリセット", "save", subtitle="出力サイズ・品質管理")
 
         self.nav_list.setCurrentRow(0)
         body.addWidget(self.nav_list)
