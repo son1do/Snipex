@@ -1183,7 +1183,12 @@ class LauncherWindow(QMainWindow):
             return
         if saved_path:
             copy_file_to_clipboard(saved_path, include_text_path=True)
-            dlg = _RecordDoneDialog(Path(saved_path), None)
+            dlg = _RecordDoneDialog(
+                Path(saved_path),
+                None,
+                ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
+                on_open_in_editor=self._open_editor,
+            )
             dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
             dlg.raise_()
             dlg.activateWindow()
@@ -1500,7 +1505,13 @@ class LauncherWindow(QMainWindow):
                     QSystemTrayIcon.MessageIcon.Information,
                     3000,
                 )
-            dlg = _RecordDoneDialog(Path(saved_path), None, allow_convert=False)
+            dlg = _RecordDoneDialog(
+                Path(saved_path),
+                None,
+                allow_convert=False,
+                ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
+                on_open_in_editor=self._open_editor,
+            )
             dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
             dlg.raise_()
             dlg.activateWindow()

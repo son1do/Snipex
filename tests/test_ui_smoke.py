@@ -229,7 +229,11 @@ def test_record_done_dialog_preserves_preview_aspect_ratio(tmp_path: Path):
         assert dlg._mp4_frames
         sz = dlg._mp4_frames[0].size()
         assert sz.width() == sz.height() == 176
+    frame = dlg.capture_current_frame()
+    assert frame is not None and frame.width > 0 and frame.height > 0
     dlg.close()
+    dlg.deleteLater()
+    app.processEvents()
 
 
 def test_editor_independent_lr_panels_smart_align_and_watermark(tmp_path: Path):

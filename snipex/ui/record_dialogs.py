@@ -7,8 +7,10 @@ import threading
 import time
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QMovie, QPixmap
+from PIL import Image
+import shiboken6
+from PySide6.QtCore import QBuffer, QIODevice, QObject, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QMovie, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
@@ -35,6 +37,7 @@ from ..win32_utils import Rect
 from .clipboard_utils import copy_file_to_clipboard
 from .theme import enable_clear_window, fade_in_dialog, pil_to_qpixmap
 from .widgets import GlassToast
+from .worker_utils import BackgroundTaskRunner
 
 
 class _ScrollCaptureWorker(QObject):
@@ -232,20 +235,144 @@ class _ScrollProgressDialog(QDialog):
         super().closeEvent(event)
 
 
-class _RecordDoneDialog(QDialog):
-    """Quick action dialog with mini animated preview and optional one-click format conversion."""
+class _ConvertRecordingWorker(QObject):
+    finished = Signal(str, str, str)  # (new_path_str, target_fmt, error_str)
 
-    def __init__(self, saved_path: Path, parent: QWidget | None = None, *, allow_convert: bool = True) -> None:
+    def __init__(self, saved_path: Path, target_fmt: str) -> None:
+        super().__init__()
+        self._saved_path = saved_path
+        self._target_fmt = target_fmt
+
+    def run(self) -> None:
+        try:
+            new_path = convert_recording_format(self._saved_path, self._target_fmt)
+            self.finished.emit(str(new_path), self._target_fmt, "")
+        except Exception as exc:
+            self.finished.emit("", self._target_fmt, str(exc))
+
+
+class _TrimVideoWorker(QObject):
+    finished = Signal(str, str)  # (out_path_str, error_str)
+
+    def __init__(self, saved_path: Path, start_sec: float, end_sec: float, ffmpeg_path: str = "") -> None:
+        super().__init__()
+        self._saved_path = saved_path
+        self._start_sec = start_sec
+        self._end_sec = end_sec
+        self._ffmpeg_path = ffmpeg_path
+
+    def run(self) -> None:
+        try:
+            out_path = trim_video_ffmpeg(
+                self._saved_path,
+                self._start_sec,
+                self._end_sec,
+                ffmpeg_path=self._ffmpeg_path,
+            )
+            self.finished.emit(str(out_path), "")
+        except Exception as exc:
+            self.finished.emit("", str(exc))
+
+
+class _TrimTimelineBar(QWidget):
+    """Visual playback position & trim range timeline bar for _RecordDoneDialog (#21)."""
+
+    seek_requested = Signal(float)  # ratio 0.0..1.0
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(18)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._progress = 0.0
+        self._trim_start = 0.0
+        self._trim_end = 1.0
+        self._has_trim = False
+        self._dragging = False
+
+    def set_progress(self, ratio: float) -> None:
+        self._progress = max(0.0, min(1.0, float(ratio)))
+        self.update()
+
+    def set_trim_range(self, start_ratio: float, end_ratio: float) -> None:
+        self._has_trim = True
+        self._trim_start = max(0.0, min(1.0, float(start_ratio)))
+        self._trim_end = max(self._trim_start, min(1.0, float(end_ratio)))
+        self.update()
+
+    def _emit_seek(self, x: float) -> None:
+        w = max(1, self.width() - 12)
+        ratio = max(0.0, min(1.0, (x - 6.0) / w))
+        self._progress = ratio
+        self.update()
+        self.seek_requested.emit(ratio)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._dragging = True
+            self._emit_seek(event.position().x())
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging:
+            self._emit_seek(event.position().x())
+
+    def mouseReleaseEvent(self, event) -> None:
+        self._dragging = False
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w = self.width()
+        h = self.height()
+        pad = 6
+        track_w = max(1, w - pad * 2)
+        track_y = h // 2 - 3
+        track_h = 6
+
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(148, 163, 184, 55))
+        p.drawRoundedRect(pad, track_y, track_w, track_h, 3, 3)
+
+        if self._has_trim:
+            rx0 = pad + int(round(self._trim_start * track_w))
+            rx1 = pad + int(round(self._trim_end * track_w))
+            p.setBrush(QColor(56, 189, 248, 175))
+            p.drawRoundedRect(rx0, track_y, max(4, rx1 - rx0), track_h, 3, 3)
+
+        hx = pad + int(round(self._progress * track_w))
+        p.setBrush(QColor("#f8fafc"))
+        p.drawEllipse(hx - 5, h // 2 - 5, 10, 10)
+        p.end()
+
+
+class _RecordDoneDialog(QDialog):
+    """Quick action dialog with mini animated preview, timeline, frame export, and async conversion/trim."""
+
+    def __init__(
+        self,
+        saved_path: Path,
+        parent: QWidget | None = None,
+        *,
+        allow_convert: bool = True,
+        ffmpeg_path: str = "",
+        on_open_in_editor=None,
+    ) -> None:
         super().__init__(parent)
         self.saved_path = saved_path
         self._allow_convert = allow_convert
+        self._ffmpeg_path = ffmpeg_path
+        self._on_open_in_editor = on_open_in_editor
+        self._closed = False
         self._movie: QMovie | None = None
         self._mp4_frames: list[QPixmap] = []
+        self._mp4_pil_frames: list[Image.Image] = []
         self._mp4_idx = 0
         self._mp4_timer: QTimer | None = None
+        self._video_duration = 0.0
+        self._task_runner = BackgroundTaskRunner(self)
+        self._active_action_btn: QPushButton | None = None
 
         self.setWindowTitle("録画保存完了")
-        self.resize(480, 340)
+        self.resize(500, 380)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
@@ -263,6 +390,13 @@ class _RecordDoneDialog(QDialog):
             "background-color: rgba(10, 14, 24, 180); border: 1px solid rgba(148, 163, 184, 70); border-radius: 10px;"
         )
         lay.addWidget(self.preview_lbl, 1)
+
+        self.timeline_bar = _TrimTimelineBar(self)
+        self.timeline_bar.setToolTip("クリックまたはドラッグでプレビュー位置をシーク")
+        self.timeline_bar.seek_requested.connect(self._on_timeline_seek)
+        self.timeline_bar.setVisible(False)
+        lay.addWidget(self.timeline_bar)
+
         QTimer.singleShot(0, self._init_preview)
 
         # One-click cross-format conversion row (disabled for long replay MP4s)
@@ -284,10 +418,13 @@ class _RecordDoneDialog(QDialog):
             conv_row.addStretch()
             lay.addLayout(conv_row)
 
-        # Lossless MP4 trim controls (#17)
+        # Lossless MP4 trim controls (#17, #21, #29)
         if saved_path.suffix.lower() == ".mp4":
             dur = probe_video_duration(saved_path)
+            self._video_duration = dur
             if dur >= 0.5:
+                self.timeline_bar.setVisible(True)
+                self.timeline_bar.set_trim_range(0.0, 1.0)
                 trim_row = QHBoxLayout()
                 trim_row.setSpacing(6)
                 t_lbl = QLabel(f"トリム ({dur:.1f}s):")
@@ -305,6 +442,8 @@ class _RecordDoneDialog(QDialog):
                 self.trim_end_spin.setSuffix("s")
                 self.trim_end_spin.setValue(dur)
                 self.trim_end_spin.setFixedWidth(72)
+                self.trim_start_spin.valueChanged.connect(self._on_trim_spin_changed)
+                self.trim_end_spin.valueChanged.connect(self._on_trim_spin_changed)
                 btn_trim = QPushButton("無劣化カット保存")
                 btn_trim.setFixedHeight(26)
                 btn_trim.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
@@ -322,6 +461,11 @@ class _RecordDoneDialog(QDialog):
         btn_play.setObjectName("primaryBtn")
         btn_play.clicked.connect(self._open_file)
 
+        self.btn_edit_frame = QPushButton("現在フレームを編集")
+        self.btn_edit_frame.setToolTip("現在表示中のフレームを静止画としてエディタで開きます")
+        self.btn_edit_frame.setVisible(callable(self._on_open_in_editor))
+        self.btn_edit_frame.clicked.connect(self._open_current_frame_in_editor)
+
         btn_folder = QPushButton("フォルダを開く")
         btn_folder.clicked.connect(self._open_folder)
 
@@ -329,6 +473,7 @@ class _RecordDoneDialog(QDialog):
         btn_close.clicked.connect(self.accept)
 
         row.addWidget(btn_play)
+        row.addWidget(self.btn_edit_frame)
         row.addWidget(btn_folder)
         row.addStretch()
         row.addWidget(btn_close)
@@ -336,7 +481,36 @@ class _RecordDoneDialog(QDialog):
         enable_clear_window(self, mode="acrylic")
         fade_in_dialog(self)
 
+    def _on_trim_spin_changed(self) -> None:
+        if self._video_duration <= 0 or not hasattr(self, "trim_start_spin") or not hasattr(self, "trim_end_spin"):
+            return
+        s0 = float(self.trim_start_spin.value())
+        s1 = float(self.trim_end_spin.value())
+        if s0 >= s1 - 0.1:
+            if self.sender() is self.trim_start_spin:
+                self.trim_end_spin.blockSignals(True)
+                self.trim_end_spin.setValue(min(self._video_duration, s0 + 0.2))
+                self.trim_end_spin.blockSignals(False)
+                s1 = float(self.trim_end_spin.value())
+            else:
+                self.trim_start_spin.blockSignals(True)
+                self.trim_start_spin.setValue(max(0.0, s1 - 0.2))
+                self.trim_start_spin.blockSignals(False)
+                s0 = float(self.trim_start_spin.value())
+        self.timeline_bar.set_trim_range(s0 / self._video_duration, s1 / self._video_duration)
+
+    def _on_timeline_seek(self, ratio: float) -> None:
+        if self._mp4_frames:
+            idx = max(0, min(len(self._mp4_frames) - 1, int(round(ratio * (len(self._mp4_frames) - 1)))))
+            self._mp4_idx = idx
+            self.preview_lbl.setPixmap(self._mp4_frames[idx])
+        elif self._movie is not None and self._movie.frameCount() > 1:
+            idx = max(0, min(self._movie.frameCount() - 1, int(round(ratio * (self._movie.frameCount() - 1)))))
+            self._movie.jumpToFrame(idx)
+
     def _init_preview(self) -> None:
+        if self._closed or not shiboken6.isValid(self) or not self.isVisible():
+            return
         ext = self.saved_path.suffix.lstrip(".").lower()
         try:
             if ext in ("gif", "webp"):
@@ -359,6 +533,7 @@ class _RecordDoneDialog(QDialog):
             max_f = 45 if self._allow_convert else 15
             frames, fps = load_recording_frames(self.saved_path, max_frames=max_f)
             if frames:
+                self._mp4_pil_frames = list(frames)
                 for f in frames:
                     pm = pil_to_qpixmap(f).scaled(
                         420, 176, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
@@ -366,6 +541,7 @@ class _RecordDoneDialog(QDialog):
                     self._mp4_frames.append(pm)
                 self.preview_lbl.setPixmap(self._mp4_frames[0])
                 if len(self._mp4_frames) > 1:
+                    self.timeline_bar.setVisible(True)
                     self._mp4_timer = QTimer(self)
                     self._mp4_timer.setInterval(max(50, int(round(1000.0 / max(2.0, fps)))))
                     self._mp4_timer.timeout.connect(self._tick_mp4_preview)
@@ -380,43 +556,114 @@ class _RecordDoneDialog(QDialog):
             return
         self._mp4_idx = (self._mp4_idx + 1) % len(self._mp4_frames)
         self.preview_lbl.setPixmap(self._mp4_frames[self._mp4_idx])
+        if len(self._mp4_frames) > 1:
+            self.timeline_bar.set_progress(self._mp4_idx / float(len(self._mp4_frames) - 1))
+
+    def capture_current_frame(self) -> Image.Image | None:
+        if self._mp4_pil_frames:
+            idx = max(0, min(len(self._mp4_pil_frames) - 1, self._mp4_idx))
+            return self._mp4_pil_frames[idx].copy()
+        if self._movie is not None:
+            qimg = self._movie.currentImage()
+            if not qimg.isNull():
+                buf = QBuffer()
+                buf.open(QIODevice.OpenModeFlag.WriteOnly)
+                qimg.save(buf, "PNG")
+                import io
+                return Image.open(io.BytesIO(bytes(buf.data()))).convert("RGBA")
+        frames, _fps = load_recording_frames(self.saved_path, max_frames=1)
+        return frames[0].copy() if frames else None
+
+    def _open_current_frame_in_editor(self) -> None:
+        if not callable(self._on_open_in_editor):
+            return
+        img = self.capture_current_frame()
+        if img is None:
+            GlassToast(self, "フレームを取得できませんでした")
+            return
+        cb = self._on_open_in_editor
+        name = f"{self.saved_path.stem}_frame"
+        self.accept()
+        cb(img, name)
 
     def _convert_to(self, target_fmt: str, btn: QPushButton) -> None:
+        if self._task_runner.is_running:
+            GlassToast(self, "別の処理を実行中です。完了までお待ちください。")
+            return
         btn.setEnabled(False)
         btn.setText("変換中...")
-        QApplication.processEvents()
-        try:
-            new_path = convert_recording_format(self.saved_path, target_fmt)
-            copy_file_to_clipboard(new_path, include_text_path=True)
-            btn.setText(f"✓ {target_fmt.upper()}保存済")
-            GlassToast(self, f"{new_path.name} を保存＆コピーしました")
-        except Exception as exc:
-            btn.setEnabled(True)
-            btn.setText(f"{target_fmt.upper()} 変換")
-            QMessageBox.warning(self, "変換エラー", str(exc))
+        self._active_action_btn = btn
+        worker = _ConvertRecordingWorker(self.saved_path, target_fmt)
+        BackgroundTaskRunner.connect_queued(worker.finished, self._on_convert_finished)
+        self._task_runner.start(worker)
 
-    def closeEvent(self, event) -> None:
+    def _on_convert_finished(self, new_path_str: str, target_fmt: str, err: str) -> None:
+        self._task_runner.cleanup()
+        btn = self._active_action_btn
+        self._active_action_btn = None
+        if self._closed or not shiboken6.isValid(self):
+            return
+        if err:
+            if btn is not None and shiboken6.isValid(btn):
+                btn.setEnabled(True)
+                btn.setText(f"{target_fmt.upper()} 変換")
+            QMessageBox.warning(self, "変換エラー", err)
+            return
+        new_path = Path(new_path_str)
+        copy_file_to_clipboard(new_path, include_text_path=True)
+        if btn is not None and shiboken6.isValid(btn):
+            btn.setText(f"✓ {target_fmt.upper()}保存済")
+        GlassToast(self, f"{new_path.name} を保存＆コピーしました")
+
+    def _stop_preview_and_tasks(self) -> None:
+        self._closed = True
         if self._movie is not None:
             self._movie.stop()
         if self._mp4_timer is not None:
             self._mp4_timer.stop()
+        self._task_runner.cleanup(wait_ms=1500)
+
+    def done(self, result: int) -> None:
+        self._stop_preview_and_tasks()
+        super().done(result)
+
+    def closeEvent(self, event) -> None:
+        self._stop_preview_and_tasks()
         super().closeEvent(event)
 
     def _trim_mp4(self, btn: QPushButton) -> None:
+        if self._task_runner.is_running:
+            GlassToast(self, "別の処理を実行中です。完了までお待ちください。")
+            return
         s0 = float(self.trim_start_spin.value())
         s1 = float(self.trim_end_spin.value())
+        if s1 <= s0 + 0.1:
+            QMessageBox.warning(self, "トリミングエラー", "終了時刻は開始時刻より 0.1 秒以上大きく指定してください。")
+            return
         btn.setEnabled(False)
         btn.setText("カット中...")
-        QApplication.processEvents()
-        try:
-            out_path = trim_video_ffmpeg(self.saved_path, s0, s1)
-            copy_file_to_clipboard(out_path, include_text_path=True)
+        self._active_action_btn = btn
+        worker = _TrimVideoWorker(self.saved_path, s0, s1, ffmpeg_path=self._ffmpeg_path)
+        BackgroundTaskRunner.connect_queued(worker.finished, self._on_trim_finished)
+        self._task_runner.start(worker)
+
+    def _on_trim_finished(self, out_path_str: str, err: str) -> None:
+        self._task_runner.cleanup()
+        btn = self._active_action_btn
+        self._active_action_btn = None
+        if self._closed or not shiboken6.isValid(self):
+            return
+        if err:
+            if btn is not None and shiboken6.isValid(btn):
+                btn.setEnabled(True)
+                btn.setText("無劣化カット保存")
+            QMessageBox.warning(self, "トリミングエラー", err)
+            return
+        out_path = Path(out_path_str)
+        copy_file_to_clipboard(out_path, include_text_path=True)
+        if btn is not None and shiboken6.isValid(btn):
             btn.setText("✓ カット保存済")
-            GlassToast(self, f"トリム保存完了（コピー済み）: {out_path.name}")
-        except Exception as exc:
-            btn.setEnabled(True)
-            btn.setText("無劣化カット保存")
-            QMessageBox.warning(self, "トリミングエラー", str(exc))
+        GlassToast(self, f"トリム保存完了（コピー済み）: {out_path.name}")
 
     def _open_file(self) -> None:
         try:
