@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import io
 import os
-import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -47,18 +46,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..ai_bg_remove import (
-    decompose_layers_nano_banana3,
-    edit_image_nano_banana3,
-    edit_with_mask_nano_banana3,
-    remove_background_nano_banana3,
-    resolve_gemini_api_key,
-    upscale_image_nano_banana3,
-)
 from ..annotations import AnnotationDocument, AnnotationItem, load_image_for_editor, load_pil_font
 from ..config import ConfigManager
 from ..constants import TOOL_LABELS
-from ..export_manager import compress_and_resize, save_image_auto
+from ..export_manager import compress_and_resize
 from ..image_effects import GRADIENT_PRESETS, extract_dominant_colors
 from ..ocr_engine import OcrResult
 from ..privacy_redact import detect_sensitive_boxes
@@ -66,14 +57,15 @@ from ..qr_decoder import decode_qr_codes
 from ..win32_utils import Rect
 from .canvas import _DotGridViewport, _ImageCanvas
 from .clipboard_utils import (
-    copy_encoded_image_to_clipboard,
     extract_dropped_image_paths,
     read_clipboard_pil_image,
 )
+from .editor_ai_mixin import EditorAiMixin, _AiBgRemoveWorker
+from .editor_export_mixin import EditorExportMixin
 from .editor_inspector import build_editor_inspectors
 from .icons import svg_icon
 from .ocr_dialog import OcrResultDialog, _OcrWorker
-from .theme import enable_clear_window, pil_to_qpixmap
+from .theme import enable_clear_window
 from .widgets import (
     DropZoneOverlay,
     FramelessResizeHelper,
@@ -87,84 +79,7 @@ from .worker_utils import BackgroundTaskRunner
 _load_pil_font = load_pil_font
 
 
-class _AiBgRemoveWorker(QObject):
-    finished = Signal(object, str, float, str)  # (PIL.Image | None, error_message, elapsed_sec, label)
-
-    def __init__(
-        self,
-        image: Image.Image,
-        api_key: str,
-        image_size: str = "1K",
-        *,
-        task: str = "bg_remove",
-        prompt: str = "",
-        mask_l: Image.Image | None = None,
-    ) -> None:
-        super().__init__()
-        self._image = image.copy()
-        self._api_key = api_key
-        self._image_size = image_size
-        self._task = task
-        self._prompt = prompt
-        self._mask_l = mask_l.copy() if mask_l is not None else None
-        self.cancel_event = threading.Event()
-
-    def run(self) -> None:
-        t0 = time.monotonic()
-        try:
-            if self._task == "edit":
-                out = edit_image_nano_banana3(
-                    self._image,
-                    self._api_key,
-                    self._prompt,
-                    image_size=self._image_size,
-                    match_original_size=True,
-                    cancel_event=self.cancel_event,
-                )
-                lbl = "AI編集 (Nano Banana 3)"
-            elif self._task == "mask_edit" and self._mask_l is not None:
-                out = edit_with_mask_nano_banana3(
-                    self._image,
-                    self._mask_l,
-                    self._api_key,
-                    self._prompt,
-                    image_size=self._image_size,
-                    match_original_size=True,
-                    cancel_event=self.cancel_event,
-                )
-                lbl = "AIマスク消去/編集 (Nano Banana 3)"
-            elif self._task == "decompose":
-                out = decompose_layers_nano_banana3(
-                    self._image,
-                    self._api_key,
-                    image_size=self._image_size,
-                    match_original_size=True,
-                    cancel_event=self.cancel_event,
-                )
-                lbl = "AIレイヤー分離 (Nano Banana 3)"
-            elif self._task == "upscale":
-                out = upscale_image_nano_banana3(
-                    self._image,
-                    self._api_key,
-                    target_size=self._image_size,
-                    cancel_event=self.cancel_event,
-                )
-                lbl = f"AI高解像度 ({self._image_size})"
-            else:
-                out = remove_background_nano_banana3(
-                    self._image,
-                    self._api_key,
-                    image_size=self._image_size,
-                    match_original_size=True,
-                    cancel_event=self.cancel_event,
-                )
-                lbl = "AI背景透過 (Nano Banana 3)"
-            self.finished.emit(out, "", time.monotonic() - t0, lbl)
-        except Exception as exc:
-            self.finished.emit(None, str(exc), time.monotonic() - t0, "")
-
-
-class EditorWindow(QMainWindow):
+class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def __init__(
         self,
         image: Image.Image,
@@ -1304,183 +1219,6 @@ class EditorWindow(QMainWindow):
         self._refresh_canvas()
         self._toast(f"背景透過適用: #{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X} (許容 {self.color_key_tolerance})")
 
-    def _require_gemini_api_key(self) -> str | None:
-        api_key = resolve_gemini_api_key(str(self.config.get("gemini_api_key", "")))
-        if api_key:
-            return api_key
-        ans = QMessageBox.question(
-            self,
-            "Gemini API キー未設定",
-            "Nano Banana 3 の AI 機能には Gemini API キー（Paid tier）が必要です。\n\n"
-            "設定画面を開いて API キーを入力しますか？\n"
-            "（環境変数 GEMINI_API_KEY を設定しても利用できます）",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-        )
-        if ans == QMessageBox.StandardButton.Yes:
-            self.open_settings()
-        return None
-
-    def _set_ai_busy(self, busy: bool, status_text: str = "") -> None:
-        for attr, orig in (
-            ("btn_ai_bg_remove", "✨ AI背景透過"),
-            ("btn_ai_edit", "AI編集"),
-            ("btn_ai_upscale", "高解像"),
-            ("btn_ai_mask", "マスク消去"),
-            ("btn_ai_layers", "レイヤー分離"),
-        ):
-            btn = getattr(self, attr, None)
-            if btn is not None and shiboken6.isValid(btn):
-                btn.setEnabled(not busy)
-                if not busy:
-                    btn.setText(orig)
-        if busy and hasattr(self, "btn_ai_bg_remove") and shiboken6.isValid(self.btn_ai_bg_remove):
-            self.btn_ai_bg_remove.setText("AI処理中...")
-        if hasattr(self, "canvas") and shiboken6.isValid(self.canvas):
-            self.canvas.set_ai_shimmer(busy)
-        if busy:
-            self.statusBar().showMessage(status_text, 0)
-        else:
-            self.statusBar().clearMessage()
-        self._update_status()
-
-    def _start_ai_task(
-        self,
-        task: str,
-        *,
-        image_size: str,
-        prompt: str = "",
-        mask_l: Image.Image | None = None,
-        status_text: str = "",
-    ) -> None:
-        if self._ai_bg_runner.is_running:
-            return
-        api_key = self._require_gemini_api_key()
-        if not api_key:
-            return
-        self._set_ai_busy(True, status_text)
-        worker = _AiBgRemoveWorker(
-            self.doc.active_base_image,
-            api_key,
-            image_size=image_size,
-            task=task,
-            prompt=prompt,
-            mask_l=mask_l,
-        )
-        BackgroundTaskRunner.connect_queued(worker.finished, self._on_ai_bg_finished)
-        self._ai_bg_runner.start(worker)
-
-    def _exit_ai_mask_mode(self) -> None:
-        self.canvas.clear_ai_mask()
-        self.select_tool("select")
-
-    def run_ai_mask_edit(self) -> None:
-        if not self.canvas.has_ai_mask():
-            self._toast("まず画像上の消去・変更したい範囲をブラシで塗ってください")
-            return
-        mask_img = self.canvas.build_ai_mask_image(self.doc.active_base_image.size)
-        prompt = self.ai_mask_prompt_edit.text().strip() if hasattr(self, "ai_mask_prompt_edit") else ""
-        image_size = str(self.config.get("gemini_bg_image_size", "1K")).upper()
-        self.canvas.clear_ai_mask()
-        self.select_tool("select")
-        self._start_ai_task(
-            "mask_edit",
-            image_size=image_size,
-            prompt=prompt,
-            mask_l=mask_img,
-            status_text="Nano Banana 3 でマスク領域を処理中...",
-        )
-
-    def run_ai_decompose_layers(self) -> None:
-        image_size = str(self.config.get("gemini_bg_image_size", "1K")).upper()
-        self._start_ai_task(
-            "decompose",
-            image_size=image_size,
-            status_text="Nano Banana 3 で背景・前景レイヤーを分解中（数十秒かかります）...",
-        )
-
-    def run_ai_bg_remove(self) -> None:
-        image_size = str(self.config.get("gemini_bg_image_size", "1K")).upper()
-        self._start_ai_task("bg_remove", image_size=image_size, status_text="Nano Banana 3 で背景を自動透過しています...")
-
-    def run_ai_edit(self) -> None:
-        if self._ai_bg_runner.is_running:
-            return
-        if not self._require_gemini_api_key():
-            return
-        prompt, ok = QInputDialog.getMultiLineText(
-            self,
-            "AI 画像編集 (Nano Banana 3)",
-            "編集内容を入力してください（例: 右上のロゴを消して / 背景をぼかしたスタジオ風に）:",
-        )
-        if not ok or not prompt.strip():
-            return
-        image_size = str(self.config.get("gemini_bg_image_size", "1K")).upper()
-        self._start_ai_task("edit", image_size=image_size, prompt=prompt.strip(), status_text="Nano Banana 3 で画像を編集中...")
-
-    def run_ai_upscale(self) -> None:
-        if self._ai_bg_runner.is_running:
-            return
-        menu = QMenu(self)
-        act_2k = menu.addAction("2K へ高解像度化 (高速・おすすめ)")
-        act_4k = menu.addAction("4K へ高解像度化 (超高精細)")
-        chosen = menu.exec(self.btn_ai_upscale.mapToGlobal(QPoint(0, self.btn_ai_upscale.height() + 2)))
-        if chosen == act_2k:
-            self._start_ai_task("upscale", image_size="2K", status_text="Nano Banana 3 で 2K 高解像度化中...")
-        elif chosen == act_4k:
-            self._start_ai_task("upscale", image_size="4K", status_text="Nano Banana 3 で 4K 高解像度化中...")
-
-    def open_bg_fill_menu(self) -> None:
-        menu = QMenu(self)
-        for lbl, hex_col in (
-            ("単色: ホワイト (#FFFFFF)", "#FFFFFF"),
-            ("単色: ダーク (#0F172A)", "#0F172A"),
-            ("単色: スカイブルー (#0EA5E9)", "#0EA5E9"),
-            ("単色: グリーンバック (#22C55E)", "#22C55E"),
-        ):
-            act = menu.addAction(lbl)
-            act.triggered.connect(lambda _c=False, h=hex_col: self._apply_bg_fill("solid", color=h))
-        act_custom = menu.addAction("単色: カスタム色を選択...")
-        act_custom.triggered.connect(self._pick_bg_fill_color)
-        menu.addSeparator()
-        for gname in ("Lavender", "Ocean", "Sunset", "Emerald", "Slate"):
-            act_g = menu.addAction(f"グラデーション: {gname}")
-            act_g.triggered.connect(lambda _c=False, g=gname: self._apply_bg_fill("gradient", gradient=g))
-        menu.addSeparator()
-        act_clear = menu.addAction("背景差し替えを解除（透過に戻す）")
-        act_clear.triggered.connect(lambda: self._apply_bg_fill("none"))
-        anchor = getattr(self, "btn_bg_fill", self)
-        menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 2)))
-
-    def _pick_bg_fill_color(self) -> None:
-        col = QColorDialog.getColor(QColor(self.doc.state.bg_fill_color), self, "差し替え背景色を選択")
-        if col.isValid():
-            self._apply_bg_fill("solid", color=col.name().upper())
-
-    def _apply_bg_fill(self, mode: str, *, color: str | None = None, gradient: str | None = None) -> None:
-        if self.doc.set_bg_fill(mode, color=color, gradient=gradient):
-            self._refresh_canvas()
-            msg = "背景差し替えを解除しました" if mode == "none" else "透過画像の背景を差し替えました（Ctrl+Z で元に戻せます）"
-            self._toast(msg)
-
-    def _on_ai_bg_finished(self, result_img, err_msg: str, elapsed_sec: float = 0.0, label: str = "") -> None:
-        self._ai_bg_runner.cleanup()
-        self._set_ai_busy(False)
-        if err_msg:
-            if "キャンセル" not in err_msg:
-                QMessageBox.warning(self, "AI 処理エラー", err_msg)
-            return
-        if isinstance(result_img, list):
-            for idx, layer_img in enumerate(result_img):
-                tag = "背景" if idx == 0 else f"前景{idx}"
-                self._spawn_child_editor(layer_img, f"{self.app_name}_{tag}")
-            sec_txt = f" ({elapsed_sec:.1f}秒)" if elapsed_sec > 0 else ""
-            self._toast(f"レイヤー分離完了: {len(result_img)} 枚のレイヤーを新規エディタで開きました{sec_txt}")
-        elif result_img is not None:
-            self.doc.apply_ai_background_removal(result_img, label=label or "AI処理 (Nano Banana 3)")
-            self._refresh_canvas()
-            sec_txt = f" ({elapsed_sec:.1f}秒)" if elapsed_sec > 0 else ""
-            self._toast(f"{label or 'AI処理'}を適用しました{sec_txt}（Ctrl+Zで元に戻せます）")
-
     def _apply_shape_cutout(self, shape: str) -> None:
         if self.doc.set_shape_cutout(shape, radius=self.cutout_radius):
             self._refresh_canvas()
@@ -2565,124 +2303,3 @@ class EditorWindow(QMainWindow):
             all_text = "\n".join(r.data for r in results)
             QApplication.clipboard().setText(all_text)
             QMessageBox.information(self, "QRコード検出（コピー済み）", f"読み取り内容:\n{all_text}")
-
-    def _flash_status_chip(self) -> None:
-        """Briefly highlight the size status chip on copy/save completion (#28)."""
-        if not hasattr(self, "_chip_size"):
-            return
-        self._chip_size.setStyleSheet(
-            "background-color: rgba(56, 189, 248, 90); border: 1px solid rgba(125, 211, 252, 220); border-radius: 6px; padding: 1px 6px;"
-        )
-
-        def _clear() -> None:
-            if shiboken6.isValid(self._chip_size):
-                self._chip_size.setStyleSheet("")
-
-        QTimer.singleShot(900, self, _clear)
-
-    def copy_raw_image(self) -> None:
-        img = self.current_image
-        if img.mode == "RGBA":
-            # Preserve alpha channel on Windows clipboard by providing PNG file URL + image (#29)
-            buf = io.BytesIO()
-            img.save(buf, format="PNG", optimize=True)
-            copy_encoded_image_to_clipboard(buf.getvalue(), ext="png", preview_image=img)
-        else:
-            QApplication.clipboard().setPixmap(pil_to_qpixmap(img))
-        self._dirty_since_export = False
-        self._update_dirty_indicator()
-        self._flash_status_chip()
-        self._toast("原寸画像をクリップボードにコピーしました")
-
-    def _resolve_export_preset_for_alpha(self, preset: dict | None) -> tuple[dict | None, bool]:
-        """Auto-fallback JPEG preset to PNG when image has RGBA transparency (#36)."""
-        if not isinstance(preset, dict) or self.current_image.mode != "RGBA":
-            return preset, False
-        fmt = str(preset.get("format", "png")).lower().lstrip(".")
-        if fmt in ("jpg", "jpeg"):
-            adjusted = dict(preset)
-            adjusted["format"] = "png"
-            return adjusted, True
-        return preset, False
-
-    def copy_with_preset(self) -> None:
-        preset_key = self.preset_combo.currentData()
-        presets = self.config.get("export_presets", {})
-        preset, alpha_swapped = self._resolve_export_preset_for_alpha(presets.get(preset_key, {}))
-        self.config.set("active_export_preset", preset_key)
-
-        try:
-            data, resized, ext = compress_and_resize(
-                self.current_image,
-                max_edge=int((preset or {}).get("max_edge", 0)),
-                fmt=str((preset or {}).get("format", "png")),
-                max_mb=float((preset or {}).get("max_mb", 0.0)),
-                quality=int((preset or {}).get("quality", 88)),
-            )
-            copy_encoded_image_to_clipboard(data, ext=ext, preview_image=resized)
-        except Exception as exc:
-            QMessageBox.warning(self, "圧縮コピーエラー", f"画像の書き出しに失敗しました:\n{exc}")
-            return
-
-        self._dirty_since_export = False
-        self._update_dirty_indicator()
-        self._flash_status_chip()
-        kb = len(data) / 1024.0
-        size_str = f"{kb:.1f} KB" if kb < 1024 else f"{kb / 1024.0:.2f} MB"
-        note = " · 透過維持のためPNG出力" if alpha_swapped else ""
-        self._toast(f"圧縮コピー完了: {resized.width}×{resized.height} ({ext.upper()}, {size_str}{note})")
-
-    def save_auto(self) -> None:
-        preset_key = self.preset_combo.currentData()
-        if preset_key:
-            self.config.set("active_export_preset", preset_key)
-        presets = self.config.get("export_presets", {})
-        preset, alpha_swapped = self._resolve_export_preset_for_alpha(presets.get(preset_key))
-        try:
-            out_path, data = save_image_auto(
-                self.current_image,
-                save_dir=self.config.get("save_dir"),
-                pattern=self.config.get("filename_pattern", "{date}_{time}_{app}"),
-                app_name=self.app_name,
-                preset=preset,
-                subfolder_mode=str(self.config.get("subfolder_mode", "none")),
-            )
-        except Exception as exc:
-            QMessageBox.warning(self, "自動保存エラー", f"ファイルを保存できませんでした:\n{exc}")
-            return
-        self._last_saved_path = out_path
-        self._dirty_since_export = False
-        self._update_dirty_indicator()
-        self._flash_status_chip()
-        kb = len(data) / 1024.0
-        note = " · 透過維持のためPNG出力" if alpha_swapped else ""
-        self._toast(f"保存完了: {out_path.name} ({kb:.1f} KB{note})", action_text="開く", on_action=self.open_save_folder)
-
-    def save_as(self) -> None:
-        base_dir = (
-            self._last_saved_path.parent
-            if self._last_saved_path is not None
-            else Path(str(self.config.get("last_save_dir", "") or self.config.get("save_dir", "")))
-        )
-        path_str, _ = QFileDialog.getSaveFileName(
-            self,
-            "名前を付けて保存",
-            str(base_dir / f"{self.app_name}.png"),
-            "PNG (*.png);;WebP (*.webp);;JPEG (*.jpg)",
-        )
-        if not path_str:
-            return
-        p = Path(path_str)
-        ext = p.suffix.lstrip(".").lower() or "png"
-        try:
-            data, _img, _ext = compress_and_resize(self.current_image, fmt=ext, quality=90)
-            p.write_bytes(data)
-        except Exception as exc:
-            QMessageBox.warning(self, "保存エラー", f"ファイルを保存できませんでした:\n{exc}")
-            return
-        self._last_saved_path = p
-        self.config.set("last_save_dir", str(p.parent))
-        self._dirty_since_export = False
-        self._update_dirty_indicator()
-        self._flash_status_chip()
-        self._toast(f"保存完了: {p.name}", action_text="開く", on_action=self.open_save_folder)
