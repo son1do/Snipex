@@ -241,3 +241,74 @@ def convert_recording_format(src_path: str | Path, target_fmt: str) -> Path:
         fps=fps,
         max_edge=0,
     )
+
+
+def probe_video_duration(src_path: str | Path) -> float:
+    """Return approximate duration in seconds of a video file using OpenCV (#17)."""
+    cap = cv2.VideoCapture(str(src_path))
+    if not cap.isOpened():
+        return 0.0
+    try:
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        count = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+        if fps > 0.1 and count > 0:
+            return round(count / fps, 2)
+        return 0.0
+    finally:
+        cap.release()
+
+
+def trim_video_ffmpeg(
+    src_path: str | Path,
+    start_sec: float,
+    end_sec: float,
+    *,
+    ffmpeg_path: str = "",
+) -> Path:
+    """Losslessly trim an MP4 video between start_sec and end_sec using ffmpeg -c copy (#17)."""
+    import subprocess
+    from .replay_buffer import find_ffmpeg
+
+    src = Path(src_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"動画ファイルが見つかりません: {src}")
+    s0 = max(0.0, float(start_sec))
+    s1 = float(end_sec)
+    if s1 <= s0 + 0.1:
+        raise ValueError("終了時刻は開始時刻より 0.1 秒以上大きく指定してください。")
+
+    ff = find_ffmpeg(ffmpeg_path)
+    if not ff:
+        raise RuntimeError("無劣化トリミングには外部 FFmpeg が必要です。")
+
+    out_path = resolve_unique_output_path(
+        save_dir=src.parent,
+        pattern=f"{src.stem}_trim",
+        app_name="Trim",
+        ext=src.suffix.lstrip(".") or "mp4",
+        subfolder_mode="none",
+    )
+    cmd = [
+        ff,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-ss",
+        f"{s0:.2f}",
+        "-to",
+        f"{s1:.2f}",
+        "-i",
+        str(src),
+        "-c",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(out_path),
+    ]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, creationflags=flags)
+    if res.returncode != 0 or not out_path.is_file():
+        detail = (res.stderr or "").strip()[:240]
+        raise RuntimeError(f"動画トリミングに失敗しました: {detail or 'ffmpeg error'}")
+    return out_path

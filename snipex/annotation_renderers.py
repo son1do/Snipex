@@ -434,6 +434,62 @@ def draw_watermark_pil(
     return merged if has_alpha else merged.convert("RGB")
 
 
+def draw_logo_watermark_pil(
+    img: Image.Image,
+    logo_bytes: bytes,
+    *,
+    position: str = "br",
+    opacity: float = 0.65,
+    scale: float = 0.16,
+) -> Image.Image:
+    """Composite a custom PNG logo watermark at 6 positions or diagonal tile (#20)."""
+    if not logo_bytes:
+        return img
+    try:
+        logo = Image.open(io.BytesIO(logo_bytes)).convert("RGBA")
+    except Exception:
+        return img
+    has_alpha = img.mode == "RGBA"
+    base = img.convert("RGBA")
+    overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
+
+    target_w = max(24, int(min(base.width, base.height) * max(0.06, min(0.45, float(scale)))))
+    ratio = target_w / float(max(1, max(logo.width, logo.height)))
+    lw = max(16, int(round(logo.width * ratio)))
+    lh = max(16, int(round(logo.height * ratio)))
+    logo_rs = logo.resize((lw, lh), Image.Resampling.LANCZOS)
+
+    op = max(0.1, min(1.0, float(opacity)))
+    arr = np.array(logo_rs, dtype=np.float32)
+    arr[:, :, 3] = np.clip(arr[:, :, 3] * op, 0, 255)
+    logo_rs = Image.fromarray(arr.astype(np.uint8), mode="RGBA")
+    margin = 16
+
+    if position == "tile":
+        rotated = logo_rs.rotate(24, expand=True, resample=Image.Resampling.BICUBIC)
+        rw, rh = rotated.size
+        step_x = max(72, int(rw * 1.45))
+        step_y = max(64, int(rh * 1.45))
+        for y in range(-rh // 2, base.height + rh, step_y):
+            for x in range(-rw // 2, base.width + rw, step_x):
+                overlay.alpha_composite(rotated, (x, y))
+    else:
+        if position == "tl":
+            x, y = margin, margin
+        elif position == "tr":
+            x, y = max(margin, base.width - lw - margin), margin
+        elif position == "bl":
+            x, y = margin, max(margin, base.height - lh - margin)
+        elif position == "center":
+            x, y = max(0, (base.width - lw) // 2), max(0, (base.height - lh) // 2)
+        else:
+            x, y = max(margin, base.width - lw - margin), max(margin, base.height - lh - margin)
+        overlay.alpha_composite(logo_rs, (x, y))
+
+    merged = Image.alpha_composite(base, overlay)
+    return merged if has_alpha else merged.convert("RGB")
+
+
 def detect_solid_margin_crop(img: Image.Image, tolerance: int = 12) -> Rect | None:
     """Detect uniform outer border color and return tight content Rect (or None if no margin)."""
     arr = np.asarray(img.convert("RGB"), dtype=np.int16)

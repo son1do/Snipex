@@ -17,6 +17,7 @@ from .annotation_renderers import (
     draw_dashed_rect_pil,
     draw_freehand_pil,
     draw_image_stamp_pil,
+    draw_logo_watermark_pil,
     draw_mosaic_brush_pil,
     draw_plain_text_pil,
     draw_watermark_pil,
@@ -195,6 +196,7 @@ class _DocState:
     watermark_pos: str = "br"  # "br" | "bl" | "tr" | "tl" | "center" | "tile"
     watermark_opacity: float = 0.65
     watermark_size: int = 0  # 0 = auto
+    watermark_logo_bytes: bytes | None = None
     frame_custom_colors: tuple[tuple[int, int, int], tuple[int, int, int]] | None = None
     # Non-destructive image quality enhancements
     auto_enhance: bool = False
@@ -671,17 +673,21 @@ class AnnotationDocument:
         pos: str | None = None,
         opacity: float | None = None,
         size: int | None = None,
+        logo_bytes: bytes | None = None,
+        clear_logo: bool = False,
     ) -> None:
         target_text = self.state.watermark_text if text is None else text
         target_pos = self.state.watermark_pos if pos is None else (pos if pos in ("br", "bl", "tr", "tl", "center", "tile") else self.state.watermark_pos)
         target_op = self.state.watermark_opacity if opacity is None else round(max(0.1, min(1.0, float(opacity))), 2)
         target_sz = self.state.watermark_size if size is None else max(0, min(64, int(size)))
+        target_logo = None if clear_logo else (logo_bytes if logo_bytes is not None else self.state.watermark_logo_bytes)
         if (
             self.state.watermark_enabled == enabled
             and self.state.watermark_text == target_text
             and self.state.watermark_pos == target_pos
             and abs(self.state.watermark_opacity - target_op) < 1e-3
             and self.state.watermark_size == target_sz
+            and self.state.watermark_logo_bytes == target_logo
         ):
             return
         nxt = self._clone_state()
@@ -690,6 +696,7 @@ class AnnotationDocument:
         nxt.watermark_pos = target_pos
         nxt.watermark_opacity = target_op
         nxt.watermark_size = target_sz
+        nxt.watermark_logo_bytes = target_logo
         self._push_state(nxt, "透かし設定")
 
     def crop(self, rel_rect: Rect) -> bool:
@@ -1216,15 +1223,23 @@ class AnnotationDocument:
                     outline=item.outline,
                 )
 
-        # 5. Watermark (#19 position / opacity / size)
-        if self.state.watermark_enabled and self.state.watermark_text.strip():
-            out = draw_watermark_pil(
-                out,
-                self.state.watermark_text,
-                position=self.state.watermark_pos,
-                opacity=self.state.watermark_opacity,
-                font_size=self.state.watermark_size,
-            )
+        # 5. Watermark (#19 position / opacity / size, #20 custom PNG logo)
+        if self.state.watermark_enabled:
+            if self.state.watermark_logo_bytes:
+                out = draw_logo_watermark_pil(
+                    out,
+                    self.state.watermark_logo_bytes,
+                    position=self.state.watermark_pos,
+                    opacity=self.state.watermark_opacity,
+                )
+            elif self.state.watermark_text.strip():
+                out = draw_watermark_pil(
+                    out,
+                    self.state.watermark_text,
+                    position=self.state.watermark_pos,
+                    opacity=self.state.watermark_opacity,
+                    font_size=self.state.watermark_size,
+                )
 
         # 6. Non-destructive gradient / blur frame + rounded corners + drop shadow
         if self.frame_enabled:

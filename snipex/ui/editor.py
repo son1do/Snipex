@@ -1420,11 +1420,42 @@ class EditorWindow(QMainWindow):
     def _on_watermark_options_changed(self) -> None:
         pos, op = self._current_watermark_options()
         if hasattr(self, "watermark_op_lbl"):
-            self.watermark_op_lbl.setText(f"{int(round(op * 100))}%")
+            self.watermark_op_lbl.setText(f"濃さ: {int(round(op * 100))}%")
         if self.watermark_chk.isChecked():
             txt = self.watermark_edit.text().strip() or "@Snipex"
             self.doc.set_watermark(True, txt, pos=pos, opacity=op)
             self._refresh_canvas()
+
+    def _pick_watermark_logo(self) -> None:
+        start_dir = str(self.config.get("last_open_dir", "") or self.config.get("save_dir", ""))
+        path_str, _ = QFileDialog.getOpenFileName(
+            self,
+            "透かし用ロゴ画像 (PNG) を選択",
+            start_dir,
+            "PNG / 画像 (*.png *.webp *.jpg *.jpeg);;すべてのファイル (*)",
+        )
+        if not path_str:
+            return
+        try:
+            p = Path(path_str)
+            with Image.open(p) as raw:
+                buf = io.BytesIO()
+                raw.convert("RGBA").save(buf, format="PNG")
+                logo_bytes = buf.getvalue()
+        except Exception as exc:
+            QMessageBox.warning(self, "ロゴ読込エラー", str(exc))
+            return
+        self.config.set("last_open_dir", str(Path(path_str).parent))
+        pos, op = self._current_watermark_options()
+        self.doc.set_watermark(True, pos=pos, opacity=op, logo_bytes=logo_bytes)
+        self._refresh_canvas()
+        self._toast(f"ロゴ透かしを設定しました: {Path(path_str).name}")
+
+    def _clear_watermark_logo(self) -> None:
+        pos, op = self._current_watermark_options()
+        self.doc.set_watermark(self.watermark_chk.isChecked(), pos=pos, opacity=op, clear_logo=True)
+        self._refresh_canvas()
+        self._toast("ロゴ透かしを解除しました")
 
     def _apply_transform(self, kind: str) -> None:
         if kind == "rot_l":

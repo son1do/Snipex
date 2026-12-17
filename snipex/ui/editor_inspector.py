@@ -611,6 +611,22 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     wm_opt_row.addWidget(editor.watermark_op_slider, 1)
     s_frame.addLayout(wm_opt_row)
 
+    wm_logo_row = QHBoxLayout()
+    wm_logo_row.setSpacing(4)
+    editor.btn_wm_logo = QPushButton("ロゴPNG透かし...")
+    editor.btn_wm_logo.setObjectName("compactBtn")
+    editor.btn_wm_logo.setMinimumWidth(0)
+    editor.btn_wm_logo.setToolTip("PNG ロゴ画像を透かしとして配置（位置・濃さ・全面タイル対応）")
+    editor.btn_wm_logo.clicked.connect(editor._pick_watermark_logo)
+    editor.btn_wm_logo_clear = QPushButton("解除")
+    editor.btn_wm_logo_clear.setObjectName("compactBtn")
+    editor.btn_wm_logo_clear.setFixedWidth(44)
+    editor.btn_wm_logo_clear.setToolTip("ロゴ透かしを解除してテキスト透かしに戻す")
+    editor.btn_wm_logo_clear.clicked.connect(editor._clear_watermark_logo)
+    wm_logo_row.addWidget(editor.btn_wm_logo, 1)
+    wm_logo_row.addWidget(editor.btn_wm_logo_clear)
+    s_frame.addLayout(wm_logo_row)
+
     # 3. Transform, Trim, Canvas Expand & Smart OCR/QR
     s_edit = _sec(right_lay, "edit_ocr", "編集・回転・OCR・保護")
 

@@ -12,6 +12,7 @@ from PySide6.QtGui import QMovie, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
+    QDoubleSpinBox,
     QHBoxLayout,
     QLabel,
     QMessageBox,
@@ -24,8 +25,10 @@ from ..audio_capture import WasapiLoopbackWavRecorder, get_wasapi_loopback_info
 from ..screen_recorder import (
     convert_recording_format,
     load_recording_frames,
+    probe_video_duration,
     record_region_frames,
     save_animation,
+    trim_video_ffmpeg,
 )
 from ..scroll_capture import run_scroll_capture
 from ..win32_utils import Rect
@@ -278,6 +281,39 @@ class _RecordDoneDialog(QDialog):
             conv_row.addStretch()
             lay.addLayout(conv_row)
 
+        # Lossless MP4 trim controls (#17)
+        if saved_path.suffix.lower() == ".mp4":
+            dur = probe_video_duration(saved_path)
+            if dur >= 0.5:
+                trim_row = QHBoxLayout()
+                trim_row.setSpacing(6)
+                t_lbl = QLabel(f"トリム ({dur:.1f}s):")
+                t_lbl.setStyleSheet("font-size: 11px; color: #94a3b8;")
+                self.trim_start_spin = QDoubleSpinBox()
+                self.trim_start_spin.setRange(0.0, max(0.0, dur - 0.2))
+                self.trim_start_spin.setSingleStep(0.5)
+                self.trim_start_spin.setDecimals(1)
+                self.trim_start_spin.setSuffix("s")
+                self.trim_start_spin.setFixedWidth(72)
+                self.trim_end_spin = QDoubleSpinBox()
+                self.trim_end_spin.setRange(0.2, dur)
+                self.trim_end_spin.setSingleStep(0.5)
+                self.trim_end_spin.setDecimals(1)
+                self.trim_end_spin.setSuffix("s")
+                self.trim_end_spin.setValue(dur)
+                self.trim_end_spin.setFixedWidth(72)
+                btn_trim = QPushButton("無劣化カット保存")
+                btn_trim.setFixedHeight(26)
+                btn_trim.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
+                btn_trim.clicked.connect(lambda: self._trim_mp4(btn_trim))
+                trim_row.addWidget(t_lbl)
+                trim_row.addWidget(self.trim_start_spin)
+                trim_row.addWidget(QLabel("〜"))
+                trim_row.addWidget(self.trim_end_spin)
+                trim_row.addWidget(btn_trim)
+                trim_row.addStretch()
+                lay.addLayout(trim_row)
+
         row = QHBoxLayout()
         btn_play = QPushButton("外部アプリで再生")
         btn_play.setObjectName("primaryBtn")
@@ -362,6 +398,22 @@ class _RecordDoneDialog(QDialog):
         if self._mp4_timer is not None:
             self._mp4_timer.stop()
         super().closeEvent(event)
+
+    def _trim_mp4(self, btn: QPushButton) -> None:
+        s0 = float(self.trim_start_spin.value())
+        s1 = float(self.trim_end_spin.value())
+        btn.setEnabled(False)
+        btn.setText("カット中...")
+        QApplication.processEvents()
+        try:
+            out_path = trim_video_ffmpeg(self.saved_path, s0, s1)
+            copy_file_to_clipboard(out_path, include_text_path=True)
+            btn.setText("✓ カット保存済")
+            GlassToast(self, f"トリム保存完了（コピー済み）: {out_path.name}")
+        except Exception as exc:
+            btn.setEnabled(True)
+            btn.setText("無劣化カット保存")
+            QMessageBox.warning(self, "トリミングエラー", str(exc))
 
     def _open_file(self) -> None:
         try:
