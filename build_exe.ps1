@@ -1,4 +1,4 @@
-﻿$ErrorActionPreference = "Stop"
+$ErrorActionPreference = "Stop"
 
 $running = Get-Process -Name "Snipex" -ErrorAction SilentlyContinue
 if ($running) {
