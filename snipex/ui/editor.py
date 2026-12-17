@@ -731,9 +731,11 @@ class EditorWindow(QMainWindow):
         self._refresh_canvas()
 
     def _reset_enhance(self) -> None:
-        if self.doc.reset_enhance():
+        if self.doc.reset_style():
             self._refresh_canvas()
-            self._toast("画質補正をリセットしました")
+            self._toast("加工スタイル・画質補正をリセットしました")
+        else:
+            self._toast("すでに初期状態です")
 
     def _on_enhance_preview(self, field_name: str, val: int) -> None:
         lbl_map = {

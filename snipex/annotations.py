@@ -638,6 +638,43 @@ class AnnotationDocument:
             sharpness=1.0,
         )
 
+    def reset_style(self) -> bool:
+        """Reset both image enhancement and background frame style to defaults in one Undo step."""
+        self.clear_preview_overrides()
+        s = self.state
+        if (
+            s.auto_enhance is False
+            and s.brightness == 1.0
+            and s.contrast == 1.0
+            and s.saturation == 1.0
+            and s.sharpness == 1.0
+            and s.frame_enabled is False
+            and s.frame_backdrop == "gradient"
+            and s.frame_preset == "Lavender"
+            and s.frame_padding == 48
+            and s.frame_radius == 14
+            and s.frame_shadow == 24
+            and s.frame_border is True
+            and s.frame_aspect == "auto"
+        ):
+            return False
+        nxt = self._clone_state()
+        nxt.auto_enhance = False
+        nxt.brightness = 1.0
+        nxt.contrast = 1.0
+        nxt.saturation = 1.0
+        nxt.sharpness = 1.0
+        nxt.frame_enabled = False
+        nxt.frame_backdrop = "gradient"
+        nxt.frame_preset = "Lavender"
+        nxt.frame_padding = 48
+        nxt.frame_radius = 14
+        nxt.frame_shadow = 24
+        nxt.frame_border = True
+        nxt.frame_aspect = "auto"
+        self._push_state(nxt)
+        return True
+
     def apply_style_preset(self, preset: dict) -> None:
         """Apply both image enhancement and frame settings in a single Undo step."""
         self.clear_preview_overrides()

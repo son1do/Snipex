@@ -325,3 +325,32 @@ def test_annotation_document_intermediate_render_caches():
     doc.render()
     assert doc._base_cache[0] == base_cached_1[0]
     assert doc._enh_cache[0] != enh_cached_1[0]
+
+
+def test_reset_style_restores_both_enhance_and_frame():
+    img = Image.new("RGB", (200, 140), (60, 100, 160))
+    doc = AnnotationDocument(img)
+    doc.apply_style_preset(
+        {
+            "auto_enhance": True,
+            "brightness": 1.15,
+            "contrast": 1.2,
+            "saturation": 1.3,
+            "sharpness": 1.5,
+            "frame_enabled": True,
+            "frame_backdrop": "blur",
+            "frame_padding": 56,
+            "frame_radius": 18,
+            "frame_shadow": 30,
+            "frame_border": False,
+            "frame_aspect": "16:9",
+        }
+    )
+    styled = doc.render()
+    assert styled.size != img.size
+
+    assert doc.reset_style() is True
+    restored = doc.render()
+    assert restored.size == img.size
+    assert np.array_equal(np.array(restored), np.array(img))
+    assert doc.reset_style() is False
