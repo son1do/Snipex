@@ -994,6 +994,7 @@ class LauncherWindow(QMainWindow):
             fps=int(self.config.get("record_fps", 10)),
             fmt=str(self.config.get("record_format", "webp")),
             subfolder_mode=str(self.config.get("subfolder_mode", "none")),
+            ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
         )
 
         self._rec_dialog = _ScrollProgressDialog(
@@ -1150,7 +1151,7 @@ class LauncherWindow(QMainWindow):
                     QSystemTrayIcon.MessageIcon.Information,
                     3000,
                 )
-            dlg = _RecordDoneDialog(Path(saved_path), None)
+            dlg = _RecordDoneDialog(Path(saved_path), None, allow_convert=False)
             dlg.setWindowFlags(dlg.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
             dlg.raise_()
             dlg.activateWindow()

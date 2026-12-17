@@ -66,6 +66,7 @@ def test_settings_dialog_navigation_smoke(tmp_path: Path):
     app.processEvents()
 
     assert dlg.nav_list.count() == 3
+    assert dlg.width() <= 820
     for i in range(3):
         dlg.nav_list.setCurrentRow(i)
         app.processEvents()

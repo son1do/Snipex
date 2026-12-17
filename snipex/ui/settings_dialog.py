@@ -3,7 +3,7 @@ from __future__ import annotations
 import copy
 import re
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QFrame,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -19,6 +20,8 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QStackedWidget,
     QVBoxLayout,
@@ -61,11 +64,21 @@ class SettingsDialog(QDialog):
         self.pages = QStackedWidget()
         self._nav_items: list[tuple[QListWidgetItem, str]] = []
 
-        def _add_nav_page(widget: QWidget, label: str, icon_name: str) -> None:
+        def _add_nav_page(widget: QWidget, label: str, icon_name: str, scrollable: bool = False) -> None:
             it = QListWidgetItem(svg_icon(icon_name, None, 16), label)
             self.nav_list.addItem(it)
             self._nav_items.append((it, icon_name))
-            self.pages.addWidget(widget)
+            if scrollable:
+                sc = QScrollArea()
+                sc.setWidgetResizable(True)
+                sc.setFrameShape(QFrame.Shape.NoFrame)
+                sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+                sc.setStyleSheet("background: transparent;")
+                widget.setStyleSheet("background: transparent;")
+                sc.setWidget(widget)
+                self.pages.addWidget(sc)
+            else:
+                self.pages.addWidget(widget)
 
         self.nav_list.currentRowChanged.connect(self.pages.setCurrentIndex)
 
@@ -138,7 +151,7 @@ class SettingsDialog(QDialog):
         form_hk.addRow("インスタントリプレイ保存:", self.hk_replay)
         vgen.addWidget(grp_hk)
         vgen.addStretch()
-        _add_nav_page(tab_general, "一般・外観", "settings")
+        _add_nav_page(tab_general, "一般・外観", "settings", scrollable=True)
 
         # Tab 2: Privacy, Scroll & Short Recording
         tab_cap = QWidget()
@@ -258,11 +271,11 @@ class SettingsDialog(QDialog):
         ff_row.addWidget(btn_ff_browse)
 
         detected_ff = find_ffmpeg(self.replay_ffmpeg_edit.text())
-        self.replay_ff_status = QLabel(
-            f"検出済み: {detected_ff}" if detected_ff else "未検出 — winget install Gyan.FFmpeg で導入できます"
-        )
+        self.replay_ff_status = QLabel()
         self.replay_ff_status.setObjectName("mutedLabel")
         self.replay_ff_status.setWordWrap(True)
+        self.replay_ff_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self._set_ffmpeg_status_label(detected_ff)
 
         form_rep.addRow("遡り保存時間:", self.replay_dur_combo)
         form_rep.addRow("フレームレート:", self.replay_fps_combo)
@@ -272,7 +285,7 @@ class SettingsDialog(QDialog):
         form_rep.addRow("状態:", self.replay_ff_status)
         vcap.addWidget(grp_replay)
         vcap.addStretch()
-        _add_nav_page(tab_cap, "保護・録画", "shield")
+        _add_nav_page(tab_cap, "保護・録画", "shield", scrollable=True)
 
         # Tab 3: Custom Export Presets
         tab_presets = QWidget()
@@ -381,6 +394,15 @@ class SettingsDialog(QDialog):
         if chosen:
             self.save_dir_edit.setText(chosen)
 
+    def _set_ffmpeg_status_label(self, path_str: str | None) -> None:
+        if path_str:
+            short = path_str if len(path_str) <= 58 else f"...{path_str[-55:]}"
+            self.replay_ff_status.setText(f"検出済み: {short}")
+            self.replay_ff_status.setToolTip(path_str)
+        else:
+            self.replay_ff_status.setText("未検出 — winget install Gyan.FFmpeg で導入できます")
+            self.replay_ff_status.setToolTip("")
+
     def _browse_ffmpeg(self) -> None:
         chosen, _ = QFileDialog.getOpenFileName(
             self,
@@ -390,7 +412,7 @@ class SettingsDialog(QDialog):
         )
         if chosen:
             self.replay_ffmpeg_edit.setText(chosen)
-            self.replay_ff_status.setText(f"検出済み: {chosen}")
+            self._set_ffmpeg_status_label(chosen)
 
     def _update_preview(self) -> None:
         try:

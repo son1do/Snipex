@@ -87,6 +87,7 @@ class _RecordWorker(QObject):
         fps: int,
         fmt: str,
         subfolder_mode: str = "none",
+        ffmpeg_path: str = "",
     ) -> None:
         super().__init__()
         self.region = region
@@ -97,6 +98,7 @@ class _RecordWorker(QObject):
         self.fps = fps
         self.fmt = fmt
         self.subfolder_mode = subfolder_mode
+        self.ffmpeg_path = ffmpeg_path
         self.stop_event = threading.Event()
 
     def run(self) -> None:
@@ -134,6 +136,7 @@ class _RecordWorker(QObject):
                 fps=eff_fps,
                 subfolder_mode=self.subfolder_mode,
                 audio_wav_path=wav_path,
+                ffmpeg_path=self.ffmpeg_path,
             )
             self.finished.emit(str(out_path), "")
         except Exception as exc:
@@ -221,9 +224,9 @@ class _ScrollProgressDialog(QDialog):
 
 
 class _RecordDoneDialog(QDialog):
-    """Quick action dialog with mini animated preview and one-click format conversion (#13)."""
+    """Quick action dialog with mini animated preview and optional one-click format conversion."""
 
-    def __init__(self, saved_path: Path, parent: QWidget | None = None) -> None:
+    def __init__(self, saved_path: Path, parent: QWidget | None = None, *, allow_convert: bool = True) -> None:
         super().__init__(parent)
         self.saved_path = saved_path
         self._movie: QMovie | None = None
@@ -252,23 +255,24 @@ class _RecordDoneDialog(QDialog):
         lay.addWidget(self.preview_lbl, 1)
         self._init_preview()
 
-        # One-click cross-format conversion row
-        ext = saved_path.suffix.lstrip(".").lower()
-        conv_row = QHBoxLayout()
-        conv_row.setSpacing(6)
-        conv_lbl = QLabel("別形式にも変換:")
-        conv_lbl.setStyleSheet("font-size: 11px; color: #94a3b8;")
-        conv_row.addWidget(conv_lbl)
-        for target_fmt, btn_txt in (("mp4", "MP4 変換"), ("gif", "GIF 変換"), ("webp", "WebP 変換")):
-            if target_fmt == ext:
-                continue
-            b_conv = QPushButton(btn_txt)
-            b_conv.setFixedHeight(26)
-            b_conv.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
-            b_conv.clicked.connect(lambda _c=False, tf=target_fmt, btn=b_conv: self._convert_to(tf, btn))
-            conv_row.addWidget(b_conv)
-        conv_row.addStretch()
-        lay.addLayout(conv_row)
+        # One-click cross-format conversion row (disabled for long replay MP4s)
+        if allow_convert:
+            ext = saved_path.suffix.lstrip(".").lower()
+            conv_row = QHBoxLayout()
+            conv_row.setSpacing(6)
+            conv_lbl = QLabel("別形式にも変換:")
+            conv_lbl.setStyleSheet("font-size: 11px; color: #94a3b8;")
+            conv_row.addWidget(conv_lbl)
+            for target_fmt, btn_txt in (("mp4", "MP4 変換"), ("gif", "GIF 変換"), ("webp", "WebP 変換")):
+                if target_fmt == ext:
+                    continue
+                b_conv = QPushButton(btn_txt)
+                b_conv.setFixedHeight(26)
+                b_conv.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
+                b_conv.clicked.connect(lambda _c=False, tf=target_fmt, btn=b_conv: self._convert_to(tf, btn))
+                conv_row.addWidget(b_conv)
+            conv_row.addStretch()
+            lay.addLayout(conv_row)
 
         row = QHBoxLayout()
         btn_play = QPushButton("外部アプリで再生")
