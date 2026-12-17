@@ -70,6 +70,7 @@ from .editor_ai_mixin import EditorAiMixin, _AiBgRemoveWorker
 from .editor_export_mixin import EditorExportMixin
 from .editor_inspector import build_editor_inspectors
 from .icons import svg_icon
+from .resize_dialog import ResizeImageDialog
 from .ocr_dialog import OcrResultDialog, _OcrWorker
 from .theme import enable_clear_window
 from .widgets import (
@@ -2482,6 +2483,19 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.doc.expand_canvas(40)
         self._refresh_canvas()
         self._toast("キャンバス余白を上下左右に +40px 拡張しました（Ctrl+Z で元に戻せます）")
+
+    def run_resize_dialog(self) -> None:
+        base = self.doc.active_base_image
+        dlg = ResizeImageDialog(base.width, base.height, self)
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
+        new_w, new_h, resampling = dlg.selected_result()
+        if new_w == base.width and new_h == base.height:
+            return
+        resized = base.resize((new_w, new_h), resampling)
+        self.doc.apply_ai_background_removal(resized, label=f"リサイズ ({new_w}×{new_h})")
+        self._refresh_canvas()
+        self._toast(f"サイズを変更しました: {new_w}×{new_h} px（Undo可）")
 
     def _tick_ocr_pulse(self) -> None:
         self._ocr_pulse_step = (self._ocr_pulse_step + 1) % 4

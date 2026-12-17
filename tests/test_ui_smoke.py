@@ -443,6 +443,16 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     from snipex.privacy_redact import detect_face_boxes
     assert detect_face_boxes(Image.new("RGB", (120, 120), (30, 30, 30))) == []
 
+    # Resize dialog aspect lock and percentage calculation (#11)
+    from snipex.ui.resize_dialog import ResizeImageDialog
+    rdlg = ResizeImageDialog(800, 400, ed)
+    rdlg.w_spin.setValue(400)
+    assert rdlg.h_spin.value() == 200
+    rdlg._apply_percent(50)
+    assert rdlg.selected_result()[:2] == (400, 200)
+    rdlg.close()
+    rdlg.deleteLater()
+
     ed.close()
     ed.deleteLater()
     app.processEvents()

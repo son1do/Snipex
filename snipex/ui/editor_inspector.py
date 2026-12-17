@@ -1079,6 +1079,16 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     trim_exp_row.addWidget(btn_expand, 1)
     c_tf.addLayout(trim_exp_row)
 
+    res_persp_row = QHBoxLayout()
+    res_persp_row.setSpacing(4)
+    btn_resize = QPushButton("サイズ変更...")
+    btn_resize.setObjectName("compactBtn")
+    btn_resize.setMinimumWidth(0)
+    btn_resize.setToolTip("ピクセル・%・SNSサイズ指定で画像をリサイズ（Undo対応）")
+    btn_resize.clicked.connect(editor.run_resize_dialog)
+    res_persp_row.addWidget(btn_resize, 1)
+    c_tf.addLayout(res_persp_row)
+
     c_ocr = _card(tab_tools, "OCR・機密マスク・QR")
     ocr_lang_row = QHBoxLayout()
     ocr_lang_row.addWidget(QLabel("OCR言語:"))
