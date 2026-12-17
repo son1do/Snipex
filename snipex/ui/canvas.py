@@ -3,8 +3,8 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt
-from PySide6.QtGui import QColor, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer
+from PySide6.QtGui import QColor, QLinearGradient, QMouseEvent, QPainter, QPen, QPixmap, QWheelEvent
 from PySide6.QtWidgets import QWidget
 
 from ..annotations import AnnotationItem
@@ -46,18 +46,6 @@ class _DotGridViewport(QWidget):
             for y in range(10, h, step):
                 for x in range(10, w, step):
                     painter.drawPoint(x, y)
-        # Smart alignment guides while dragging an annotation (#21)
-        if self._align_guides and self.moving_item_idx is not None:
-            ox, oy = self.editor.doc.content_offset
-            painter.setPen(QPen(QColor(56, 189, 248, 210), 1.2, Qt.PenStyle.DashLine))
-            for axis, coord in self._align_guides:
-                if axis == "v":
-                    wx = int(round((coord + ox) * self.zoom))
-                    painter.drawLine(wx, 0, wx, self.height())
-                else:
-                    wy = int(round((coord + oy) * self.zoom))
-                    painter.drawLine(0, wy, self.width(), wy)
-
         painter.end()
 
 
@@ -96,8 +84,41 @@ class _ImageCanvas(QWidget):
 
         self._hover_pos: QPoint | None = None
         self._align_guides: list[tuple[str, int]] = []  # ("v"|"h", base_coord) (#21)
+        # AI processing shimmer scan overlay (#21)
+        self._ai_shimmer_active = False
+        self._ai_shimmer_phase = 0.0
+        self._ai_shimmer_timer = QTimer(self)
+        self._ai_shimmer_timer.setInterval(35)
+        self._ai_shimmer_timer.timeout.connect(self._tick_ai_shimmer)
+        # Interactive before/after split compare slider (#22)
+        self._split_compare_enabled = False
+        self._split_orig_pixmap: QPixmap | None = None
+        self._split_ratio = 0.5
+        self._dragging_split = False
         self.setMouseTracking(True)
         self._update_size()
+
+    def set_ai_shimmer(self, active: bool) -> None:
+        self._ai_shimmer_active = bool(active)
+        if active:
+            self._ai_shimmer_phase = 0.0
+            self._ai_shimmer_timer.start()
+        else:
+            self._ai_shimmer_timer.stop()
+        self.update()
+
+    def _tick_ai_shimmer(self) -> None:
+        self._ai_shimmer_phase = (self._ai_shimmer_phase + 0.035) % 1.4
+        self.update()
+
+    def set_split_compare(self, enabled: bool, orig_img=None) -> None:
+        self._split_compare_enabled = bool(enabled)
+        self._dragging_split = False
+        if enabled and orig_img is not None:
+            self._split_orig_pixmap = pil_to_qpixmap(orig_img)
+        elif not enabled:
+            self._split_orig_pixmap = None
+        self.update()
 
     def set_image(self, img: Image.Image) -> None:
         self.pixmap = pil_to_qpixmap(img)
@@ -500,6 +521,50 @@ class _ImageCanvas(QWidget):
                     wy = int(round((coord + oy) * self.zoom))
                     painter.drawLine(0, wy, self.width(), wy)
 
+        # Interactive before/after split compare overlay (#22)
+        if self._split_compare_enabled and self._split_orig_pixmap is not None and not self._split_orig_pixmap.isNull():
+            sx = max(0, min(self.width(), int(round(self.width() * self._split_ratio))))
+            painter.save()
+            painter.setClipRect(QRect(0, 0, sx, self.height()))
+            painter.drawPixmap(self.rect(), self._split_orig_pixmap)
+            painter.restore()
+            painter.setPen(QPen(QColor(248, 250, 252, 235), 2.0))
+            painter.drawLine(sx, 0, sx, self.height())
+            cy = self.height() // 2
+            painter.setBrush(QColor(15, 23, 42, 225))
+            painter.setPen(QPen(QColor(56, 189, 248, 230), 1.8))
+            painter.drawEllipse(QPointF(float(sx), float(cy)), 14.0, 14.0)
+            painter.setPen(QColor("#f8fafc"))
+            painter.drawText(QRectF(sx - 14.0, cy - 10.0, 28.0, 20.0), Qt.AlignmentFlag.AlignCenter, "◀▶")
+            for lx, ltxt in ((10, "元画像"), (max(10, self.width() - 68), "加工後")):
+                pill = QRectF(float(lx), 10.0, 58.0, 22.0)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(10, 12, 18, 185))
+                painter.drawRoundedRect(pill, 6.0, 6.0)
+                painter.setPen(QColor("#f1f5f9"))
+                painter.drawText(pill, Qt.AlignmentFlag.AlignCenter, ltxt)
+
+        # AI processing shimmer scan overlay (#21)
+        if self._ai_shimmer_active:
+            w_f = float(max(1, self.width()))
+            h_f = float(max(1, self.height()))
+            band_x = (self._ai_shimmer_phase - 0.2) * w_f
+            band_w = max(80.0, w_f * 0.28)
+            grad = QLinearGradient(band_x - band_w * 0.5, 0.0, band_x + band_w * 0.5, h_f * 0.25)
+            grad.setColorAt(0.0, QColor(99, 102, 241, 0))
+            grad.setColorAt(0.45, QColor(139, 92, 246, 75))
+            grad.setColorAt(0.55, QColor(56, 189, 248, 95))
+            grad.setColorAt(1.0, QColor(56, 189, 248, 0))
+            painter.fillRect(self.rect(), QColor(8, 10, 18, 70))
+            painter.fillRect(self.rect(), grad)
+            badge_w = min(210.0, w_f - 20.0)
+            badge = QRectF((w_f - badge_w) / 2.0, max(12.0, h_f - 44.0), badge_w, 28.0)
+            painter.setPen(QPen(QColor(167, 139, 250, 210), 1.2))
+            painter.setBrush(QColor(15, 16, 26, 225))
+            painter.drawRoundedRect(badge, 10.0, 10.0)
+            painter.setPen(QColor("#f5f3ff"))
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "✨ Nano Banana 3 処理中...")
+
         painter.end()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -523,6 +588,13 @@ class _ImageCanvas(QWidget):
         event.ignore()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
+        if self._split_compare_enabled and event.button() == Qt.MouseButton.LeftButton and not self.space_held:
+            self._dragging_split = True
+            self._split_ratio = max(0.02, min(0.98, event.position().x() / float(max(1, self.width()))))
+            self.setCursor(Qt.CursorShape.SplitHCursor)
+            self.update()
+            event.accept()
+            return
         if event.button() == Qt.MouseButton.MiddleButton or (
             event.button() == Qt.MouseButton.LeftButton and self.space_held
         ):
@@ -608,6 +680,11 @@ class _ImageCanvas(QWidget):
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         self._hover_pos = event.position().toPoint()
+        if self._dragging_split and self._split_compare_enabled:
+            self._split_ratio = max(0.02, min(0.98, event.position().x() / float(max(1, self.width()))))
+            self.update()
+            event.accept()
+            return
         if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key") and not self._panning:
             self.update()
         if self._panning and self._pan_last_global is not None:
@@ -782,6 +859,12 @@ class _ImageCanvas(QWidget):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         self._align_guides = []
+        if self._dragging_split:
+            self._dragging_split = False
+            self.setCursor(Qt.CursorShape.ArrowCursor)
+            event.accept()
+            return
+
         if self._panning:
             self._panning = False
             self._pan_last_global = None

@@ -550,3 +550,30 @@ def test_load_image_for_editor_preserves_png_alpha(tmp_path: Path):
     opaque_path = tmp_path / "opaque.png"
     Image.new("RGBA", (32, 32), (10, 20, 30, 255)).save(opaque_path, format="PNG")
     assert load_image_for_editor(opaque_path).mode == "RGB"
+
+
+def test_bg_fill_and_custom_png_logo_watermark():
+    import io
+    import numpy as np
+
+    rgba = Image.new("RGBA", (160, 120), (0, 0, 0, 0))
+    ImageDraw.Draw(rgba).rectangle((50, 30, 110, 90), fill=(220, 40, 40, 255))
+    doc = AnnotationDocument(rgba)
+
+    # Solid backdrop replacement (#16)
+    assert doc.set_bg_fill("solid", color="#0EA5E9") is True
+    filled = doc.render()
+    assert filled.mode == "RGB"
+    assert filled.getpixel((5, 5)) == (14, 165, 233)
+    assert doc.undo() is True
+    assert doc.render().mode == "RGBA"
+
+    # Custom PNG logo watermark (#20)
+    logo = Image.new("RGBA", (40, 40), (255, 255, 255, 255))
+    buf = io.BytesIO()
+    logo.save(buf, format="PNG")
+    before = doc.render().convert("RGB")
+    doc.set_watermark(True, pos="tile", opacity=0.8, logo_bytes=buf.getvalue())
+    after = doc.render().convert("RGB")
+    diff = np.abs(np.asarray(after, dtype=np.int16) - np.asarray(before, dtype=np.int16)).sum()
+    assert diff > 0

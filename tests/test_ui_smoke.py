@@ -282,3 +282,53 @@ def test_launcher_open_image_file_dialog_opens_editor(tmp_path: Path, monkeypatc
     win._hotkey_filter.unregister_all()
     win.deleteLater()
     app.processEvents()
+
+
+def test_editor_split_compare_shimmer_mode_badge_and_alpha_jpeg_fallback(tmp_path: Path):
+    from snipex.config import ConfigManager
+    from snipex.ui.editor import EditorWindow
+
+    app = _ensure_qapp()
+    cfg = ConfigManager(config_path=tmp_path / "cfg.json")
+    cfg.set("confirm_unsaved_close", False, auto_save=False)
+
+    rgba = Image.new("RGBA", (220, 160), (0, 0, 0, 0))
+    rgba.putpixel((100, 80), (255, 120, 40, 255))
+    ed = EditorWindow(rgba, cfg, app_name="AlphaCheck")
+    ed.show()
+    app.processEvents()
+
+    # Mode badge shows RGBA transparency (#26)
+    assert "RGBA" in ed._chip_mode.text()
+
+    # Split compare & AI shimmer render cleanly via canvas.grab() (#21, #22)
+    ed.btn_split_compare.setChecked(True)
+    ed.canvas.set_ai_shimmer(True)
+    pm = ed.canvas.grab()
+    assert not pm.isNull()
+    ed.canvas.set_ai_shimmer(False)
+    ed.btn_split_compare.setChecked(False)
+
+    # RGBA + JPEG preset automatically falls back to PNG to preserve alpha (#36)
+    adjusted, swapped = ed._resolve_export_preset_for_alpha({"format": "jpg", "quality": 85})
+    assert swapped is True and adjusted["format"] == "png"
+    ed.close()
+
+
+def test_history_preserves_rgba_alpha_on_disk(tmp_path: Path):
+    from snipex.config import ConfigManager
+    from snipex.ui.main_window import LauncherWindow
+
+    app = _ensure_qapp()
+    cfg_path = tmp_path / "cfg.json"
+    win = LauncherWindow(ConfigManager(config_path=cfg_path))
+    rgba = Image.new("RGBA", (80, 60), (0, 0, 0, 0))
+    rgba.putpixel((40, 30), (30, 180, 250, 255))
+    win._record_history(rgba, "AlphaApp")
+    decoded = win._decode_history_image(win._capture_history[0])
+    assert decoded.mode == "RGBA"
+    assert decoded.getpixel((0, 0))[3] == 0
+    win.tray.hide()
+    win._hotkey_filter.unregister_all()
+    win.deleteLater()
+    app.processEvents()

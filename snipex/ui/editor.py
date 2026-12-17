@@ -588,6 +588,13 @@ class EditorWindow(QMainWindow):
         self.btn_compare.released.connect(lambda: self._set_compare_original(False))
         act_lay.addWidget(self.btn_compare)
 
+        self.btn_split_compare = QPushButton("分割")
+        self.btn_split_compare.setFixedHeight(26)
+        self.btn_split_compare.setCheckable(True)
+        self.btn_split_compare.setToolTip("ビフォー／アフターをドラッグ境界線で並べて比較 (#22)")
+        self.btn_split_compare.toggled.connect(self._toggle_split_compare)
+        act_lay.addWidget(self.btn_split_compare)
+
         tb_lay.addStretch()
 
         _, panel_lay = _make_pill()
@@ -699,6 +706,7 @@ class EditorWindow(QMainWindow):
 
         self._status_bar = QStatusBar()
         self._status_bar.setSizeGripEnabled(True)
+        self._chip_mode = QLabel("")
         self._chip_size = QLabel("")
         self._chip_zoom = QLabel("")
         self._chip_tool = QLabel("")
@@ -709,7 +717,7 @@ class EditorWindow(QMainWindow):
         self._chip_hist.setToolTip("クリックして編集履歴タイムラインを表示・ジャンプ")
         self._chip_hist.setStyleSheet("QPushButton { padding: 1px 8px; font-size: 11px; border-radius: 6px; }")
         self._chip_hist.clicked.connect(self._show_history_timeline)
-        for chip in (self._chip_size, self._chip_zoom, self._chip_tool, self._chip_annot):
+        for chip in (self._chip_mode, self._chip_size, self._chip_zoom, self._chip_tool, self._chip_annot):
             chip.setObjectName("statusChip")
             self._status_bar.addPermanentWidget(chip)
         self._status_bar.addPermanentWidget(self._chip_hist)
@@ -817,6 +825,13 @@ class EditorWindow(QMainWindow):
 
     def _toggle_inspector(self) -> None:
         self._toggle_right_inspector()
+
+    def _toggle_split_compare(self, checked: bool) -> None:
+        if checked:
+            self.canvas.set_split_compare(True, self.doc.base_image)
+            self._toast("分割比較モード: キャンバスを左右ドラッグで元画像と比較")
+        else:
+            self.canvas.set_split_compare(False)
 
     def _set_compare_original(self, show_orig: bool) -> None:
         if self._comparing_original == show_orig:
@@ -1111,10 +1126,13 @@ class EditorWindow(QMainWindow):
                     btn.setText(orig)
         if busy and hasattr(self, "btn_ai_bg_remove") and shiboken6.isValid(self.btn_ai_bg_remove):
             self.btn_ai_bg_remove.setText("AI処理中...")
+        if hasattr(self, "canvas") and shiboken6.isValid(self.canvas):
+            self.canvas.set_ai_shimmer(busy)
         if busy:
             self.statusBar().showMessage(status_text, 0)
         else:
             self.statusBar().clearMessage()
+        self._update_status()
 
     def _start_ai_task(self, task: str, *, image_size: str, prompt: str = "", status_text: str = "") -> None:
         if self._ai_bg_runner.is_running:
@@ -1813,6 +1831,8 @@ class EditorWindow(QMainWindow):
         self._est_size_timer.stop()
         self._palette_timer.stop()
         self._hist_timer.stop()
+        if hasattr(self, "canvas") and shiboken6.isValid(self.canvas):
+            self.canvas.set_ai_shimmer(False)
         self._ocr_runner.cleanup()
         if hasattr(self._ai_bg_runner.worker, "cancel_event"):
             self._ai_bg_runner.worker.cancel_event.set()
@@ -1941,6 +1961,27 @@ class EditorWindow(QMainWindow):
         pct = int(round(self.canvas.zoom * 100))
         if hasattr(self, "zoom_pct_btn"):
             self.zoom_pct_btn.setText(f"{pct}%")
+        if hasattr(self, "_chip_mode"):
+            if self._ai_bg_runner.is_running:
+                self._chip_mode.setText("● AI処理中")
+                self._chip_mode.setStyleSheet(
+                    "color: #ddd6fe; border: 1px solid rgba(167, 139, 250, 190); background-color: rgba(139, 92, 246, 55);"
+                )
+            elif img.mode == "RGBA":
+                self._chip_mode.setText("● RGBA透過")
+                self._chip_mode.setStyleSheet(
+                    "color: #bae6fd; border: 1px solid rgba(56, 189, 248, 180); background-color: rgba(14, 165, 233, 50);"
+                )
+            elif self._dirty_since_export and self.doc.is_modified:
+                self._chip_mode.setText("● 未保存")
+                self._chip_mode.setStyleSheet(
+                    "color: #fde68a; border: 1px solid rgba(245, 158, 11, 180); background-color: rgba(245, 158, 11, 45);"
+                )
+            else:
+                self._chip_mode.setText("● 保存済/準備完了")
+                self._chip_mode.setStyleSheet(
+                    "color: #bbf7d0; border: 1px solid rgba(34, 197, 94, 150); background-color: rgba(34, 197, 94, 38);"
+                )
         if hasattr(self, "_chip_size"):
             self._chip_size.setText(f"サイズ {img.width}×{img.height} px")
             self._chip_zoom.setText(f"表示 {pct}%")

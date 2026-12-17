@@ -132,3 +132,57 @@ def test_document_apply_ai_background_removal_is_undoable():
     restored = doc.render()
     assert restored.mode == "RGB"
     assert restored.getpixel((5, 5)) == (50, 90, 130)
+
+
+def test_dpapi_secret_roundtrip_and_legacy_plaintext():
+    from snipex.secret_store import protect_secret, unprotect_secret
+
+    enc = protect_secret("AIzaSyTestSecretKey12345")
+    assert enc != "AIzaSyTestSecretKey12345" or not enc.startswith("dpapi:")
+    assert unprotect_secret(enc) == "AIzaSyTestSecretKey12345"
+    assert unprotect_secret("legacy-plain-key") == "legacy-plain-key"
+    assert protect_secret("") == ""
+
+
+def test_downscale_edit_upscale_and_api_key_test(monkeypatch):
+    import snipex.ai_bg_remove as mod
+    from snipex.ai_bg_remove import (
+        edit_image_nano_banana3,
+        test_gemini_api_key,
+        upscale_image_nano_banana3,
+    )
+
+    seen_bodies: list[dict] = []
+
+    def fake_urlopen(req, timeout=0):
+        if req.get_method() == "GET":
+            return _FakeHTTPResponse({"displayName": "Nano Banana 3"})
+        body = json.loads(req.data.decode("utf-8"))
+        seen_bodies.append(body)
+        out_img = Image.new("RGB", (200, 100), (10, 80, 180))
+        return _FakeHTTPResponse(
+            {
+                "steps": [
+                    {
+                        "type": "model_output",
+                        "content": [{"type": "image", "mime_type": "image/png", "data": _encode_png_b64(out_img)}],
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+
+    ok, msg = test_gemini_api_key("test-key")
+    assert ok is True and "Nano Banana 3" in msg
+
+    # Prompt edit
+    edited = edit_image_nano_banana3(Image.new("RGB", (100, 50), (0, 0, 0)), "test-key", "make brighter")
+    assert edited.size == (100, 50)
+    assert any(b.get("type") == "text" for b in seen_bodies[-1]["input"])
+
+    # Direct upscale (no text input, task='upscale')
+    upscaled = upscale_image_nano_banana3(Image.new("RGB", (100, 50), (0, 0, 0)), "test-key", target_size="2K")
+    assert upscaled.size == (200, 100)
+    assert seen_bodies[-1]["generation_config"]["image_config"]["task"] == "upscale"
+    assert all(b.get("type") == "image" for b in seen_bodies[-1]["input"])

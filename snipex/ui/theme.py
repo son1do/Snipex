@@ -259,6 +259,7 @@ QPushButton#primaryBtn {{
 }}
 QPushButton#primaryBtn:hover {{
     background-color: {p["primary_hover"]};
+    border: 1px solid rgba(255, 255, 255, 195);
 }}
 QPushButton#accentBtn {{
     background-color: {p["accent_bg"]};
@@ -268,6 +269,7 @@ QPushButton#accentBtn {{
 }}
 QPushButton#accentBtn:hover {{
     background-color: {p["accent_hover"]};
+    border: 1px solid rgba(255, 255, 255, 195);
 }}
 QPushButton#dangerBtn {{
     background-color: rgba(239, 68, 68, 145);
