@@ -138,3 +138,16 @@ def test_replay_manager_save_replay_concat_copy(tmp_path: Path, monkeypatch):
     assert saved.suffix == ".mp4"
     assert "-c" in captured_cmd and "copy" in captured_cmd
     assert "+faststart" in captured_cmd
+
+
+def test_wasapi_multichannel_downmix_to_stereo():
+    import numpy as np
+    from snipex.audio_capture import LoopbackDeviceInfo, _WasapiLoopbackBase
+
+    dev = LoopbackDeviceInfo(index=0, name="6ch Interface", sample_rate=48000, channels=6)
+    assert dev.output_channels == 2
+    base = _WasapiLoopbackBase(dev)
+    # 2 frames of 6 channels: L=100, R=200, others=999
+    raw = np.array([[100, 200, 999, 999, 999, 999], [300, 400, 888, 888, 888, 888]], dtype=np.int16).tobytes()
+    out = np.frombuffer(base._downmix_if_needed(raw), dtype=np.int16).reshape(-1, 2)
+    assert out.tolist() == [[100, 200], [300, 400]]

@@ -254,6 +254,7 @@ class ReplayBufferManager:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
         self._audio_feeder: WasapiLoopbackPipeFeeder | None = None
+        self._log_file = None
         self._segment_dir: Path | None = None
         self._ffmpeg_path: str | None = None
         self._duration_sec: int = 300
@@ -295,7 +296,7 @@ class ReplayBufferManager:
                     "-ar",
                     str(wasapi_dev.sample_rate),
                     "-ac",
-                    str(wasapi_dev.channels),
+                    str(wasapi_dev.output_channels),
                     "-i",
                     "pipe:0",
                 ]
@@ -309,8 +310,9 @@ class ReplayBufferManager:
 
             seg_dir = Path(tempfile.gettempdir()) / "SnipexReplay" / f"buf_{int(time.time() * 1000)}"
             seg_dir.mkdir(parents=True, exist_ok=True)
+            log_path = seg_dir / "ffmpeg.log"
 
-            def _spawn(enc: str) -> tuple[subprocess.Popen, WasapiLoopbackPipeFeeder | None]:
+            def _spawn(enc: str):
                 cmd = build_segment_command(
                     ff,
                     seg_dir,
@@ -319,23 +321,29 @@ class ReplayBufferManager:
                     encoder=enc,
                     audio_args=audio_args,
                 )
-                p = subprocess.Popen(
-                    cmd,
-                    stdin=subprocess.PIPE,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.PIPE,
-                    creationflags=_CREATE_NO_WINDOW,
-                )
+                # Redirect stderr to a file instead of a PIPE so long-running ffmpeg never deadlocks on pipe fill
+                lf = open(log_path, "wb")
+                try:
+                    p = subprocess.Popen(
+                        cmd,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.DEVNULL,
+                        stderr=lf,
+                        creationflags=_CREATE_NO_WINDOW,
+                    )
+                except Exception:
+                    lf.close()
+                    raise
                 feeder: WasapiLoopbackPipeFeeder | None = None
                 if wasapi_dev is not None and p.stdin is not None:
                     feeder = WasapiLoopbackPipeFeeder(wasapi_dev, p.stdin)
                     if not feeder.start():
                         feeder.stop()
                         feeder = None
-                return p, feeder
+                return p, feeder, lf
 
             try:
-                proc, feeder = _spawn(encoder)
+                proc, feeder, log_fh = _spawn(encoder)
             except Exception as exc:
                 shutil.rmtree(seg_dir, ignore_errors=True)
                 return False, f"FFmpeg の起動に失敗しました: {exc}"
@@ -345,9 +353,10 @@ class ReplayBufferManager:
             if proc.poll() is not None and encoder != "libx264":
                 if feeder is not None:
                     feeder.stop()
+                log_fh.close()
                 encoder = "libx264"
                 try:
-                    proc, feeder = _spawn(encoder)
+                    proc, feeder, log_fh = _spawn(encoder)
                     time.sleep(0.5)
                 except Exception as exc:
                     shutil.rmtree(seg_dir, ignore_errors=True)
@@ -356,9 +365,10 @@ class ReplayBufferManager:
             if proc.poll() is not None:
                 if feeder is not None:
                     feeder.stop()
+                log_fh.close()
                 err_tail = ""
                 try:
-                    err_tail = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()[-400:]
+                    err_tail = log_path.read_text(encoding="utf-8", errors="replace").strip()[-400:]
                 except Exception:
                     pass
                 shutil.rmtree(seg_dir, ignore_errors=True)
@@ -366,6 +376,7 @@ class ReplayBufferManager:
 
             self._proc = proc
             self._audio_feeder = feeder
+            self._log_file = log_fh
             self._segment_dir = seg_dir
             self._ffmpeg_path = ff
             self._duration_sec = int(duration_sec)
@@ -378,9 +389,11 @@ class ReplayBufferManager:
         with self._lock:
             proc = self._proc
             feeder = self._audio_feeder
+            log_fh = self._log_file
             seg_dir = self._segment_dir
             self._proc = None
             self._audio_feeder = None
+            self._log_file = None
             self._segment_dir = None
 
         if feeder is not None:
@@ -391,7 +404,10 @@ class ReplayBufferManager:
                 if feeder is None and proc.stdin is not None:
                     proc.stdin.write(b"q\n")
                     proc.stdin.flush()
-                proc.wait(timeout=2.5)
+                    proc.wait(timeout=2.0)
+                else:
+                    # When stdin is an audio pipe, gdigrab stays open after pipe EOF; wait briefly then terminate
+                    proc.wait(timeout=0.5)
             except Exception:
                 try:
                     proc.terminate()
@@ -401,6 +417,12 @@ class ReplayBufferManager:
                         proc.kill()
                     except Exception:
                         pass
+
+        if log_fh is not None:
+            try:
+                log_fh.close()
+            except Exception:
+                pass
 
         if seg_dir is not None and seg_dir.exists():
             shutil.rmtree(seg_dir, ignore_errors=True)

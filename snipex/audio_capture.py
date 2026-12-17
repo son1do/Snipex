@@ -8,13 +8,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+import numpy as np
+
 
 @dataclass(frozen=True)
 class LoopbackDeviceInfo:
     index: int
     name: str
     sample_rate: int
-    channels: int
+    channels: int  # Native device input channel count
+
+    @property
+    def output_channels(self) -> int:
+        return 1 if self.channels == 1 else 2
 
 
 def get_wasapi_loopback_info() -> LoopbackDeviceInfo | None:
@@ -34,7 +40,7 @@ def get_wasapi_loopback_info() -> LoopbackDeviceInfo | None:
             index=int(dev["index"]),
             name=str(dev.get("name", "WASAPI Loopback")),
             sample_rate=max(8000, int(round(float(dev.get("defaultSampleRate", 48000))))),
-            channels=max(1, min(2, int(dev.get("maxInputChannels", 2)))),
+            channels=max(1, int(dev.get("maxInputChannels", 2))),
         )
     except Exception:
         return None
@@ -58,20 +64,33 @@ class _WasapiLoopbackBase:
         self._buf = bytearray()
         self._buf_lock = threading.Lock()
         self._chunk_ms = 20
-        self._bytes_per_sample = 2 * self.device.channels
+        self._out_channels = self.device.output_channels
+        self._bytes_per_sample = 2 * self._out_channels
         self._chunk_frames = max(64, int(self.device.sample_rate * self._chunk_ms / 1000))
         self._chunk_bytes = self._chunk_frames * self._bytes_per_sample
         self._silence = b"\x00" * self._chunk_bytes
         self._max_buffer_bytes = self._chunk_bytes * 25  # cap latency at ~500ms
 
+    def _downmix_if_needed(self, in_data: bytes) -> bytes:
+        if self.device.channels <= 2:
+            return in_data
+        arr = np.frombuffer(in_data, dtype=np.int16)
+        usable = (arr.size // self.device.channels) * self.device.channels
+        if usable <= 0:
+            return b""
+        stereo = arr[:usable].reshape(-1, self.device.channels)[:, :2]
+        return np.ascontiguousarray(stereo).tobytes()
+
     def _on_audio_data(self, in_data, _frame_count, _time_info, _status):
         import pyaudiowpatch as pyaudio
 
         if in_data and not self._stop_event.is_set():
-            with self._buf_lock:
-                self._buf.extend(in_data)
-                if len(self._buf) > self._max_buffer_bytes:
-                    del self._buf[: len(self._buf) - self._max_buffer_bytes]
+            pcm = self._downmix_if_needed(in_data)
+            if pcm:
+                with self._buf_lock:
+                    self._buf.extend(pcm)
+                    if len(self._buf) > self._max_buffer_bytes:
+                        del self._buf[: len(self._buf) - self._max_buffer_bytes]
         return (None, pyaudio.paContinue)
 
     def _open_stream(self) -> bool:
@@ -188,7 +207,7 @@ class WasapiLoopbackWavRecorder(_WasapiLoopbackBase):
         try:
             self.wav_path.parent.mkdir(parents=True, exist_ok=True)
             with wave.open(str(self.wav_path), "wb") as wf:
-                wf.setnchannels(self.device.channels)
+                wf.setnchannels(self._out_channels)
                 wf.setsampwidth(2)  # 16-bit PCM
                 wf.setframerate(self.device.sample_rate)
                 while not self._stop_event.is_set():
