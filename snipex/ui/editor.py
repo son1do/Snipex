@@ -1128,7 +1128,7 @@ class EditorWindow(QMainWindow):
 
     def _set_ai_busy(self, busy: bool, status_text: str = "") -> None:
         for attr, orig in (
-            ("btn_ai_bg_remove", "✨ AI背景透過 (NB3)"),
+            ("btn_ai_bg_remove", "✨ AI背景透過"),
             ("btn_ai_edit", "AI編集"),
             ("btn_ai_upscale", "高解像"),
         ):

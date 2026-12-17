@@ -190,6 +190,50 @@ QScrollArea#inspectorScroll {{
     background-color: {p["card_bg"]};
     border-left: 1px solid {p["border_soft"]};
 }}
+QFrame#inspectorPanel {{
+    background-color: {p["card_bg"]};
+    border-left: 1px solid {p["border_soft"]};
+    border-right: 1px solid {p["border_soft"]};
+}}
+QFrame#inspectorTabBar {{
+    background-color: {p["pill_bg"]};
+    border: 1px solid {p["border_soft"]};
+    border-radius: 10px;
+}}
+QPushButton#inspectorTabBtn {{
+    background-color: transparent;
+    color: {p["muted"]};
+    border: none;
+    border-radius: 7px;
+    padding: 5px 4px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QPushButton#inspectorTabBtn:hover {{
+    color: {p["text"]};
+    background-color: rgba(255, 255, 255, 16);
+}}
+QPushButton#inspectorTabBtn:checked {{
+    background-color: {p["primary_bg"]};
+    color: #ffffff;
+    border: 1px solid {p["border_hover"]};
+}}
+QFrame#inspectorCard {{
+    background-color: {p["chip_bg"]};
+    border: 1px solid {p["border_soft"]};
+    border-radius: 10px;
+}}
+QLabel#inspectorCardTitle {{
+    color: {p["title_accent"]};
+    font-size: 11.5px;
+    font-weight: 700;
+    border: none;
+    background: transparent;
+}}
+QFrame#exportFooterCard {{
+    background-color: {p["pill_bg"]};
+    border-top: 1px solid {p["border"]};
+}}
 QLabel#sectionTitle {{
     color: {p["title_accent"]};
     font-size: 11px;

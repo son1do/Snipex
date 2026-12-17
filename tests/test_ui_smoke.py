@@ -44,9 +44,18 @@ def test_editor_window_offscreen_smoke_and_inspector_fit(tmp_path: Path):
     ed.show()
     app.processEvents()
 
-    insp_w = ed.inspector.widget().minimumSizeHint().width()
-    vp_w = ed.inspector.viewport().width()
-    assert insp_w <= vp_w + 16
+    for ti in range(len(ed.inspector._tab_buttons)):
+        ed.inspector.set_current_tab(ti)
+        app.processEvents()
+        insp_w = ed.inspector.widget().minimumSizeHint().width()
+        vp_w = ed.inspector.viewport().width()
+        assert insp_w <= vp_w + 16, f"right tab {ti} overflow: {insp_w} > {vp_w + 16}"
+    for ti in range(len(ed.left_inspector._tab_buttons)):
+        ed.left_inspector.set_current_tab(ti)
+        app.processEvents()
+        linsp_w = ed.left_inspector.widget().minimumSizeHint().width()
+        lvp_w = ed.left_inspector.viewport().width()
+        assert linsp_w <= lvp_w + 16, f"left tab {ti} overflow: {linsp_w} > {lvp_w + 16}"
     assert ed.minimumSizeHint().width() <= ed.minimumWidth()
     ed.resize(900, 600)
     app.processEvents()

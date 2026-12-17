@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtCore import QSize, Qt
 from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -16,14 +16,16 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QSlider,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ..image_effects import GRADIENT_PRESETS
 from .icons import svg_icon
-from .widgets import CollapsibleSection, attach_slider_value_bubble
+from .widgets import attach_slider_value_bubble
 
 if TYPE_CHECKING:
     from .editor import EditorWindow
@@ -81,53 +83,175 @@ class _HistogramWidget(QWidget):
         p.end()
 
 
-def _make_inspector_scroll(width: int = 276) -> tuple[QScrollArea, QVBoxLayout]:
-    scroll = QScrollArea()
-    scroll.setObjectName("inspectorScroll")
-    scroll.setWidgetResizable(True)
-    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-    scroll.setFrameShape(QFrame.Shape.NoFrame)
-    scroll.setFixedWidth(width)
+class _InspectorCard(QFrame):
+    """Clear visual group card with a bold header and optional modified indicator dot."""
 
-    panel = QWidget()
-    panel.setStyleSheet("background: transparent;")
-    lay = QVBoxLayout(panel)
-    lay.setContentsMargins(8, 8, 10, 10)
-    lay.setSpacing(6)
-    scroll.setWidget(panel)
-    return scroll, lay
+    def __init__(self, title: str, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("inspectorCard")
+        self._base_title = title
+        self._modified = False
+
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(8, 7, 8, 8)
+        outer.setSpacing(6)
+
+        self._title_lbl = QLabel(title)
+        self._title_lbl.setObjectName("inspectorCardTitle")
+        self._title_lbl.setMinimumWidth(0)
+        self._title_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        outer.addWidget(self._title_lbl)
+
+        self.body_layout = QVBoxLayout()
+        self.body_layout.setContentsMargins(0, 0, 0, 0)
+        self.body_layout.setSpacing(6)
+        outer.addLayout(self.body_layout)
+
+    def set_modified_badge(self, active: bool) -> None:
+        flag = bool(active)
+        if flag == self._modified:
+            return
+        self._modified = flag
+        self._title_lbl.setText(f"● {self._base_title}" if flag else self._base_title)
 
 
-def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollArea]:
-    """Build left (style + photo grading) and right (frame + tools + export) inspector panels."""
-    left_scroll, left_lay = _make_inspector_scroll(276)
-    right_scroll, right_lay = _make_inspector_scroll(276)
+class _TabbedInspectorPanel(QFrame):
+    """Sidebar inspector with top pill category tabs, per-tab scroll area, and optional pinned footer."""
 
-    collapsed_set = set(editor.config.get("editor_collapsed_sections", []) or [])
+    def __init__(self, width: int = 284, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("inspectorPanel")
+        self.setFixedWidth(width)
+
+        self._root = QVBoxLayout(self)
+        self._root.setContentsMargins(0, 0, 0, 0)
+        self._root.setSpacing(0)
+
+        tab_wrap = QWidget()
+        tab_wrap.setStyleSheet("background: transparent;")
+        tw_lay = QVBoxLayout(tab_wrap)
+        tw_lay.setContentsMargins(8, 8, 8, 6)
+        tw_lay.setSpacing(0)
+
+        tab_bar = QFrame()
+        tab_bar.setObjectName("inspectorTabBar")
+        self._tab_lay = QHBoxLayout(tab_bar)
+        self._tab_lay.setContentsMargins(3, 3, 3, 3)
+        self._tab_lay.setSpacing(3)
+        tw_lay.addWidget(tab_bar)
+        self._root.addWidget(tab_wrap)
+
+        self._stack = QStackedWidget()
+        self._stack.setStyleSheet("background: transparent;")
+        self._root.addWidget(self._stack, 1)
+
+        self._tab_buttons: list[QPushButton] = []
+        self._scrolls: list[QScrollArea] = []
+
+    def add_tab(self, label: str, tip: str = "") -> QVBoxLayout:
+        idx = len(self._tab_buttons)
+        btn = QPushButton(label)
+        btn.setObjectName("inspectorTabBtn")
+        btn.setCheckable(True)
+        btn.setMinimumWidth(0)
+        btn.setFixedHeight(28)
+        if tip:
+            btn.setToolTip(tip)
+        btn.clicked.connect(lambda _c=False, i=idx: self.set_current_tab(i))
+        self._tab_lay.addWidget(btn, 1)
+        self._tab_buttons.append(btn)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+
+        page = QWidget()
+        page.setStyleSheet("background: transparent;")
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(8, 2, 8, 10)
+        lay.setSpacing(8)
+        scroll.setWidget(page)
+
+        self._scrolls.append(scroll)
+        self._stack.addWidget(scroll)
+        if idx == 0:
+            self.set_current_tab(0)
+        return lay
+
+    def set_current_tab(self, index: int) -> None:
+        if not (0 <= index < len(self._tab_buttons)):
+            return
+        self._stack.setCurrentIndex(index)
+        for i, btn in enumerate(self._tab_buttons):
+            btn.blockSignals(True)
+            btn.setChecked(i == index)
+            btn.blockSignals(False)
+
+    def current_tab_index(self) -> int:
+        return self._stack.currentIndex()
+
+    def set_footer(self, footer: QWidget) -> None:
+        self._root.addWidget(footer)
+
+    # QScrollArea-compatible accessors for existing tests & layout checks
+    def widget(self) -> QWidget:
+        cur = self._scrolls[self._stack.currentIndex()] if self._scrolls else None
+        return cur.widget() if cur is not None else self
+
+    def viewport(self) -> QWidget:
+        cur = self._scrolls[self._stack.currentIndex()] if self._scrolls else None
+        return cur.viewport() if cur is not None else self
+
+
+def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel, _TabbedInspectorPanel]:
+    """Build tabbed left (Annotation / Photo) and right (AI & Alpha / Frame / Transform & OCR + pinned Export) panels."""
+    left_panel = _TabbedInspectorPanel(284)
+    right_panel = _TabbedInspectorPanel(284)
     editor._inspector_sections = {}
 
-    def _sec(target_lay: QVBoxLayout, key: str, title: str) -> QVBoxLayout:
-        box = CollapsibleSection(
-            key,
-            title,
-            collapsed=(key in collapsed_set),
-            on_toggled=editor._on_section_toggled,
-        )
-        editor._inspector_sections[key] = box
-        target_lay.addWidget(box)
-        return box.body_layout
+    def _card(target_lay: QVBoxLayout, title: str, key: str | None = None) -> QVBoxLayout:
+        card = _InspectorCard(title)
+        if key:
+            editor._inspector_sections[key] = card
+        target_lay.addWidget(card)
+        return card.body_layout
 
-    # --- Left Panel: Style, Presets/Enhance, Photo Tone/Straighten ---
-    s_style = _sec(left_lay, "style", "スタイル（選択中注釈にも即反映）")
+    def _make_slider_row(target_lay, label_text: str, lo: int, hi: int, val: int, on_preview, on_commit, unit: str = ""):
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        lbl = QLabel(label_text)
+        lbl.setFixedWidth(76)
+        lbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
+        sl = QSlider(Qt.Orientation.Horizontal)
+        sl.setMinimumWidth(60)
+        sl.setRange(lo, hi)
+        sl.setValue(val)
+        sl.valueChanged.connect(on_preview)
+        sl.sliderReleased.connect(on_commit)
+        attach_slider_value_bubble(sl, lambda v, u=unit: f"{v}{u}")
+        row.addWidget(lbl)
+        row.addWidget(sl, 1)
+        target_lay.addLayout(row)
+        return lbl, sl
+
+    # =========================================================================
+    # LEFT PANEL: Tab 1 [注釈] / Tab 2 [色調・写真]
+    # =========================================================================
+    tab_annot = left_panel.add_tab("注釈", "描画色・太さ・文字・モザイク・ブラシ設定")
+    tab_photo = left_panel.add_tab("色調・写真", "加工スタイル・画質補正・写真トーン・カラーポップ")
+
+    # -- Left Tab 1: Annotation Style --
+    c_stroke = _card(tab_annot, "描画色・線の太さ（選択中注釈にも反映）", key="style")
     style_row = QHBoxLayout()
-    style_row.setSpacing(6)
+    style_row.setSpacing(5)
     editor.color_btn = QPushButton("色")
-    editor.color_btn.setFixedSize(46, 30)
+    editor.color_btn.setFixedSize(44, 30)
     editor.color_btn.clicked.connect(editor._pick_color)
     editor._refresh_color_btn()
     style_row.addWidget(editor.color_btn)
 
-    # Quick visual thickness preset dots (2 / 4 / 8 / 14 px)
     editor._width_preset_btns = {}
     for px_val, dot_size in ((2, 6), (4, 9), (8, 13), (14, 17)):
         b = QPushButton("●")
@@ -139,10 +263,10 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         style_row.addWidget(b)
         editor._width_preset_btns[px_val] = b
     style_row.addStretch()
-    s_style.addLayout(style_row)
+    c_stroke.addLayout(style_row)
 
     width_row = QHBoxLayout()
-    width_row.setSpacing(8)
+    width_row.setSpacing(6)
     editor.width_lbl = QLabel(f"太さ: {editor.stroke_width} px")
     editor.width_lbl.setFixedWidth(68)
     editor.width_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
@@ -154,68 +278,9 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     attach_slider_value_bubble(editor.width_slider, lambda v: f"{v} px")
     width_row.addWidget(editor.width_lbl)
     width_row.addWidget(editor.width_slider, 1)
-    s_style.addLayout(width_row)
+    c_stroke.addLayout(width_row)
     editor._sync_width_ui(editor.stroke_width)
 
-    editor.intensity_lbl = QLabel(f"モザイク/ぼかし強度: {editor.redact_intensity}")
-    editor.intensity_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
-    s_style.addWidget(editor.intensity_lbl)
-
-    editor.intensity_slider = QSlider(Qt.Orientation.Horizontal)
-    editor.intensity_slider.setRange(4, 32)
-    editor.intensity_slider.setValue(editor.redact_intensity)
-    editor.intensity_slider.valueChanged.connect(editor._on_intensity_preview)
-    editor.intensity_slider.sliderReleased.connect(editor._commit_intensity_change)
-    attach_slider_value_bubble(editor.intensity_slider, lambda v: f"強度 {v}")
-    s_style.addWidget(editor.intensity_slider)
-
-    # Text font size & auto-contrast outline
-    font_row = QHBoxLayout()
-    font_row.setSpacing(6)
-    editor.font_lbl = QLabel(f"文字: {editor.font_size} px")
-    editor.font_lbl.setFixedWidth(68)
-    editor.font_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
-    editor.font_slider = QSlider(Qt.Orientation.Horizontal)
-    editor.font_slider.setRange(10, 64)
-    editor.font_slider.setValue(editor.font_size)
-    editor.font_slider.valueChanged.connect(editor._on_font_size_preview)
-    editor.font_slider.sliderReleased.connect(editor._commit_font_size_change)
-    attach_slider_value_bubble(editor.font_slider, lambda v: f"{v} px")
-    font_row.addWidget(editor.font_lbl)
-    font_row.addWidget(editor.font_slider, 1)
-    s_style.addLayout(font_row)
-
-    editor.text_outline_chk = QCheckBox("テキストに自動コントラスト縁取り")
-    editor.text_outline_chk.setChecked(editor.text_outline)
-    editor.text_outline_chk.toggled.connect(editor._on_text_outline_toggled)
-    s_style.addWidget(editor.text_outline_chk)
-
-    # Freehand brush mode & Callout tail direction
-    extra_style_row = QHBoxLayout()
-    extra_style_row.setSpacing(4)
-    editor.brush_mode_combo = QComboBox()
-    editor.brush_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-    editor.brush_mode_combo.setMinimumContentsLength(4)
-    editor.brush_mode_combo.setFixedHeight(25)
-    editor.brush_mode_combo.setToolTip("自由塗りブラシのマスク方式")
-    for blbl, bval in (("塗:モザイク", "mosaic"), ("塗:ぼかし", "blur"), ("塗:黒塗り", "black")):
-        editor.brush_mode_combo.addItem(blbl, bval)
-    editor.brush_mode_combo.currentIndexChanged.connect(editor._on_brush_mode_changed)
-
-    editor.tail_dir_combo = QComboBox()
-    editor.tail_dir_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-    editor.tail_dir_combo.setMinimumContentsLength(4)
-    editor.tail_dir_combo.setFixedHeight(25)
-    editor.tail_dir_combo.setToolTip("吹き出しのしっぽ向き")
-    for tlbl, tval in (("吹出:下左", "bl"), ("吹出:下右", "br"), ("吹出:上左", "tl"), ("吹出:上右", "tr")):
-        editor.tail_dir_combo.addItem(tlbl, tval)
-    editor.tail_dir_combo.currentIndexChanged.connect(editor._on_tail_dir_changed)
-
-    extra_style_row.addWidget(editor.brush_mode_combo, 1)
-    extra_style_row.addWidget(editor.tail_dir_combo, 1)
-    s_style.addLayout(extra_style_row)
-
-    # Arrow shape (single/double/curve) & Line style (solid/dashed) (#10)
     arrow_line_row = QHBoxLayout()
     arrow_line_row.setSpacing(4)
     editor.arrow_style_combo = QComboBox()
@@ -238,10 +303,65 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
 
     arrow_line_row.addWidget(editor.arrow_style_combo, 1)
     arrow_line_row.addWidget(editor.line_style_combo, 1)
-    s_style.addLayout(arrow_line_row)
+    c_stroke.addLayout(arrow_line_row)
 
-    # 1.5 Non-destructive Image Quality Enhancement & Style Presets
-    s_enh = _sec(left_lay, "enhance", "加工スタイル・画質補正（非破壊）")
+    c_text = _card(tab_annot, "文字・吹き出し")
+    font_row = QHBoxLayout()
+    font_row.setSpacing(6)
+    editor.font_lbl = QLabel(f"文字: {editor.font_size} px")
+    editor.font_lbl.setFixedWidth(68)
+    editor.font_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
+    editor.font_slider = QSlider(Qt.Orientation.Horizontal)
+    editor.font_slider.setRange(10, 64)
+    editor.font_slider.setValue(editor.font_size)
+    editor.font_slider.valueChanged.connect(editor._on_font_size_preview)
+    editor.font_slider.sliderReleased.connect(editor._commit_font_size_change)
+    attach_slider_value_bubble(editor.font_slider, lambda v: f"{v} px")
+    font_row.addWidget(editor.font_lbl)
+    font_row.addWidget(editor.font_slider, 1)
+    c_text.addLayout(font_row)
+
+    editor.text_outline_chk = QCheckBox("テキストに自動コントラスト縁取り")
+    editor.text_outline_chk.setChecked(editor.text_outline)
+    editor.text_outline_chk.toggled.connect(editor._on_text_outline_toggled)
+    c_text.addWidget(editor.text_outline_chk)
+
+    editor.tail_dir_combo = QComboBox()
+    editor.tail_dir_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.tail_dir_combo.setMinimumContentsLength(4)
+    editor.tail_dir_combo.setFixedHeight(25)
+    editor.tail_dir_combo.setToolTip("吹き出しのしっぽ向き")
+    for tlbl, tval in (("吹き出し向き: 下左", "bl"), ("吹き出し向き: 下右", "br"), ("吹き出し向き: 上左", "tl"), ("吹き出し向き: 上右", "tr")):
+        editor.tail_dir_combo.addItem(tlbl, tval)
+    editor.tail_dir_combo.currentIndexChanged.connect(editor._on_tail_dir_changed)
+    c_text.addWidget(editor.tail_dir_combo)
+
+    c_privacy = _card(tab_annot, "モザイク・ぼかし・ブラシ")
+    editor.intensity_lbl = QLabel(f"モザイク/ぼかし強度: {editor.redact_intensity}")
+    editor.intensity_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
+    c_privacy.addWidget(editor.intensity_lbl)
+
+    editor.intensity_slider = QSlider(Qt.Orientation.Horizontal)
+    editor.intensity_slider.setRange(4, 32)
+    editor.intensity_slider.setValue(editor.redact_intensity)
+    editor.intensity_slider.valueChanged.connect(editor._on_intensity_preview)
+    editor.intensity_slider.sliderReleased.connect(editor._commit_intensity_change)
+    attach_slider_value_bubble(editor.intensity_slider, lambda v: f"強度 {v}")
+    c_privacy.addWidget(editor.intensity_slider)
+
+    editor.brush_mode_combo = QComboBox()
+    editor.brush_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.brush_mode_combo.setMinimumContentsLength(4)
+    editor.brush_mode_combo.setFixedHeight(25)
+    editor.brush_mode_combo.setToolTip("自由塗りブラシのマスク方式")
+    for blbl, bval in (("塗りブラシ: モザイク", "mosaic"), ("塗りブラシ: ぼかし", "blur"), ("塗りブラシ: 黒塗り", "black")):
+        editor.brush_mode_combo.addItem(blbl, bval)
+    editor.brush_mode_combo.currentIndexChanged.connect(editor._on_brush_mode_changed)
+    c_privacy.addWidget(editor.brush_mode_combo)
+    tab_annot.addStretch()
+
+    # -- Left Tab 2: Photo & Color Grading --
+    c_enh = _card(tab_photo, "加工スタイル・基本補正", key="enhance")
     sp_row = QHBoxLayout()
     sp_row.setSpacing(4)
     editor.style_preset_combo = QComboBox()
@@ -272,7 +392,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     sp_row.addWidget(btn_sp_apply)
     sp_row.addWidget(btn_sp_save)
     sp_row.addWidget(btn_sp_del)
-    s_enh.addLayout(sp_row)
+    c_enh.addLayout(sp_row)
 
     enh_top = QHBoxLayout()
     enh_top.setSpacing(5)
@@ -285,81 +405,40 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     btn_enh_reset = QPushButton("リセット")
     btn_enh_reset.setObjectName("compactBtn")
     btn_enh_reset.setFixedHeight(26)
-    btn_enh_reset.setFixedWidth(68)
+    btn_enh_reset.setFixedWidth(64)
     btn_enh_reset.clicked.connect(editor._reset_enhance)
     enh_top.addWidget(editor.btn_auto_enhance, 1)
     enh_top.addWidget(btn_enh_reset)
-    s_enh.addLayout(enh_top)
-
-    def _make_slider_row(target_lay, label_text: str, lo: int, hi: int, val: int, on_preview, on_commit, unit: str = ""):
-        row = QHBoxLayout()
-        row.setSpacing(6)
-        lbl = QLabel(label_text)
-        lbl.setFixedWidth(86)
-        lbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
-        sl = QSlider(Qt.Orientation.Horizontal)
-        sl.setRange(lo, hi)
-        sl.setValue(val)
-        sl.valueChanged.connect(on_preview)
-        sl.sliderReleased.connect(on_commit)
-        attach_slider_value_bubble(sl, lambda v, u=unit: f"{v}{u}")
-        row.addWidget(lbl)
-        row.addWidget(sl, 1)
-        target_lay.addLayout(row)
-        return lbl, sl
+    c_enh.addLayout(enh_top)
 
     editor.enh_bright_lbl, editor.enh_bright_slider = _make_slider_row(
-        s_enh,
-        "明るさ: 100%",
-        50,
-        150,
-        100,
+        c_enh, "明るさ: 100%", 50, 150, 100,
         lambda v: editor._on_enhance_preview("brightness", v),
-        lambda: editor._commit_enhance_slider("brightness"),
-        unit="%",
+        lambda: editor._commit_enhance_slider("brightness"), unit="%",
     )
     editor.enh_contrast_lbl, editor.enh_contrast_slider = _make_slider_row(
-        s_enh,
-        "コントラスト: 100%",
-        50,
-        150,
-        100,
+        c_enh, "コントラスト: 100%", 50, 150, 100,
         lambda v: editor._on_enhance_preview("contrast", v),
-        lambda: editor._commit_enhance_slider("contrast"),
-        unit="%",
+        lambda: editor._commit_enhance_slider("contrast"), unit="%",
     )
     editor.enh_sat_lbl, editor.enh_sat_slider = _make_slider_row(
-        s_enh,
-        "彩度: 100%",
-        0,
-        180,
-        100,
+        c_enh, "彩度: 100%", 0, 180, 100,
         lambda v: editor._on_enhance_preview("saturation", v),
-        lambda: editor._commit_enhance_slider("saturation"),
-        unit="%",
+        lambda: editor._commit_enhance_slider("saturation"), unit="%",
     )
     editor.enh_sharp_lbl, editor.enh_sharp_slider = _make_slider_row(
-        s_enh,
-        "シャープ: 100%",
-        50,
-        250,
-        100,
+        c_enh, "シャープ: 100%", 50, 250, 100,
         lambda v: editor._on_enhance_preview("sharpness", v),
-        lambda: editor._commit_enhance_slider("sharpness"),
-        unit="%",
+        lambda: editor._commit_enhance_slider("sharpness"), unit="%",
     )
 
-    # 1.6 Photo Color Grading, Free Rotate & Color Pop (#1, #2, #3, #6, #13, #16, #17)
-    s_photo = _sec(left_lay, "photo_grade", "写真トーン・傾き補正（非破壊）")
+    c_photo = _card(tab_photo, "写真トーン・フィルム・傾き", key="photo_grade")
     editor.histogram_widget = _HistogramWidget()
     editor.histogram_widget.setToolTip("RGB 輝度ヒストグラム（白飛び・黒潰れ確認）")
-    s_photo.addWidget(editor.histogram_widget)
+    c_photo.addWidget(editor.histogram_widget)
+
     editor.photo_temp_lbl, editor.photo_temp_slider = _make_slider_row(
-        s_photo,
-        "色温度: 0",
-        -100,
-        100,
-        0,
+        c_photo, "色温度: 0", -100, 100, 0,
         lambda v: editor._on_photo_slider_preview("temperature", v),
         lambda: editor._commit_photo_slider("temperature"),
     )
@@ -369,11 +448,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         "QSlider::sub-page:horizontal { background: transparent; }"
     )
     editor.photo_tint_lbl, editor.photo_tint_slider = _make_slider_row(
-        s_photo,
-        "ティント: 0",
-        -100,
-        100,
-        0,
+        c_photo, "ティント: 0", -100, 100, 0,
         lambda v: editor._on_photo_slider_preview("tint", v),
         lambda: editor._commit_photo_slider("tint"),
     )
@@ -383,62 +458,34 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         "QSlider::sub-page:horizontal { background: transparent; }"
     )
     editor.photo_hi_lbl, editor.photo_hi_slider = _make_slider_row(
-        s_photo,
-        "ハイライト: 0",
-        -100,
-        100,
-        0,
+        c_photo, "ハイライト: 0", -100, 100, 0,
         lambda v: editor._on_photo_slider_preview("highlights", v),
         lambda: editor._commit_photo_slider("highlights"),
     )
     editor.photo_sh_lbl, editor.photo_sh_slider = _make_slider_row(
-        s_photo,
-        "シャドウ: 0",
-        -100,
-        100,
-        0,
+        c_photo, "シャドウ: 0", -100, 100, 0,
         lambda v: editor._on_photo_slider_preview("shadows", v),
         lambda: editor._commit_photo_slider("shadows"),
     )
     editor.photo_vig_lbl, editor.photo_vig_slider = _make_slider_row(
-        s_photo,
-        "ビネット: 0%",
-        0,
-        100,
-        0,
+        c_photo, "ビネット: 0%", 0, 100, 0,
         lambda v: editor._on_photo_slider_preview("vignette", v),
-        lambda: editor._commit_photo_slider("vignette"),
-        unit="%",
+        lambda: editor._commit_photo_slider("vignette"), unit="%",
     )
     editor.photo_grain_lbl, editor.photo_grain_slider = _make_slider_row(
-        s_photo,
-        "グレイン: 0%",
-        0,
-        100,
-        0,
+        c_photo, "グレイン: 0%", 0, 100, 0,
         lambda v: editor._on_photo_slider_preview("grain", v),
-        lambda: editor._commit_photo_slider("grain"),
-        unit="%",
+        lambda: editor._commit_photo_slider("grain"), unit="%",
     )
     editor.photo_fade_lbl, editor.photo_fade_slider = _make_slider_row(
-        s_photo,
-        "フェード: 0%",
-        0,
-        100,
-        0,
+        c_photo, "フェード: 0%", 0, 100, 0,
         lambda v: editor._on_photo_slider_preview("fade", v),
-        lambda: editor._commit_photo_slider("fade"),
-        unit="%",
+        lambda: editor._commit_photo_slider("fade"), unit="%",
     )
     editor.photo_ang_lbl, editor.photo_ang_slider = _make_slider_row(
-        s_photo,
-        "傾き: 0°",
-        -45,
-        45,
-        0,
+        c_photo, "傾き: 0°", -45, 45, 0,
         lambda v: editor._on_photo_slider_preview("free_angle", v),
-        lambda: editor._commit_photo_slider("free_angle"),
-        unit="°",
+        lambda: editor._commit_photo_slider("free_angle"), unit="°",
     )
 
     cpop_row = QHBoxLayout()
@@ -459,26 +506,123 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     cpop_row.addWidget(editor.color_pop_chk, 1)
     cpop_row.addWidget(editor.btn_color_pop_pick)
     cpop_row.addWidget(editor.btn_color_pop)
-    s_photo.addLayout(cpop_row)
+    c_photo.addLayout(cpop_row)
 
     editor.color_pop_tol_lbl, editor.color_pop_tol_slider = _make_slider_row(
-        s_photo,
-        "許容幅: 38",
-        10,
-        90,
-        38,
+        c_photo, "許容幅: 38", 10, 90, 38,
         lambda v: editor._on_photo_slider_preview("color_pop_tolerance", v),
         lambda: editor._commit_photo_slider("color_pop_tolerance"),
     )
+    tab_photo.addStretch()
 
-    left_lay.addStretch()
+    # =========================================================================
+    # RIGHT PANEL: Tab 1 [AI・透過] / Tab 2 [枠・透かし] / Tab 3 [変形・OCR]
+    #              + Pinned Export Footer
+    # =========================================================================
+    tab_ai = right_panel.add_tab("AI・透過", "Nano Banana 3 AI 処理・背景透過・切り抜き・スタンプ")
+    tab_frame = right_panel.add_tab("枠・透かし", "グラデーション背景フレーム・透かし・カラーパレット")
+    tab_tools = right_panel.add_tab("変形・OCR", "回転・反転・余白調整・OCR・機密マスク・QR")
 
-    # --- Right Panel: Frame, Transform/Cutout/OCR, Export ---
-    s_frame = _sec(right_lay, "frame", "背景フレーム装飾（非破壊）")
+    # -- Right Tab 1: AI & Background Transparency & Cutout --
+    c_ai = _card(tab_ai, "AI 画像加工 (Nano Banana 3)")
+    editor.btn_ai_bg_remove = QPushButton("✨ AI背景透過")
+    editor.btn_ai_bg_remove.setObjectName("accentBtn")
+    editor.btn_ai_bg_remove.setMinimumWidth(0)
+    editor.btn_ai_bg_remove.setFixedHeight(30)
+    editor.btn_ai_bg_remove.setToolTip(
+        "Nano Banana 3 (Gemini API) を使って人物・オブジェクト以外の背景を自動透過します（Undo対応）"
+    )
+    editor.btn_ai_bg_remove.clicked.connect(editor.run_ai_bg_remove)
+    c_ai.addWidget(editor.btn_ai_bg_remove)
+
+    ai_sub_row = QHBoxLayout()
+    ai_sub_row.setSpacing(4)
+    editor.btn_ai_edit = QPushButton("AI編集")
+    editor.btn_ai_edit.setObjectName("compactBtn")
+    editor.btn_ai_edit.setMinimumWidth(0)
+    editor.btn_ai_edit.setToolTip("プロンプト指定で不要物消し・背景変更・質感編集 (Nano Banana 3)")
+    editor.btn_ai_edit.clicked.connect(editor.run_ai_edit)
+
+    editor.btn_ai_upscale = QPushButton("高解像")
+    editor.btn_ai_upscale.setObjectName("compactBtn")
+    editor.btn_ai_upscale.setMinimumWidth(0)
+    editor.btn_ai_upscale.setToolTip("Nano Banana 3 で 2K / 4K へ鮮明に高解像度化")
+    editor.btn_ai_upscale.clicked.connect(editor.run_ai_upscale)
+
+    ai_sub_row.addWidget(editor.btn_ai_edit, 1)
+    ai_sub_row.addWidget(editor.btn_ai_upscale, 1)
+    c_ai.addLayout(ai_sub_row)
+
+    c_alpha = _card(tab_ai, "手動透過・背景差し替え")
+    alpha_row = QHBoxLayout()
+    alpha_row.setSpacing(4)
+    editor.btn_color_key = QPushButton("色透過")
+    editor.btn_color_key.setObjectName("compactBtn")
+    editor.btn_color_key.setCheckable(True)
+    editor.btn_color_key.setMinimumWidth(0)
+    editor.btn_color_key.setToolTip("クリックした単色背景を透過抜き（PNG保存対応）")
+    editor.btn_color_key.clicked.connect(lambda: editor.select_tool("color_key"))
+
+    editor.btn_bg_fill = QPushButton("背景差替")
+    editor.btn_bg_fill.setObjectName("compactBtn")
+    editor.btn_bg_fill.setMinimumWidth(0)
+    editor.btn_bg_fill.setToolTip("透過した画像の背後に単色・グラデーション背景をワンクリック合成")
+    editor.btn_bg_fill.clicked.connect(editor.open_bg_fill_menu)
+
+    alpha_row.addWidget(editor.btn_color_key, 1)
+    alpha_row.addWidget(editor.btn_bg_fill, 1)
+    c_alpha.addLayout(alpha_row)
+
+    editor.color_key_tol_lbl, editor.color_key_tol_slider = _make_slider_row(
+        c_alpha, "透過許容: 32", 5, 100, editor.color_key_tolerance,
+        editor._on_color_key_tol_changed, lambda: None,
+    )
+
+    c_cut = _card(tab_ai, "切り抜き・画像スタンプ")
+    cutout_row = QHBoxLayout()
+    cutout_row.setSpacing(4)
+    btn_cut_circle = QPushButton("円形")
+    btn_cut_circle.setObjectName("compactBtn")
+    btn_cut_circle.setMinimumWidth(0)
+    btn_cut_circle.setToolTip("中央を円形にくり抜き（透過PNGアイコン向け）")
+    btn_cut_circle.clicked.connect(lambda: editor._apply_shape_cutout("circle"))
+
+    btn_cut_round = QPushButton("角丸")
+    btn_cut_round.setObjectName("compactBtn")
+    btn_cut_round.setMinimumWidth(0)
+    btn_cut_round.setToolTip("四隅を透過角丸にくり抜き")
+    btn_cut_round.clicked.connect(lambda: editor._apply_shape_cutout("rounded"))
+
+    btn_cut_clear = QPushButton("解除")
+    btn_cut_clear.setObjectName("compactBtn")
+    btn_cut_clear.setFixedWidth(44)
+    btn_cut_clear.setToolTip("円形/角丸切り抜きを解除")
+    btn_cut_clear.clicked.connect(lambda: editor._apply_shape_cutout("none"))
+
+    cutout_row.addWidget(btn_cut_circle, 1)
+    cutout_row.addWidget(btn_cut_round, 1)
+    cutout_row.addWidget(btn_cut_clear)
+    c_cut.addLayout(cutout_row)
+
+    editor.cutout_rad_lbl, editor.cutout_rad_slider = _make_slider_row(
+        c_cut, "切抜角丸: 40px", 8, 200, editor.cutout_radius,
+        editor._on_cutout_radius_changed, editor._commit_cutout_radius, unit="px",
+    )
+
+    btn_stamp = QPushButton("画像スタンプ貼付")
+    btn_stamp.setObjectName("compactBtn")
+    btn_stamp.setMinimumWidth(0)
+    btn_stamp.setToolTip("クリップボードまたはファイルから画像・ロゴをスタンプ合成")
+    btn_stamp.clicked.connect(editor.insert_image_stamp)
+    c_cut.addWidget(btn_stamp)
+    tab_ai.addStretch()
+
+    # -- Right Tab 2: Frame, Watermark & Palette --
+    c_frame = _card(tab_frame, "背景フレーム装飾（非破壊）", key="frame")
     editor.frame_chk = QCheckBox("グラデーション背景＋角丸・影")
     editor.frame_chk.setChecked(False)
     editor.frame_chk.toggled.connect(editor._on_frame_changed)
-    s_frame.addWidget(editor.frame_chk)
+    c_frame.addWidget(editor.frame_chk)
 
     swatch_grid = QGridLayout()
     swatch_grid.setSpacing(5)
@@ -500,7 +644,6 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         swatch_grid.addWidget(btn, idx // 4, idx % 4)
         editor._swatch_buttons[name] = btn
 
-    # Custom 2-color gradient swatch button in 8th slot
     editor.btn_custom_grad = QPushButton("2色")
     editor.btn_custom_grad.setCheckable(True)
     editor.btn_custom_grad.setMinimumWidth(0)
@@ -509,14 +652,14 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     editor._refresh_custom_grad_btn()
     editor.btn_custom_grad.clicked.connect(editor._pick_custom_gradient)
     swatch_grid.addWidget(editor.btn_custom_grad, 1, 3)
-    s_frame.addLayout(swatch_grid)
+    c_frame.addLayout(swatch_grid)
 
-    # Blurred screenshot backdrop + aspect fit + border
     bg_row = QHBoxLayout()
-    bg_row.setSpacing(5)
+    bg_row.setSpacing(4)
     editor.btn_blur_bg = QPushButton("ぼかし背景")
     editor.btn_blur_bg.setObjectName("compactBtn")
     editor.btn_blur_bg.setCheckable(True)
+    editor.btn_blur_bg.setMinimumWidth(0)
     editor.btn_blur_bg.setFixedHeight(25)
     editor.btn_blur_bg.setToolTip("キャプチャ自身をぼかした背景を敷く")
     editor.btn_blur_bg.clicked.connect(editor._on_blur_bg_clicked)
@@ -536,39 +679,25 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     bg_row.addWidget(editor.btn_blur_bg, 1)
     bg_row.addWidget(editor.frame_aspect_combo, 1)
     bg_row.addWidget(editor.frame_border_chk)
-    s_frame.addLayout(bg_row)
+    c_frame.addLayout(bg_row)
 
     editor.frame_pad_lbl, editor.frame_pad_slider = _make_slider_row(
-        s_frame,
-        "余白: 48",
-        0,
-        120,
-        48,
+        c_frame, "余白: 48", 0, 120, 48,
         lambda v: editor._on_frame_slider_preview("frame_padding", v),
-        lambda: editor._commit_frame_slider("frame_padding"),
-        unit="px",
+        lambda: editor._commit_frame_slider("frame_padding"), unit="px",
     )
     editor.frame_rad_lbl, editor.frame_rad_slider = _make_slider_row(
-        s_frame,
-        "角丸: 14",
-        0,
-        40,
-        14,
+        c_frame, "角丸: 14", 0, 40, 14,
         lambda v: editor._on_frame_slider_preview("frame_radius", v),
-        lambda: editor._commit_frame_slider("frame_radius"),
-        unit="px",
+        lambda: editor._commit_frame_slider("frame_radius"), unit="px",
     )
     editor.frame_shd_lbl, editor.frame_shd_slider = _make_slider_row(
-        s_frame,
-        "影: 24",
-        0,
-        48,
-        24,
+        c_frame, "影: 24", 0, 48, 24,
         lambda v: editor._on_frame_slider_preview("frame_shadow", v),
         lambda: editor._commit_frame_slider("frame_shadow"),
     )
 
-    # Non-destructive watermark
+    c_wm = _card(tab_frame, "透かし（ウォーターマーク）")
     wm_row = QHBoxLayout()
     wm_row.setSpacing(6)
     editor.watermark_chk = QCheckBox("透かし")
@@ -579,9 +708,8 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     editor.watermark_edit.editingFinished.connect(editor._on_watermark_text_committed)
     wm_row.addWidget(editor.watermark_chk)
     wm_row.addWidget(editor.watermark_edit, 1)
-    s_frame.addLayout(wm_row)
+    c_wm.addLayout(wm_row)
 
-    # Watermark position & opacity (#19)
     wm_opt_row = QHBoxLayout()
     wm_opt_row.setSpacing(5)
     editor.watermark_pos_combo = QComboBox()
@@ -599,7 +727,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         editor.watermark_pos_combo.addItem(wlbl, wval)
     editor.watermark_pos_combo.currentIndexChanged.connect(editor._on_watermark_options_changed)
     editor.watermark_op_lbl = QLabel("濃さ: 65%")
-    editor.watermark_op_lbl.setFixedWidth(58)
+    editor.watermark_op_lbl.setFixedWidth(56)
     editor.watermark_op_lbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
     editor.watermark_op_slider = QSlider(Qt.Orientation.Horizontal)
     editor.watermark_op_slider.setRange(15, 100)
@@ -609,7 +737,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     wm_opt_row.addWidget(editor.watermark_pos_combo, 1)
     wm_opt_row.addWidget(editor.watermark_op_lbl)
     wm_opt_row.addWidget(editor.watermark_op_slider, 1)
-    s_frame.addLayout(wm_opt_row)
+    c_wm.addLayout(wm_opt_row)
 
     wm_logo_row = QHBoxLayout()
     wm_logo_row.setSpacing(4)
@@ -625,11 +753,18 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     editor.btn_wm_logo_clear.clicked.connect(editor._clear_watermark_logo)
     wm_logo_row.addWidget(editor.btn_wm_logo, 1)
     wm_logo_row.addWidget(editor.btn_wm_logo_clear)
-    s_frame.addLayout(wm_logo_row)
+    c_wm.addLayout(wm_logo_row)
 
-    # 3. Transform, Trim, Canvas Expand & Smart OCR/QR
-    s_edit = _sec(right_lay, "edit_ocr", "編集・回転・OCR・保護")
+    c_pal = _card(tab_frame, "主要カラーパレット（クリックでコピー）")
+    editor._palette_row = QHBoxLayout()
+    editor._palette_row.setSpacing(4)
+    editor._palette_buttons = []
+    c_pal.addLayout(editor._palette_row)
+    editor._refresh_dominant_palette()
+    tab_frame.addStretch()
 
+    # -- Right Tab 3: Transform, Trim, OCR & QR --
+    c_tf = _card(tab_tools, "回転・反転・余白")
     tf_row = QHBoxLayout()
     tf_row.setSpacing(4)
     for icon_name, tip, slot in (
@@ -647,18 +782,20 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         tb_btn.clicked.connect(slot)
         tf_row.addWidget(tb_btn)
         editor._themed_icon_buttons.append((tb_btn, icon_name))
-    s_edit.addLayout(tf_row)
+    c_tf.addLayout(tf_row)
 
     trim_exp_row = QHBoxLayout()
     trim_exp_row.setSpacing(4)
     btn_autotrim = QPushButton("余白トリム")
     btn_autotrim.setObjectName("compactBtn")
+    btn_autotrim.setMinimumWidth(0)
     btn_autotrim.setIcon(svg_icon("trim"))
     btn_autotrim.setToolTip("周囲の単色余白を自動で切り落とす")
     btn_autotrim.clicked.connect(editor.run_auto_trim)
 
     btn_expand = QPushButton("余白拡張")
     btn_expand.setObjectName("compactBtn")
+    btn_expand.setMinimumWidth(0)
     btn_expand.setIcon(svg_icon("expand"))
     btn_expand.setToolTip("上下左右に40pxの余白を追加して吹き出し等のスペースを広げる")
     btn_expand.clicked.connect(editor.run_expand_canvas)
@@ -666,107 +803,9 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
 
     trim_exp_row.addWidget(btn_autotrim, 1)
     trim_exp_row.addWidget(btn_expand, 1)
-    s_edit.addLayout(trim_exp_row)
+    c_tf.addLayout(trim_exp_row)
 
-    # Image Stamp (#11) & Color-Key Background Transparency (#15)
-    stamp_key_row = QHBoxLayout()
-    stamp_key_row.setSpacing(4)
-    btn_stamp = QPushButton("画像貼付")
-    btn_stamp.setObjectName("compactBtn")
-    btn_stamp.setToolTip("クリップボードまたはファイルから画像・ロゴをスタンプ合成")
-    btn_stamp.clicked.connect(editor.insert_image_stamp)
-
-    editor.btn_color_key = QPushButton("背景透過")
-    editor.btn_color_key.setObjectName("compactBtn")
-    editor.btn_color_key.setCheckable(True)
-    editor.btn_color_key.setToolTip("クリックした色を透過抜き（PNG保存対応）")
-    editor.btn_color_key.clicked.connect(lambda: editor.select_tool("color_key"))
-
-    stamp_key_row.addWidget(btn_stamp, 1)
-    stamp_key_row.addWidget(editor.btn_color_key, 1)
-    s_edit.addLayout(stamp_key_row)
-
-    editor.btn_ai_bg_remove = QPushButton("✨ AI背景透過 (NB3)")
-    editor.btn_ai_bg_remove.setObjectName("accentBtn")
-    editor.btn_ai_bg_remove.setMinimumWidth(0)
-    editor.btn_ai_bg_remove.setFixedHeight(28)
-    editor.btn_ai_bg_remove.setToolTip(
-        "Nano Banana 3 (Gemini API) を使って人物・オブジェクト以外の背景を自動透過します（Undo対応）"
-    )
-    editor.btn_ai_bg_remove.clicked.connect(editor.run_ai_bg_remove)
-    s_edit.addWidget(editor.btn_ai_bg_remove)
-
-    ai_sub_row = QHBoxLayout()
-    ai_sub_row.setSpacing(3)
-    editor.btn_ai_edit = QPushButton("AI編集")
-    editor.btn_ai_edit.setObjectName("compactBtn")
-    editor.btn_ai_edit.setMinimumWidth(0)
-    editor.btn_ai_edit.setToolTip("プロンプト指定で不要物消し・背景変更・質感編集 (Nano Banana 3)")
-    editor.btn_ai_edit.clicked.connect(editor.run_ai_edit)
-
-    editor.btn_ai_upscale = QPushButton("高解像")
-    editor.btn_ai_upscale.setObjectName("compactBtn")
-    editor.btn_ai_upscale.setMinimumWidth(0)
-    editor.btn_ai_upscale.setToolTip("Nano Banana 3 で 2K / 4K へ鮮明に高解像度化")
-    editor.btn_ai_upscale.clicked.connect(editor.run_ai_upscale)
-
-    btn_bg_fill = QPushButton("背景差替")
-    btn_bg_fill.setObjectName("compactBtn")
-    btn_bg_fill.setMinimumWidth(0)
-    btn_bg_fill.setToolTip("透過した画像の背後に単色・グラデーション背景をワンクリック合成")
-    btn_bg_fill.clicked.connect(editor.open_bg_fill_menu)
-    editor.btn_bg_fill = btn_bg_fill
-
-    ai_sub_row.addWidget(editor.btn_ai_edit, 1)
-    ai_sub_row.addWidget(editor.btn_ai_upscale, 1)
-    ai_sub_row.addWidget(btn_bg_fill, 1)
-    s_edit.addLayout(ai_sub_row)
-
-    # Circle / Rounded PNG Cutout (#16)
-    cutout_row = QHBoxLayout()
-    cutout_row.setSpacing(4)
-    btn_cut_circle = QPushButton("円形切抜")
-    btn_cut_circle.setObjectName("compactBtn")
-    btn_cut_circle.setToolTip("中央を円形にくり抜き（透過PNGアイコン向け）")
-    btn_cut_circle.clicked.connect(lambda: editor._apply_shape_cutout("circle"))
-
-    btn_cut_round = QPushButton("角丸切抜")
-    btn_cut_round.setObjectName("compactBtn")
-    btn_cut_round.setToolTip("四隅を透過角丸にくり抜き")
-    btn_cut_round.clicked.connect(lambda: editor._apply_shape_cutout("rounded"))
-
-    btn_cut_clear = QPushButton("解除")
-    btn_cut_clear.setObjectName("compactBtn")
-    btn_cut_clear.setFixedWidth(44)
-    btn_cut_clear.setToolTip("円形/角丸切り抜きを解除")
-    btn_cut_clear.clicked.connect(lambda: editor._apply_shape_cutout("none"))
-
-    cutout_row.addWidget(btn_cut_circle, 1)
-    cutout_row.addWidget(btn_cut_round, 1)
-    cutout_row.addWidget(btn_cut_clear)
-    s_edit.addLayout(cutout_row)
-
-    # Color-key tolerance (#4) & Rounded cutout radius (#5)
-    editor.color_key_tol_lbl, editor.color_key_tol_slider = _make_slider_row(
-        s_edit,
-        "透過許容: 32",
-        5,
-        100,
-        editor.color_key_tolerance,
-        editor._on_color_key_tol_changed,
-        lambda: None,
-    )
-    editor.cutout_rad_lbl, editor.cutout_rad_slider = _make_slider_row(
-        s_edit,
-        "切抜角丸: 40px",
-        8,
-        200,
-        editor.cutout_radius,
-        editor._on_cutout_radius_changed,
-        editor._commit_cutout_radius,
-        unit="px",
-    )
-
+    c_ocr = _card(tab_tools, "OCR・機密マスク・QR")
     ocr_lang_row = QHBoxLayout()
     ocr_lang_row.addWidget(QLabel("OCR言語:"))
     editor.ocr_lang_combo = QComboBox()
@@ -783,38 +822,43 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         lambda: editor.config.set("ocr_language", editor.ocr_lang_combo.currentData())
     )
     ocr_lang_row.addWidget(editor.ocr_lang_combo, 1)
-    s_edit.addLayout(ocr_lang_row)
+    c_ocr.addLayout(ocr_lang_row)
 
     editor.btn_auto_redact = QPushButton("自動機密マスク (OCR)")
     editor.btn_auto_redact.setIcon(svg_icon("shield"))
     editor.btn_auto_redact.clicked.connect(editor.run_auto_redact)
-    s_edit.addWidget(editor.btn_auto_redact)
+    c_ocr.addWidget(editor.btn_auto_redact)
 
     ocr_qr_row = QHBoxLayout()
+    ocr_qr_row.setSpacing(4)
     editor.btn_ocr = QPushButton("OCR / 表")
+    editor.btn_ocr.setObjectName("compactBtn")
+    editor.btn_ocr.setMinimumWidth(0)
     editor.btn_ocr.setIcon(svg_icon("ocr"))
     editor.btn_ocr.clicked.connect(editor.run_ocr_dialog)
 
     btn_qr = QPushButton("QR読取")
+    btn_qr.setObjectName("compactBtn")
+    btn_qr.setMinimumWidth(0)
     btn_qr.setIcon(svg_icon("qr"))
     btn_qr.clicked.connect(editor.run_qr_decode)
 
-    ocr_qr_row.addWidget(editor.btn_ocr)
-    ocr_qr_row.addWidget(btn_qr)
-    s_edit.addLayout(ocr_qr_row)
+    ocr_qr_row.addWidget(editor.btn_ocr, 1)
+    ocr_qr_row.addWidget(btn_qr, 1)
+    c_ocr.addLayout(ocr_qr_row)
+    tab_tools.addStretch()
 
-    # Extracted Dominant Color Palette
-    pal_lbl = QLabel("主要カラーパレット (クリックでコピー)")
-    pal_lbl.setObjectName("mutedLabel")
-    s_edit.addWidget(pal_lbl)
-    editor._palette_row = QHBoxLayout()
-    editor._palette_row.setSpacing(4)
-    editor._palette_buttons = []
-    s_edit.addLayout(editor._palette_row)
-    editor._refresh_dominant_palette()
+    # -- Right Pinned Export Footer (Always visible across all tabs) --
+    export_footer = QFrame()
+    export_footer.setObjectName("exportFooterCard")
+    exp_lay = QVBoxLayout(export_footer)
+    exp_lay.setContentsMargins(10, 8, 10, 10)
+    exp_lay.setSpacing(6)
 
-    # 4. Export & Compression
-    s_exp = _sec(right_lay, "export", "圧縮プリセット・出力")
+    exp_hdr = QLabel("出力・保存")
+    exp_hdr.setObjectName("inspectorCardTitle")
+    exp_lay.addWidget(exp_hdr)
+
     editor.preset_combo = QComboBox()
     editor.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     editor.preset_combo.setMinimumContentsLength(8)
@@ -826,27 +870,29 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     if idx >= 0:
         editor.preset_combo.setCurrentIndex(idx)
     editor.preset_combo.currentIndexChanged.connect(editor._on_export_preset_changed)
-    s_exp.addWidget(editor.preset_combo)
+    exp_lay.addWidget(editor.preset_combo)
 
     editor.est_size_lbl = QLabel("推定サイズ: 計算中...")
     editor.est_size_lbl.setObjectName("mutedLabel")
-    s_exp.addWidget(editor.est_size_lbl)
+    exp_lay.addWidget(editor.est_size_lbl)
 
     btn_copy_preset = QPushButton("圧縮してコピー")
     btn_copy_preset.setIcon(svg_icon("copy"))
     btn_copy_preset.setObjectName("primaryBtn")
     btn_copy_preset.clicked.connect(editor.copy_with_preset)
-    s_exp.addWidget(btn_copy_preset)
+    exp_lay.addWidget(btn_copy_preset)
 
     save_row = QHBoxLayout()
     save_row.setSpacing(4)
     btn_save = QPushButton("自動保存")
     btn_save.setObjectName("compactBtn")
+    btn_save.setMinimumWidth(0)
     btn_save.setIcon(svg_icon("save"))
     btn_save.clicked.connect(editor.save_auto)
 
     btn_save_as = QPushButton("別名保存...")
     btn_save_as.setObjectName("compactBtn")
+    btn_save_as.setMinimumWidth(0)
     btn_save_as.clicked.connect(editor.save_as)
 
     btn_open_dir = QPushButton("")
@@ -861,13 +907,13 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     save_row.addWidget(btn_save, 1)
     save_row.addWidget(btn_save_as, 1)
     save_row.addWidget(btn_open_dir)
-    s_exp.addLayout(save_row)
+    exp_lay.addLayout(save_row)
 
-    right_lay.addStretch()
-    return left_scroll, right_scroll
+    right_panel.set_footer(export_footer)
+    return left_panel, right_panel
 
 
 def build_editor_inspector(editor: EditorWindow) -> QWidget:
     """Backward-compatible helper returning the right inspector panel."""
-    _, right_scroll = build_editor_inspectors(editor)
-    return right_scroll
+    _, right_panel = build_editor_inspectors(editor)
+    return right_panel
