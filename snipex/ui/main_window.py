@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime
 import io
+import json
 import sys
+import uuid
 import webbrowser
 from pathlib import Path
 
@@ -155,6 +157,7 @@ class LauncherWindow(QMainWindow):
         self._pending_region: Rect | None = None
 
         self._build_ui()
+        self._load_persisted_history()
         self._drop_overlay = DropZoneOverlay(self, "ここに画像ファイルをドロップして編集")
         self._resize_helper = FramelessResizeHelper(self, edge_thickness=6, corner_size=12)
         self._restore_mode_and_geometry()
@@ -411,14 +414,99 @@ class LauncherWindow(QMainWindow):
         else:
             self.resize(max(self.width(), 510), 420)
 
+    @property
+    def _history_dir(self) -> Path:
+        return self.config.path.parent / "history"
+
+    def _load_persisted_history(self) -> None:
+        """Restore up to 20 recent captures persisted under <config_dir>/history/ (#6)."""
+        hdir = self._history_dir
+        idx_path = hdir / "index.json"
+        if not idx_path.is_file():
+            return
+        try:
+            raw = json.loads(idx_path.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        if not isinstance(raw, list):
+            return
+        loaded: list[dict] = []
+        for item in raw[:20]:
+            if not isinstance(item, dict):
+                continue
+            fname = str(item.get("file", "")).strip()
+            if not fname:
+                continue
+            fpath = hdir / Path(fname).name
+            if not fpath.is_file():
+                continue
+            try:
+                data = fpath.read_bytes()
+                img = Image.open(io.BytesIO(data)).convert("RGB")
+                thumb_img = img.copy()
+                thumb_img.thumbnail((84, 52), Image.Resampling.LANCZOS)
+                loaded.append(
+                    {
+                        "bytes": data,
+                        "file": fpath.name,
+                        "thumb": pil_to_qpixmap(thumb_img),
+                        "app": str(item.get("app", "Capture")),
+                        "size": str(item.get("size", f"{img.width}×{img.height}")),
+                        "time": str(item.get("time", "")),
+                    }
+                )
+            except Exception:
+                continue
+        self._capture_history = loaded
+        self._refresh_history_ui()
+
+    def _save_history_index(self) -> None:
+        """Persist history metadata index and remove orphaned .webp files (#6)."""
+        hdir = self._history_dir
+        try:
+            hdir.mkdir(parents=True, exist_ok=True)
+            keep_files: set[str] = set()
+            meta: list[dict] = []
+            for e in self._capture_history[:20]:
+                fname = str(e.get("file", "")).strip()
+                if fname:
+                    keep_files.add(fname)
+                    meta.append(
+                        {
+                            "file": fname,
+                            "app": e.get("app", "Capture"),
+                            "size": e.get("size", ""),
+                            "time": e.get("time", ""),
+                        }
+                    )
+            tmp = hdir / "index.json.tmp"
+            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(hdir / "index.json")
+            for p in hdir.glob("*.webp"):
+                if p.name not in keep_files:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
     def _record_history(self, img: Image.Image, app_name: str) -> None:
         thumb_img = img.copy()
         thumb_img.thumbnail((84, 52), Image.Resampling.LANCZOS)
-        # Store compressed WebP bytes in RAM to cut memory usage by ~90% (#36)
+        # Store compressed WebP bytes in RAM & persist to disk (#6, #36)
         buf = io.BytesIO()
         img.convert("RGB").save(buf, format="WEBP", quality=92, method=2)
+        raw_bytes = buf.getvalue()
+        fname = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.webp"
+        try:
+            self._history_dir.mkdir(parents=True, exist_ok=True)
+            (self._history_dir / fname).write_bytes(raw_bytes)
+        except OSError:
+            fname = ""
         entry = {
-            "bytes": buf.getvalue(),
+            "bytes": raw_bytes,
+            "file": fname,
             "thumb": pil_to_qpixmap(thumb_img),
             "app": app_name,
             "size": f"{img.width}×{img.height}",
@@ -426,6 +514,7 @@ class LauncherWindow(QMainWindow):
         }
         self._capture_history.insert(0, entry)
         del self._capture_history[20:]
+        self._save_history_index()
         self._refresh_history_ui()
 
     def _decode_history_image(self, entry: dict) -> Image.Image:
@@ -433,11 +522,13 @@ class LauncherWindow(QMainWindow):
 
     def _clear_history(self) -> None:
         self._capture_history.clear()
+        self._save_history_index()
         self._refresh_history_ui()
 
     def _delete_history_item(self, idx: int) -> None:
         if 0 <= idx < len(self._capture_history):
             self._capture_history.pop(idx)
+            self._save_history_index()
             self._refresh_history_ui()
 
     def _refresh_history_ui(self) -> None:
@@ -1123,6 +1214,7 @@ class LauncherWindow(QMainWindow):
             self.btn_replay_toggle.setChecked(False)
             self.btn_replay_toggle.setText("リプレイ待機: OFF")
             self.btn_replay_toggle.setIcon(svg_icon("record", "#22c55e", 17))
+            self.btn_replay_toggle.setToolTip("ShadowPlay 風の常時リングバッファ録画を開始/停止します")
             self.btn_replay_toggle.blockSignals(False)
         if hasattr(self, "btn_replay_save"):
             self.btn_replay_save.setEnabled(False)
@@ -1134,18 +1226,28 @@ class LauncherWindow(QMainWindow):
         self.status_lbl.setText(status_msg)
 
     def _tick_replay_ui(self) -> None:
-        """Update elapsed buffer duration (#3) and gently pulse green dot (#24) while active."""
+        """Update elapsed buffer duration (#3), temp disk usage (#8), and gently pulse green dot (#24)."""
         if not self._replay_manager.is_running:
             return
         el = self._replay_manager.elapsed_seconds
         tot = max(1, self._replay_manager.target_duration_sec)
         el_str = f"{el // 60:02d}:{el % 60:02d}"
         tot_str = f"{tot // 60:02d}:{tot % 60:02d}"
+        disk_mb = self._replay_manager.disk_usage_bytes / (1024 * 1024)
         self._replay_pulse_on = not self._replay_pulse_on
         dot_col = "#22c55e" if self._replay_pulse_on else "#15803d"
         if hasattr(self, "btn_replay_toggle"):
             self.btn_replay_toggle.setText(f"リプレイ待機: ON ({el_str} / {tot_str})")
             self.btn_replay_toggle.setIcon(svg_icon("record", dot_col, 17))
+            self.btn_replay_toggle.setToolTip(
+                f"リプレイ待機中 ({el_str} / {tot_str})\n"
+                f"一時領域使用量: {disk_mb:.1f} MB\n"
+                f"エンコーダ: {self._replay_manager.active_encoder or 'auto'} / 音声: {self._replay_manager.active_audio_label}"
+            )
+        if hasattr(self, "status_lbl"):
+            self.status_lbl.setText(
+                f"リプレイ待機中: {el_str} / {tot_str} · 一時領域 {disk_mb:.1f} MB ({self._replay_manager.active_audio_label})"
+            )
 
     def _check_replay_health(self) -> None:
         """Detect unexpected ffmpeg exit (e.g. after sleep/display change) and auto-recover (#33)."""

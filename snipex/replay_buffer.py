@@ -308,6 +308,21 @@ class ReplayBufferManager:
     def target_duration_sec(self) -> int:
         return self._duration_sec
 
+    @property
+    def disk_usage_bytes(self) -> int:
+        """Total size in bytes of active replay ring-buffer .ts segments on disk (#8)."""
+        with self._lock:
+            seg_dir = self._segment_dir
+        if seg_dir is None or not seg_dir.is_dir():
+            return 0
+        total = 0
+        for p in seg_dir.glob("seg_*.ts"):
+            try:
+                total += p.stat().st_size
+            except OSError:
+                continue
+        return total
+
     def start(
         self,
         *,

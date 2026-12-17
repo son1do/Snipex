@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from PIL import Image
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import QApplication, QWidget
 
@@ -452,6 +452,22 @@ def enable_clear_window(widget: QWidget, mode: str = "acrylic") -> None:
             apply_glass_backdrop(int(widget.winId()), mode=mode, dark=is_dark)
         except Exception:
             pass
+
+
+def fade_in_dialog(widget: QWidget, target_opacity: float = 0.92, duration_ms: int = 140) -> None:
+    """Smoothly fade a dialog's windowOpacity from 0 to target_opacity (#27)."""
+    app = QApplication.instance()
+    if app is not None and app.platformName().lower() == "offscreen":
+        widget.setWindowOpacity(target_opacity)
+        return
+    widget.setWindowOpacity(0.0)
+    anim = QPropertyAnimation(widget, b"windowOpacity", widget)
+    anim.setDuration(max(40, int(duration_ms)))
+    anim.setStartValue(0.0)
+    anim.setEndValue(float(target_opacity))
+    anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+    widget._fade_in_anim = anim
+    anim.start()
 
 
 def pil_to_qpixmap(img: Image.Image) -> QPixmap:

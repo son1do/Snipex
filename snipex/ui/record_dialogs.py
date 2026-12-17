@@ -30,7 +30,7 @@ from ..screen_recorder import (
 from ..scroll_capture import run_scroll_capture
 from ..win32_utils import Rect
 from .clipboard_utils import copy_file_to_clipboard
-from .theme import enable_clear_window, pil_to_qpixmap
+from .theme import enable_clear_window, fade_in_dialog, pil_to_qpixmap
 from .widgets import GlassToast
 
 
@@ -202,6 +202,7 @@ class _ScrollProgressDialog(QDialog):
         self.btn_stop.clicked.connect(self._on_stop_clicked)
         lay.addWidget(self.btn_stop)
         enable_clear_window(self, mode="acrylic")
+        fade_in_dialog(self)
 
     def _on_stop_clicked(self) -> None:
         self.btn_stop.setEnabled(False)
@@ -294,6 +295,7 @@ class _RecordDoneDialog(QDialog):
         row.addWidget(btn_close)
         lay.addLayout(row)
         enable_clear_window(self, mode="acrylic")
+        fade_in_dialog(self)
 
     def _init_preview(self) -> None:
         ext = self.saved_path.suffix.lstrip(".").lower()

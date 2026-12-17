@@ -22,7 +22,7 @@ from ..ocr_engine import (
     table_to_markdown,
 )
 from .icons import svg_icon
-from .theme import enable_clear_window
+from .theme import enable_clear_window, fade_in_dialog
 
 
 class _OcrWorker(QObject):
@@ -91,6 +91,7 @@ class OcrResultDialog(QDialog):
         btn_row.addWidget(btn_close)
         layout.addLayout(btn_row)
         enable_clear_window(self, mode="acrylic")
+        fade_in_dialog(self)
 
     def _copy_inline(self, button: QPushButton, original_label: str, text: str) -> None:
         QApplication.clipboard().setText(text)

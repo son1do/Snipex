@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from .theme import enable_clear_window
+from .theme import enable_clear_window, fade_in_dialog
 
 
 class HistoryListView(QWidget):
@@ -218,6 +218,7 @@ class HistoryDialog(QDialog):
         self._refresh_header()
         self.list_view.refresh()
         enable_clear_window(self, mode="acrylic")
+        fade_in_dialog(self)
 
     def _refresh_header(self) -> None:
         n = len(self._get_entries())
