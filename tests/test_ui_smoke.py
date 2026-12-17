@@ -52,6 +52,7 @@ def test_editor_window_offscreen_smoke_and_inspector_fit(tmp_path: Path):
     ed = EditorWindow(Image.new("RGB", (420, 300), (32, 64, 96)), cfg, app_name="SmokeApp")
     ed.show()
     app.processEvents()
+    assert ed.histogram_widget._bins is not None
 
     for ti in range(len(ed.inspector._tab_buttons)):
         ed.inspector.set_current_tab(ti)

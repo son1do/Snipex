@@ -50,6 +50,10 @@ class _HistogramWidget(QWidget):
         self._bins = (r_h / peak, g_h / peak, b_h / peak)
         self.update()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        self.update()
+
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)

@@ -190,6 +190,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.setMinimumSize(880, 540)
         self._restore_window_geometry(image)
         self._build_ui()
+        if hasattr(self, "histogram_widget"):
+            self.histogram_widget.update_image(self._rendered_image)
         self._drop_overlay = DropZoneOverlay(self, "ここに画像ファイルをドロップして開く")
         self._resize_helper = FramelessResizeHelper(self, edge_thickness=8, corner_size=16)
         self._bind_shortcuts()
