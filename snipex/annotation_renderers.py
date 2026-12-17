@@ -376,7 +376,14 @@ def draw_mosaic_brush_pil(
     return Image.composite(redacted, img, mask)
 
 
-def draw_watermark_pil(img: Image.Image, text: str) -> Image.Image:
+def draw_watermark_pil(
+    img: Image.Image,
+    text: str,
+    *,
+    position: str = "br",
+    opacity: float = 0.65,
+    font_size: int = 0,
+) -> Image.Image:
     clean = (text or "").strip()
     if not clean:
         return img
@@ -384,16 +391,45 @@ def draw_watermark_pil(img: Image.Image, text: str) -> Image.Image:
     base = img.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
-    fsize = max(14, min(28, int(min(base.width, base.height) * 0.04)))
+    op = max(0.1, min(1.0, float(opacity)))
+    text_alpha = int(round(255 * op))
+    shadow_alpha = int(round(160 * op))
+    fsize = int(font_size) if font_size and font_size >= 10 else max(14, min(28, int(min(base.width, base.height) * 0.04)))
     font = load_pil_font(fsize, bold=True)
     bbox = draw.textbbox((0, 0), clean, font=font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
     margin = 16
-    x = max(margin, base.width - tw - margin)
-    y = max(margin, base.height - th - margin)
-    draw.text((x + 1, y + 1), clean, font=font, fill=(0, 0, 0, 120))
-    draw.text((x, y), clean, font=font, fill=(255, 255, 255, 165))
+
+    if position == "tile":
+        # Diagonal tiled watermark across the full image (#19)
+        tile_w = max(tw + 64, 140)
+        tile_h = max(th + 56, 90)
+        stamp = Image.new("RGBA", (tile_w, tile_h), (0, 0, 0, 0))
+        sdraw = ImageDraw.Draw(stamp)
+        sdraw.text((12 + 1, 12 + 1), clean, font=font, fill=(0, 0, 0, shadow_alpha))
+        sdraw.text((12, 12), clean, font=font, fill=(255, 255, 255, text_alpha))
+        rotated = stamp.rotate(28, expand=True, resample=Image.Resampling.BICUBIC)
+        rw, rh = rotated.size
+        step_x = max(80, int(rw * 0.95))
+        step_y = max(60, int(rh * 0.95))
+        for y in range(-rh // 2, base.height + rh, step_y):
+            for x in range(-rw // 2, base.width + rw, step_x):
+                overlay.alpha_composite(rotated, (x, y))
+    else:
+        if position == "tl":
+            x, y = margin, margin
+        elif position == "tr":
+            x, y = max(margin, base.width - tw - margin), margin
+        elif position == "bl":
+            x, y = margin, max(margin, base.height - th - margin)
+        elif position == "center":
+            x, y = max(0, (base.width - tw) // 2), max(0, (base.height - th) // 2)
+        else:  # "br"
+            x, y = max(margin, base.width - tw - margin), max(margin, base.height - th - margin)
+        draw.text((x + 1, y + 1), clean, font=font, fill=(0, 0, 0, shadow_alpha))
+        draw.text((x, y), clean, font=font, fill=(255, 255, 255, text_alpha))
+
     merged = Image.alpha_composite(base, overlay)
     return merged if has_alpha else merged.convert("RGB")
 

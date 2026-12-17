@@ -175,6 +175,8 @@ class EditorWindow(QMainWindow):
         geoms = dict(self.config.get("window_geometries", {}) or {})
         geoms["editor"] = {"x": g.x(), "y": g.y(), "w": g.width(), "h": g.height()}
         self.config.set("window_geometries", geoms, auto_save=False)
+        if hasattr(self, "left_inspector"):
+            self.config.set("editor_left_inspector_open", self.left_inspector.isVisible(), auto_save=False)
         self.config.set("editor_inspector_open", self.inspector.isVisible(), auto_save=True)
 
     @property
@@ -264,6 +266,18 @@ class EditorWindow(QMainWindow):
             self.watermark_chk.blockSignals(True)
             self.watermark_chk.setChecked(self.doc.watermark_enabled)
             self.watermark_chk.blockSignals(False)
+        if hasattr(self, "watermark_pos_combo"):
+            widx = self.watermark_pos_combo.findData(s.watermark_pos)
+            if widx >= 0:
+                self.watermark_pos_combo.blockSignals(True)
+                self.watermark_pos_combo.setCurrentIndex(widx)
+                self.watermark_pos_combo.blockSignals(False)
+        if hasattr(self, "watermark_op_slider"):
+            op_pct = int(round(s.watermark_opacity * 100))
+            self.watermark_op_slider.blockSignals(True)
+            self.watermark_op_slider.setValue(op_pct)
+            self.watermark_op_slider.blockSignals(False)
+            self.watermark_op_lbl.setText(f"{op_pct}%")
         if hasattr(self, "photo_temp_slider"):
             for sl, lbl, val, prefix, unit in (
                 (self.photo_temp_slider, self.photo_temp_lbl, int(round(s.temperature * 100)), "色温度", ""),
@@ -425,11 +439,20 @@ class EditorWindow(QMainWindow):
             line.setStyleSheet("background-color: rgba(148, 163, 184, 70); border: none;")
             return line
 
+        def _make_pill() -> tuple[QFrame, QHBoxLayout]:
+            pill = QFrame()
+            pill.setObjectName("toolPillGroup")
+            lay = QHBoxLayout(pill)
+            lay.setContentsMargins(3, 2, 3, 2)
+            lay.setSpacing(2)
+            tb_lay.addWidget(pill)
+            return pill, lay
+
         self._tool_buttons: dict[str, QPushButton] = {}
         self._tool_labels: dict[str, str] = {}
         self._tool_icons: dict[str, str] = {}
         self._compact_toolbar = False
-        tools = [
+        draw_tools = [
             ("select", "select", "選択", "選択・移動・リサイズ"),
             ("arrow", "arrow", "矢印", "矢印を描画"),
             ("rect", "rect", "枠", "矩形枠を描画"),
@@ -438,6 +461,8 @@ class EditorWindow(QMainWindow):
             ("pen", "pen", "ペン", "フリーハンドペン"),
             ("highlighter", "highlighter", "蛍光", "半透明蛍光ペン"),
             ("text", "text", "文字", "テキストを配置"),
+        ]
+        privacy_tools = [
             ("mosaic", "mosaic", "モザ", "矩形モザイク"),
             ("mosaic_brush", "mosaic_brush", "塗モザ", "自由塗りモザイクブラシ"),
             ("blur", "blur", "ぼかし", "矩形ガウスぼかし"),
@@ -446,64 +471,79 @@ class EditorWindow(QMainWindow):
             ("eyedropper", "select", "スポイト", "画像から色を吸って描画色＆カラーポップに設定"),
             ("crop", "crop", "切抜", "インタラクティブ切り抜き"),
         ]
-        for tid, icon_name, label, tip in tools:
-            if tid == "mosaic":
-                # Visual group separator between Drawing tools and Privacy/Crop tools (#22)
-                tb_lay.addWidget(_sep())
-            btn = QPushButton(label)
-            btn.setIcon(svg_icon(icon_name, None, 14))
-            btn.setIconSize(icon_sz)
-            btn.setFixedHeight(28)
-            btn.setCheckable(True)
-            btn.setToolTip(tip)
-            btn.clicked.connect(lambda _c=False, t=tid: self.select_tool(t))
-            tb_lay.addWidget(btn)
-            self._tool_buttons[tid] = btn
-            self._tool_labels[tid] = label
-            self._tool_icons[tid] = icon_name
-            self._themed_icon_buttons.append((btn, icon_name))
 
-        tb_lay.addWidget(_sep())
+        for group in (draw_tools, privacy_tools):
+            _, g_lay = _make_pill()
+            for tid, icon_name, label, tip in group:
+                btn = QPushButton(label)
+                btn.setIcon(svg_icon(icon_name, None, 14))
+                btn.setIconSize(icon_sz)
+                btn.setFixedHeight(26)
+                btn.setCheckable(True)
+                btn.setToolTip(tip)
+                btn.clicked.connect(lambda _c=False, t=tid: self.select_tool(t))
+                g_lay.addWidget(btn)
+                self._tool_buttons[tid] = btn
+                self._tool_labels[tid] = label
+                self._tool_icons[tid] = icon_name
+                self._themed_icon_buttons.append((btn, icon_name))
 
-        def _icon_btn(icon_name: str, tip: str, slot, enabled: bool = True) -> QPushButton:
+        _, act_lay = _make_pill()
+
+        def _icon_btn(icon_name: str, tip: str, slot, enabled: bool = True, parent_lay: QHBoxLayout = act_lay) -> QPushButton:
             b = QPushButton("")
             b.setIcon(svg_icon(icon_name, None, 15))
             b.setIconSize(icon_sz)
-            b.setFixedSize(30, 28)
+            b.setFixedSize(28, 26)
             b.setToolTip(tip)
             b.setEnabled(enabled)
             b.clicked.connect(slot)
-            tb_lay.addWidget(b)
+            parent_lay.addWidget(b)
             self._themed_icon_buttons.append((b, icon_name))
             return b
 
         self.btn_dup = _icon_btn("duplicate", "選択注釈を複製 (Ctrl+D)", self.duplicate_selected_annotation, enabled=False)
         self.btn_delete_sel = _icon_btn("trash", "選択注釈を削除 (Delete)", self.delete_selected_annotation, enabled=False)
-
-        tb_lay.addWidget(_sep())
-
+        act_lay.addWidget(_sep())
         _icon_btn("undo", "元に戻す (Ctrl+Z)", self.undo)
         _icon_btn("redo", "やり直し (Ctrl+Y)", self.redo)
 
         self.btn_compare = QPushButton("比較")
-        self.btn_compare.setFixedHeight(28)
+        self.btn_compare.setFixedHeight(26)
         self.btn_compare.setToolTip("押している間だけ加工前の元画像を表示 (\\ キー長押しでも可)")
         self.btn_compare.pressed.connect(lambda: self._set_compare_original(True))
         self.btn_compare.released.connect(lambda: self._set_compare_original(False))
-        tb_lay.addWidget(self.btn_compare)
+        act_lay.addWidget(self.btn_compare)
 
         tb_lay.addStretch()
 
-        self.btn_toggle_panel = QPushButton("パネル")
-        self.btn_toggle_panel.setIcon(svg_icon("panel", None, 15))
-        self.btn_toggle_panel.setIconSize(icon_sz)
-        self.btn_toggle_panel.setFixedHeight(28)
-        self.btn_toggle_panel.setCheckable(True)
-        panel_open = bool(self.config.get("editor_inspector_open", True))
-        self.btn_toggle_panel.setChecked(panel_open)
-        self.btn_toggle_panel.clicked.connect(self._toggle_inspector)
-        tb_lay.addWidget(self.btn_toggle_panel)
-        self._themed_icon_buttons.append((self.btn_toggle_panel, "panel"))
+        _, panel_lay = _make_pill()
+        right_open = bool(self.config.get("editor_inspector_open", True))
+        left_open = bool(self.config.get("editor_left_inspector_open", right_open))
+
+        self.btn_toggle_left = QPushButton("左")
+        self.btn_toggle_left.setIcon(svg_icon("panel", None, 14))
+        self.btn_toggle_left.setIconSize(icon_sz)
+        self.btn_toggle_left.setFixedHeight(26)
+        self.btn_toggle_left.setCheckable(True)
+        self.btn_toggle_left.setChecked(left_open)
+        self.btn_toggle_left.setToolTip("左パネル（写真調整・ヒストグラム）の表示切替")
+        self.btn_toggle_left.clicked.connect(self._toggle_left_inspector)
+        panel_lay.addWidget(self.btn_toggle_left)
+        self._themed_icon_buttons.append((self.btn_toggle_left, "panel"))
+
+        self.btn_toggle_right = QPushButton("右")
+        self.btn_toggle_right.setIcon(svg_icon("panel", None, 14))
+        self.btn_toggle_right.setIconSize(icon_sz)
+        self.btn_toggle_right.setFixedHeight(26)
+        self.btn_toggle_right.setCheckable(True)
+        self.btn_toggle_right.setChecked(right_open)
+        self.btn_toggle_right.setToolTip("右パネル（スタイル・枠・OCR・出力）の表示切替")
+        self.btn_toggle_right.clicked.connect(self._toggle_right_inspector)
+        panel_lay.addWidget(self.btn_toggle_right)
+        self._themed_icon_buttons.append((self.btn_toggle_right, "panel"))
+        # Backward-compatible alias
+        self.btn_toggle_panel = self.btn_toggle_right
 
         root_v.addWidget(tb)
 
@@ -577,8 +617,8 @@ class EditorWindow(QMainWindow):
         self.zoom_pill = self._build_zoom_pill(self.canvas_host)
 
         self.left_inspector, self.inspector = build_editor_inspectors(self)
-        self.left_inspector.setVisible(panel_open)
-        self.inspector.setVisible(panel_open)
+        self.left_inspector.setVisible(left_open)
+        self.inspector.setVisible(right_open)
         body_h.addWidget(self.left_inspector)
         body_h.addWidget(self.canvas_host, 1)
         body_h.addWidget(self.inspector)
@@ -673,8 +713,8 @@ class EditorWindow(QMainWindow):
         super().resizeEvent(event)
         self._reposition_zoom_pill()
         self._update_responsive_toolbar()
-        if hasattr(self, "left_inspector") and hasattr(self, "btn_toggle_panel"):
-            if self.btn_toggle_panel.isChecked():
+        if hasattr(self, "left_inspector") and hasattr(self, "btn_toggle_left"):
+            if self.btn_toggle_left.isChecked():
                 # Keep central canvas usable when window is narrow (#36)
                 self.left_inspector.setVisible(self.width() >= 960)
 
@@ -689,12 +729,21 @@ class EditorWindow(QMainWindow):
     def _build_inspector_panel(self) -> QWidget:
         return build_editor_inspector(self)
 
-    def _toggle_inspector(self) -> None:
-        visible = self.btn_toggle_panel.isChecked()
+    def _toggle_left_inspector(self) -> None:
+        visible = self.btn_toggle_left.isChecked()
         if hasattr(self, "left_inspector"):
             self.left_inspector.setVisible(visible)
-        self.inspector.setVisible(visible)
+        self.config.set("editor_left_inspector_open", visible)
         QTimer.singleShot(0, self._reposition_zoom_pill)
+
+    def _toggle_right_inspector(self) -> None:
+        visible = self.btn_toggle_right.isChecked()
+        self.inspector.setVisible(visible)
+        self.config.set("editor_inspector_open", visible)
+        QTimer.singleShot(0, self._reposition_zoom_pill)
+
+    def _toggle_inspector(self) -> None:
+        self._toggle_right_inspector()
 
     def _set_compare_original(self, show_orig: bool) -> None:
         if self._comparing_original == show_orig:
@@ -1146,10 +1195,16 @@ class EditorWindow(QMainWindow):
         self.doc.set_frame(True, "Custom", ((c1.red(), c1.green(), c1.blue()), (c2.red(), c2.green(), c2.blue())))
         self._refresh_canvas()
 
+    def _current_watermark_options(self) -> tuple[str, float]:
+        pos = str(self.watermark_pos_combo.currentData() or "br") if hasattr(self, "watermark_pos_combo") else "br"
+        op = (self.watermark_op_slider.value() / 100.0) if hasattr(self, "watermark_op_slider") else 0.55
+        return pos, op
+
     def _on_watermark_changed(self, checked: bool) -> None:
         txt = self.watermark_edit.text().strip() or "@Snipex"
         self.config.set("watermark_text", txt)
-        self.doc.set_watermark(checked, txt)
+        pos, op = self._current_watermark_options()
+        self.doc.set_watermark(checked, txt, pos=pos, opacity=op)
         self._refresh_canvas()
 
     def _on_watermark_text_committed(self) -> None:
@@ -1157,7 +1212,17 @@ class EditorWindow(QMainWindow):
         if txt:
             self.config.set("watermark_text", txt)
         if self.watermark_chk.isChecked():
-            self.doc.set_watermark(True, txt or "@Snipex")
+            pos, op = self._current_watermark_options()
+            self.doc.set_watermark(True, txt or "@Snipex", pos=pos, opacity=op)
+            self._refresh_canvas()
+
+    def _on_watermark_options_changed(self) -> None:
+        pos, op = self._current_watermark_options()
+        if hasattr(self, "watermark_op_lbl"):
+            self.watermark_op_lbl.setText(f"{int(round(op * 100))}%")
+        if self.watermark_chk.isChecked():
+            txt = self.watermark_edit.text().strip() or "@Snipex"
+            self.doc.set_watermark(True, txt, pos=pos, opacity=op)
             self._refresh_canvas()
 
     def _apply_transform(self, kind: str) -> None:

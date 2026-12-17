@@ -581,6 +581,36 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     wm_row.addWidget(editor.watermark_edit, 1)
     s_frame.addLayout(wm_row)
 
+    # Watermark position & opacity (#19)
+    wm_opt_row = QHBoxLayout()
+    wm_opt_row.setSpacing(5)
+    editor.watermark_pos_combo = QComboBox()
+    editor.watermark_pos_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.watermark_pos_combo.setMinimumContentsLength(4)
+    editor.watermark_pos_combo.setFixedHeight(24)
+    for wlbl, wval in (
+        ("右下", "br"),
+        ("左下", "bl"),
+        ("右上", "tr"),
+        ("左上", "tl"),
+        ("中央", "center"),
+        ("全面タイル", "tile"),
+    ):
+        editor.watermark_pos_combo.addItem(wlbl, wval)
+    editor.watermark_pos_combo.currentIndexChanged.connect(editor._on_watermark_options_changed)
+    editor.watermark_op_lbl = QLabel("濃さ: 65%")
+    editor.watermark_op_lbl.setFixedWidth(58)
+    editor.watermark_op_lbl.setStyleSheet("font-size: 10.5px; border: none; background: transparent;")
+    editor.watermark_op_slider = QSlider(Qt.Orientation.Horizontal)
+    editor.watermark_op_slider.setRange(15, 100)
+    editor.watermark_op_slider.setValue(65)
+    editor.watermark_op_slider.valueChanged.connect(lambda v: editor.watermark_op_lbl.setText(f"濃さ: {v}%"))
+    editor.watermark_op_slider.sliderReleased.connect(editor._on_watermark_options_changed)
+    wm_opt_row.addWidget(editor.watermark_pos_combo, 1)
+    wm_opt_row.addWidget(editor.watermark_op_lbl)
+    wm_opt_row.addWidget(editor.watermark_op_slider, 1)
+    s_frame.addLayout(wm_opt_row)
+
     # 3. Transform, Trim, Canvas Expand & Smart OCR/QR
     s_edit = _sec(right_lay, "edit_ocr", "編集・回転・OCR・保護")
 

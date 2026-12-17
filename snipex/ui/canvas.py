@@ -46,6 +46,18 @@ class _DotGridViewport(QWidget):
             for y in range(10, h, step):
                 for x in range(10, w, step):
                     painter.drawPoint(x, y)
+        # Smart alignment guides while dragging an annotation (#21)
+        if self._align_guides and self.moving_item_idx is not None:
+            ox, oy = self.editor.doc.content_offset
+            painter.setPen(QPen(QColor(56, 189, 248, 210), 1.2, Qt.PenStyle.DashLine))
+            for axis, coord in self._align_guides:
+                if axis == "v":
+                    wx = int(round((coord + ox) * self.zoom))
+                    painter.drawLine(wx, 0, wx, self.height())
+                else:
+                    wy = int(round((coord + oy) * self.zoom))
+                    painter.drawLine(0, wy, self.width(), wy)
+
         painter.end()
 
 
@@ -83,6 +95,7 @@ class _ImageCanvas(QWidget):
         self.space_held = False
 
         self._hover_pos: QPoint | None = None
+        self._align_guides: list[tuple[str, int]] = []  # ("v"|"h", base_coord) (#21)
         self.setMouseTracking(True)
         self._update_size()
 
@@ -475,6 +488,18 @@ class _ImageCanvas(QWidget):
             painter.setPen(QColor("#f8fafc"))
             painter.drawText(QRectF(bx_c + 24.0, by_c, 60.0, 24.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, hx)
 
+        # Smart alignment guides while dragging an annotation (#21)
+        if self._align_guides and self.moving_item_idx is not None:
+            ox, oy = self.editor.doc.content_offset
+            painter.setPen(QPen(QColor(56, 189, 248, 210), 1.2, Qt.PenStyle.DashLine))
+            for axis, coord in self._align_guides:
+                if axis == "v":
+                    wx = int(round((coord + ox) * self.zoom))
+                    painter.drawLine(wx, 0, wx, self.height())
+                else:
+                    wy = int(round((coord + oy) * self.zoom))
+                    painter.drawLine(0, wy, self.width(), wy)
+
         painter.end()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -654,7 +679,11 @@ class _ImageCanvas(QWidget):
         if self.moving_item_idx is not None and self.move_start_base is not None:
             rx, ry = self._to_rendered_pt(event.position().toPoint())
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
-            self.move_delta_base = (bx - self.move_start_base[0], by - self.move_start_base[1])
+            dx = bx - self.move_start_base[0]
+            dy = by - self.move_start_base[1]
+            dx, dy, guides = self._compute_smart_align(self.moving_item_idx, dx, dy)
+            self.move_delta_base = (dx, dy)
+            self._align_guides = guides
             self.update()
             return
 
@@ -710,7 +739,49 @@ class _ImageCanvas(QWidget):
             return
         self.setCursor(Qt.CursorShape.CrossCursor)
 
+    def _compute_smart_align(self, item_idx: int, dx: int, dy: int, snap_px: int = 6) -> tuple[int, int, list[tuple[str, int]]]:
+        """Snap moved item to canvas centerlines and sibling annotation edges (#21)."""
+        item = self.editor.doc.items[item_idx]
+        b = item.bounds()
+        nx0, ny0 = b.x + dx, b.y + dy
+        nx1, ny1 = nx0 + b.w, ny0 + b.h
+        ncx, ncy = nx0 + b.w // 2, ny0 + b.h // 2
+
+        bw, bh = self.editor.doc.active_base_image.size
+        v_targets = [bw // 2]
+        h_targets = [bh // 2]
+        for idx, other in enumerate(self.editor.doc.items):
+            if idx == item_idx:
+                continue
+            ob = other.bounds()
+            v_targets.extend([ob.x, ob.right, ob.x + ob.w // 2])
+            h_targets.extend([ob.y, ob.bottom, ob.y + ob.h // 2])
+
+        guides: list[tuple[str, int]] = []
+        best_vx = None
+        for edge in (ncx, nx0, nx1):
+            for t in v_targets:
+                diff = t - edge
+                if abs(diff) <= snap_px and (best_vx is None or abs(diff) < abs(best_vx[0])):
+                    best_vx = (diff, t)
+        if best_vx is not None:
+            dx += best_vx[0]
+            guides.append(("v", best_vx[1]))
+
+        best_hy = None
+        for edge in (ncy, ny0, ny1):
+            for t in h_targets:
+                diff = t - edge
+                if abs(diff) <= snap_px and (best_hy is None or abs(diff) < abs(best_hy[0])):
+                    best_hy = (diff, t)
+        if best_hy is not None:
+            dy += best_hy[0]
+            guides.append(("h", best_hy[1]))
+
+        return dx, dy, guides
+
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
+        self._align_guides = []
         if self._panning:
             self._panning = False
             self._pan_last_global = None

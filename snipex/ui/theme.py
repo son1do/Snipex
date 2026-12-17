@@ -142,6 +142,11 @@ QFrame#editorToolbar {{
     background-color: {p["card_bg"]};
     border-bottom: 1px solid {p["border_soft"]};
 }}
+QFrame#toolPillGroup {{
+    background-color: rgba(255, 255, 255, 10);
+    border: 1px solid {p["border_soft"]};
+    border-radius: 9px;
+}}
 QFrame#editorToolbar QPushButton {{
     min-width: 0px;
     padding: 3px 5px;
