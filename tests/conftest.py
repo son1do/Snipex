@@ -1,14 +1,45 @@
 from __future__ import annotations
 
-import os
-
-os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+import gc
 
 import pytest
-from PySide6.QtWidgets import QApplication
 
 
 @pytest.fixture(scope="session", autouse=True)
-def _qt_app_session():
-    app = QApplication.instance() or QApplication([])
-    yield app
+def _cleanup_qt_application_on_exit():
+    """Ensure Qt top-level widgets and native event filters are disposed cleanly before Python exits."""
+    yield
+    try:
+        from PySide6.QtCore import QCoreApplication
+        from PySide6.QtWidgets import QApplication
+    except Exception:
+        return
+
+    app = QApplication.instance()
+    if app is None:
+        return
+
+    for widget in list(app.topLevelWidgets()):
+        teardown = getattr(widget, "_teardown_hotkeys", None)
+        if callable(teardown):
+            try:
+                teardown()
+            except Exception:
+                pass
+        tray = getattr(widget, "tray", None)
+        if tray is not None:
+            try:
+                tray.hide()
+            except Exception:
+                pass
+        try:
+            widget.hide()
+            widget.deleteLater()
+        except Exception:
+            pass
+
+    QCoreApplication.sendPostedEvents(None, 0)
+    app.processEvents()
+    gc.collect()
+    QCoreApplication.sendPostedEvents(None, 0)
+    app.processEvents()

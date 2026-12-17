@@ -21,6 +21,15 @@ def _ensure_qapp() -> QApplication:
     return QApplication.instance() or QApplication([])
 
 
+def _cleanup_launcher(win: LauncherWindow, app: QApplication) -> None:
+    if hasattr(win, "tray"):
+        win.tray.hide()
+    win._teardown_hotkeys()
+    win.hide()
+    win.deleteLater()
+    app.processEvents()
+
+
 def test_multi_tone_clear_qss():
     from snipex.ui.icons import get_default_icon_color, set_icon_tone
     from snipex.ui.theme import UI_TONE_LABELS, build_clear_qss
@@ -169,8 +178,8 @@ def test_launcher_history_and_shared_dialog_smoke(tmp_path: Path):
     win._delete_history_item(0)
     assert len(win._capture_history) == 1
     dlg.close()
-    win.tray.hide()
-    win.close()
+    dlg.deleteLater()
+    _cleanup_launcher(win, app)
 
 
 def test_background_task_runner_lifecycle():
@@ -278,10 +287,7 @@ def test_launcher_persists_history_across_restarts(tmp_path: Path):
     win1._record_history(Image.new("RGB", (160, 90), (220, 60, 40)), "IDE")
     assert len(win1._capture_history) == 2
     assert (tmp_path / "history" / "index.json").is_file()
-    win1.tray.hide()
-    win1._hotkey_filter.unregister_all()
-    win1.deleteLater()
-    app.processEvents()
+    _cleanup_launcher(win1, app)
 
     # Second instance restores persisted history (#6)
     cfg2 = ConfigManager(config_path=cfg_path)
@@ -296,10 +302,7 @@ def test_launcher_persists_history_across_restarts(tmp_path: Path):
     assert len(list((tmp_path / "history").glob("*.webp"))) == 1
     win2._clear_history()
     assert len(list((tmp_path / "history").glob("*.webp"))) == 0
-    win2.tray.hide()
-    win2._hotkey_filter.unregister_all()
-    win2.deleteLater()
-    app.processEvents()
+    _cleanup_launcher(win2, app)
 
 
 def test_launcher_open_image_file_dialog_opens_editor(tmp_path: Path, monkeypatch):
@@ -328,10 +331,8 @@ def test_launcher_open_image_file_dialog_opens_editor(tmp_path: Path, monkeypatc
     assert ed.current_image.getpixel((0, 0))[3] == 0
 
     ed.close()
-    win.tray.hide()
-    win._hotkey_filter.unregister_all()
-    win.deleteLater()
-    app.processEvents()
+    ed.deleteLater()
+    _cleanup_launcher(win, app)
 
 
 def test_editor_split_compare_shimmer_mode_badge_and_alpha_jpeg_fallback(tmp_path: Path):
@@ -378,10 +379,7 @@ def test_history_preserves_rgba_alpha_on_disk(tmp_path: Path):
     decoded = win._decode_history_image(win._capture_history[0])
     assert decoded.mode == "RGBA"
     assert decoded.getpixel((0, 0))[3] == 0
-    win.tray.hide()
-    win._hotkey_filter.unregister_all()
-    win.deleteLater()
-    app.processEvents()
+    _cleanup_launcher(win, app)
 
 
 def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):

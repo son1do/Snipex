@@ -639,6 +639,16 @@ class LauncherWindow(QMainWindow):
         QApplication.instance().installNativeEventFilter(self._hotkey_filter)
         self._register_hotkeys_with_feedback(show_toast=False)
 
+    def _teardown_hotkeys(self) -> None:
+        hk = getattr(self, "_hotkey_filter", None)
+        if hk is None:
+            return
+        hk.unregister_all()
+        app = QApplication.instance()
+        if app is not None:
+            app.removeNativeEventFilter(hk)
+        self._hotkey_filter = None
+
     def _register_hotkeys_with_feedback(self, show_toast: bool = False, toast_parent: QWidget | None = None) -> None:
         hks = self.config.get("hotkeys", {}) or {}
         res = self._hotkey_filter.register_all(hks)
@@ -722,7 +732,7 @@ class LauncherWindow(QMainWindow):
         self._rec_runner.cleanup()
         self._ocr_runner.cleanup()
         self._save_launcher_geometry()
-        self._hotkey_filter.unregister_all()
+        self._teardown_hotkeys()
         self.tray.hide()
         QApplication.quit()
 
