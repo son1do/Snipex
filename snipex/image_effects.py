@@ -407,23 +407,43 @@ def apply_photo_adjustments(
     return out
 
 
-def apply_free_rotate(img: Image.Image, angle_deg: float) -> Image.Image:
-    """Straighten/rotate image by -45..+45 deg with auto-zoom crop so no black corners appear."""
-    ang = max(-45.0, min(45.0, float(angle_deg)))
+def apply_free_rotate(img: Image.Image, angle_deg: float, mode: str = "crop") -> Image.Image:
+    """Rotate image by -180..+180 deg in either 'crop' (auto-zoom, no black corners) or 'fit' (transparent corners)."""
+    ang = max(-180.0, min(180.0, float(angle_deg)))
     if abs(ang) < 0.05:
         return img.copy()
 
-    w, h = img.size
-    rad = math.radians(abs(ang))
+    if mode == "fit":
+        rgba = img.convert("RGBA")
+        return rgba.rotate(-ang, resample=Image.Resampling.BICUBIC, expand=True, fillcolor=(0, 0, 0, 0))
+
+    # 'crop' mode: handle arbitrary angles cleanly by factoring nearest 90-deg turn + residual tilt (-45..+45)
+    norm_ang = ((ang + 180.0) % 360.0) - 180.0
+    quad = int(round(norm_ang / 90.0))
+    rem = norm_ang - quad * 90.0
+
+    src = img.convert("RGBA") if img.mode == "RGBA" else img.convert("RGB")
+    q_mod = quad % 4
+    if q_mod == 1:
+        src = src.transpose(Image.Transpose.ROTATE_270)
+    elif q_mod == 2:
+        src = src.transpose(Image.Transpose.ROTATE_180)
+    elif q_mod == 3:
+        src = src.transpose(Image.Transpose.ROTATE_90)
+
+    if abs(rem) < 0.05:
+        return src
+
+    w, h = src.size
+    rad = math.radians(abs(rem))
     cos_a, sin_a = math.cos(rad), math.sin(rad)
-    # Inscribed scale factor keeping original aspect ratio without empty corners
+    # Inscribed scale factor keeping aspect ratio without empty corners
     scale = max(cos_a + sin_a * (h / max(1, w)), cos_a + sin_a * (w / max(1, h)))
     sw = max(w, int(math.ceil(w * scale)))
     sh = max(h, int(math.ceil(h * scale)))
 
-    src = img.convert("RGBA") if img.mode == "RGBA" else img.convert("RGB")
     enlarged = src.resize((sw, sh), Image.Resampling.BICUBIC)
-    rotated = enlarged.rotate(-ang, resample=Image.Resampling.BICUBIC, expand=False)
+    rotated = enlarged.rotate(-rem, resample=Image.Resampling.BICUBIC, expand=False)
     x0 = (sw - w) // 2
     y0 = (sh - h) // 2
     return rotated.crop((x0, y0, x0 + w, y0 + h))

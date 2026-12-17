@@ -232,7 +232,8 @@ class _DocState:
     color_pop_enabled: bool = False
     color_pop_color: str = "#FF3B30"
     color_pop_tolerance: float = 38.0
-    free_angle: float = 0.0  # -45.0 .. 45.0
+    free_angle: float = 0.0  # -180.0 .. 180.0
+    free_angle_mode: str = "crop"  # "crop" (auto-zoom) | "fit" (transparent corners)
     color_keys: list[tuple[int, int, int, int]] = field(default_factory=list)
     cutout_shape: str = "none"  # "none" | "circle" | "rounded"
     cutout_radius: int = 40
@@ -445,13 +446,14 @@ class AnnotationDocument:
             round(float(self._effective("clarity")), 3),
             round(float(self._effective("dehaze")), 3),
             round(float(self._effective("bloom")), 3),
+            str(self._effective("free_angle_mode")),
         )
         if self._enh_cache is not None and self._enh_cache[0] == enh_key:
             return self._enh_cache[1]
 
         out = self.active_base_image
         if abs(enh_key[16]) >= 0.05:
-            out = apply_free_rotate(out, enh_key[16])
+            out = apply_free_rotate(out, enh_key[16], mode=enh_key[24])
         out = apply_levels_adjustment(
             out,
             black_point=enh_key[17],
@@ -1042,6 +1044,7 @@ class AnnotationDocument:
         color_pop_color: str | None = None,
         color_pop_tolerance: float | None = None,
         free_angle: float | None = None,
+        free_angle_mode: str | None = None,
     ) -> bool:
         self.clear_preview_overrides()
         nxt = self._clone_state()
@@ -1113,9 +1116,14 @@ class AnnotationDocument:
                 nxt.color_pop_tolerance = v
                 changed = True
         if free_angle is not None:
-            v = round(max(-45.0, min(45.0, float(free_angle))), 1)
+            v = round(max(-180.0, min(180.0, float(free_angle))), 1)
             if abs(nxt.free_angle - v) >= 0.05:
                 nxt.free_angle = v
+                changed = True
+        if free_angle_mode is not None:
+            m = "fit" if str(free_angle_mode) == "fit" else "crop"
+            if nxt.free_angle_mode != m:
+                nxt.free_angle_mode = m
                 changed = True
         if changed:
             self._push_state(nxt, "写真トーン・傾き補正")
@@ -1161,6 +1169,7 @@ class AnnotationDocument:
             and s.bloom == 0.0
             and s.color_pop_enabled is False
             and s.free_angle == 0.0
+            and s.free_angle_mode == "crop"
             and not s.color_keys
             and s.cutout_shape == "none"
             and s.frame_enabled is False
@@ -1192,6 +1201,7 @@ class AnnotationDocument:
         nxt.bloom = 0.0
         nxt.color_pop_enabled = False
         nxt.free_angle = 0.0
+        nxt.free_angle_mode = "crop"
         nxt.color_keys = []
         nxt.cutout_shape = "none"
         nxt.frame_enabled = False
@@ -1229,6 +1239,7 @@ class AnnotationDocument:
         nxt.color_pop_color = str(preset.get("color_pop_color", nxt.color_pop_color))
         nxt.color_pop_tolerance = float(preset.get("color_pop_tolerance", 38.0))
         nxt.free_angle = float(preset.get("free_angle", 0.0))
+        nxt.free_angle_mode = "fit" if str(preset.get("free_angle_mode", "crop")) == "fit" else "crop"
         nxt.frame_enabled = bool(preset.get("frame_enabled", False))
         nxt.frame_backdrop = str(preset.get("frame_backdrop", "gradient"))
         nxt.frame_preset = str(preset.get("frame_preset", "Lavender"))
@@ -1264,6 +1275,7 @@ class AnnotationDocument:
             "color_pop_color": s.color_pop_color,
             "color_pop_tolerance": s.color_pop_tolerance,
             "free_angle": s.free_angle,
+            "free_angle_mode": s.free_angle_mode,
             "frame_enabled": s.frame_enabled,
             "frame_backdrop": s.frame_backdrop,
             "frame_preset": s.frame_preset,

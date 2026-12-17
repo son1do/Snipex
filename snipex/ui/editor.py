@@ -356,13 +356,25 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 (self.photo_cla_slider, self.photo_cla_lbl, int(round(s.clarity * 100)), "明瞭度", ""),
                 (self.photo_deh_slider, self.photo_deh_lbl, int(round(s.dehaze * 100)), "かすみ除去", ""),
                 (self.photo_blm_slider, self.photo_blm_lbl, int(round(s.bloom * 100)), "ブルーム", "%"),
-                (self.photo_ang_slider, self.photo_ang_lbl, int(round(s.free_angle)), "傾き", "°"),
                 (self.color_pop_tol_slider, self.color_pop_tol_lbl, int(round(s.color_pop_tolerance)), "許容幅", ""),
             ):
                 sl.blockSignals(True)
                 sl.setValue(val)
                 sl.blockSignals(False)
                 lbl.setText(f"{prefix}: {val}{unit}")
+            if hasattr(self, "photo_ang_slider"):
+                self.photo_ang_slider.blockSignals(True)
+                self.photo_ang_slider.setValue(int(round(s.free_angle * 2.0)))
+                self.photo_ang_slider.blockSignals(False)
+            if hasattr(self, "photo_ang_spin"):
+                self.photo_ang_spin.blockSignals(True)
+                self.photo_ang_spin.setValue(float(s.free_angle))
+                self.photo_ang_spin.blockSignals(False)
+            if hasattr(self, "photo_ang_mode_combo"):
+                self.photo_ang_mode_combo.blockSignals(True)
+                midx = self.photo_ang_mode_combo.findData(s.free_angle_mode)
+                self.photo_ang_mode_combo.setCurrentIndex(midx if midx >= 0 else 0)
+                self.photo_ang_mode_combo.blockSignals(False)
             self.color_pop_chk.blockSignals(True)
             self.color_pop_chk.setChecked(s.color_pop_enabled)
             self.color_pop_chk.blockSignals(False)
@@ -1203,7 +1215,6 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             "clarity": (self.photo_cla_slider, 0.01),
             "dehaze": (self.photo_deh_slider, 0.01),
             "bloom": (self.photo_blm_slider, 0.01),
-            "free_angle": (self.photo_ang_slider, 1.0),
             "color_pop_tolerance": (self.color_pop_tol_slider, 1.0),
         }
         sl, scale = sl_map[field_name]
@@ -1211,6 +1222,45 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             self._refresh_canvas()
         else:
             self.doc.clear_preview_overrides()
+
+    def _on_free_angle_slider_changed(self, raw_val: int) -> None:
+        deg = round(raw_val * 0.5, 1)
+        if hasattr(self, "photo_ang_spin"):
+            self.photo_ang_spin.blockSignals(True)
+            self.photo_ang_spin.setValue(deg)
+            self.photo_ang_spin.blockSignals(False)
+        if self.photo_ang_slider.isSliderDown():
+            self.doc.set_preview_overrides(free_angle=deg)
+            self._refresh_canvas_preview()
+        else:
+            self._commit_free_angle_slider()
+
+    def _commit_free_angle_slider(self) -> None:
+        deg = round(self.photo_ang_slider.value() * 0.5, 1)
+        if self.doc.set_photo_grading(free_angle=deg):
+            self._refresh_canvas()
+        else:
+            self.doc.clear_preview_overrides()
+
+    def _on_free_angle_spin_changed(self, deg: float) -> None:
+        val = round(float(deg), 1)
+        if hasattr(self, "photo_ang_slider"):
+            self.photo_ang_slider.blockSignals(True)
+            self.photo_ang_slider.setValue(int(round(val * 2.0)))
+            self.photo_ang_slider.blockSignals(False)
+        if self.doc.set_photo_grading(free_angle=val):
+            self._refresh_canvas()
+
+    def _reset_free_angle(self) -> None:
+        if self.doc.set_photo_grading(free_angle=0.0):
+            self._refresh_canvas()
+        else:
+            self._sync_inspector_controls()
+
+    def _on_free_angle_mode_changed(self) -> None:
+        mode = str(self.photo_ang_mode_combo.currentData() or "crop")
+        if self.doc.set_photo_grading(free_angle_mode=mode):
+            self._refresh_canvas()
 
     def _on_color_pop_toggled(self, checked: bool) -> None:
         if self.doc.set_photo_grading(color_pop_enabled=checked, color_pop_color=self.color_pop_color):

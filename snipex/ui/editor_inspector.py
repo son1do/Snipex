@@ -9,6 +9,7 @@ from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -455,7 +456,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         lambda: editor._commit_enhance_slider("sharpness"), unit="%",
     )
 
-    c_photo = _card(tab_photo, "写真トーン・フィルム・傾き", key="photo_grade")
+    c_photo = _card(tab_photo, "写真トーン・フィルム", key="photo_grade")
     editor.histogram_widget = _HistogramWidget()
     editor.histogram_widget.setToolTip("RGB 輝度ヒストグラム（白飛び・黒潰れ確認）")
     c_photo.addWidget(editor.histogram_widget)
@@ -541,11 +542,6 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         c_photo, "フェード: 0%", 0, 100, 0,
         lambda v: editor._on_photo_slider_preview("fade", v),
         lambda: editor._commit_photo_slider("fade"), unit="%",
-    )
-    editor.photo_ang_lbl, editor.photo_ang_slider = _make_slider_row(
-        c_photo, "傾き: 0°", -45, 45, 0,
-        lambda v: editor._on_photo_slider_preview("free_angle", v),
-        lambda: editor._commit_photo_slider("free_angle"), unit="°",
     )
 
     cpop_row = QHBoxLayout()
@@ -899,6 +895,52 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         tf_row.addWidget(tb_btn)
         editor._themed_icon_buttons.append((tb_btn, icon_name))
     c_tf.addLayout(tf_row)
+
+    # Free angle rotation (-180..+180 deg, 0.5 deg step, auto-zoom or transparent fit)
+    ang_hdr = QHBoxLayout()
+    ang_hdr.setSpacing(4)
+    editor.photo_ang_lbl = QLabel("自由回転:")
+    editor.photo_ang_lbl.setStyleSheet("font-size: 11px; border: none; background: transparent;")
+    editor.photo_ang_spin = QDoubleSpinBox()
+    editor.photo_ang_spin.setRange(-180.0, 180.0)
+    editor.photo_ang_spin.setSingleStep(0.5)
+    editor.photo_ang_spin.setDecimals(1)
+    editor.photo_ang_spin.setSuffix("°")
+    editor.photo_ang_spin.setFixedHeight(24)
+    editor.photo_ang_spin.setFixedWidth(74)
+    editor.photo_ang_spin.setToolTip("回転角度を数値で指定 (-180.0°〜+180.0° / 0.5°刻み)")
+    editor.photo_ang_spin.valueChanged.connect(editor._on_free_angle_spin_changed)
+
+    btn_ang_reset = QPushButton("0°")
+    btn_ang_reset.setObjectName("compactBtn")
+    btn_ang_reset.setFixedSize(34, 24)
+    btn_ang_reset.setToolTip("回転角度を 0° にリセット")
+    btn_ang_reset.clicked.connect(editor._reset_free_angle)
+
+    ang_hdr.addWidget(editor.photo_ang_lbl)
+    ang_hdr.addStretch()
+    ang_hdr.addWidget(editor.photo_ang_spin)
+    ang_hdr.addWidget(btn_ang_reset)
+    c_tf.addLayout(ang_hdr)
+
+    editor.photo_ang_slider = QSlider(Qt.Orientation.Horizontal)
+    editor.photo_ang_slider.setRange(-360, 360)  # 0.5 deg per step -> -180.0..+180.0
+    editor.photo_ang_slider.setValue(0)
+    editor.photo_ang_slider.setToolTip("ドラッグして任意の角度 (-180°〜+180°) に回転")
+    editor.photo_ang_slider.valueChanged.connect(editor._on_free_angle_slider_changed)
+    editor.photo_ang_slider.sliderReleased.connect(editor._commit_free_angle_slider)
+    attach_slider_value_bubble(editor.photo_ang_slider, lambda v: f"{v * 0.5:+.1f}°")
+    c_tf.addWidget(editor.photo_ang_slider)
+
+    editor.photo_ang_mode_combo = QComboBox()
+    editor.photo_ang_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.photo_ang_mode_combo.setMinimumContentsLength(6)
+    editor.photo_ang_mode_combo.setFixedHeight(25)
+    editor.photo_ang_mode_combo.addItem("自動ズーム (黒角なし)", "crop")
+    editor.photo_ang_mode_combo.addItem("全体表示 (四隅を透過)", "fit")
+    editor.photo_ang_mode_combo.setToolTip("回転時の端の処理方式を切り替え")
+    editor.photo_ang_mode_combo.currentIndexChanged.connect(editor._on_free_angle_mode_changed)
+    c_tf.addWidget(editor.photo_ang_mode_combo)
 
     trim_exp_row = QHBoxLayout()
     trim_exp_row.setSpacing(4)

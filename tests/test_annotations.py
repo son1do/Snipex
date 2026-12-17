@@ -660,3 +660,25 @@ def test_extended_photo_params_and_presets():
         assert key in presets
         doc.apply_style_preset(presets[key])
         assert doc.render().size == img.size
+
+
+def test_free_angle_rotation_full_range_crop_and_fit_modes():
+    img = Image.new("RGB", (160, 100), (40, 120, 210))
+    doc = AnnotationDocument(img)
+
+    # Full -180..+180 range in 'crop' mode keeps original aspect/dimensions without black corners
+    assert doc.set_photo_grading(free_angle=135.5, free_angle_mode="crop") is True
+    out_crop = doc.render()
+    assert out_crop.size == (100, 160) or out_crop.size == (160, 100)
+    assert out_crop.getpixel((0, 0)) != (0, 0, 0)
+
+    # 'fit' mode expands canvas and keeps corners transparent (RGBA)
+    assert doc.set_photo_grading(free_angle=30.0, free_angle_mode="fit") is True
+    out_fit = doc.render()
+    assert out_fit.mode == "RGBA"
+    assert out_fit.width > img.width and out_fit.height > img.height
+    assert out_fit.getpixel((0, 0))[3] == 0
+
+    # Reset clears both angle and mode
+    assert doc.reset_style() is True
+    assert doc.state.free_angle == 0.0 and doc.state.free_angle_mode == "crop"
