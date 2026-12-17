@@ -156,6 +156,7 @@ def test_launcher_history_and_shared_dialog_smoke(tmp_path: Path):
     win = LauncherWindow(cfg)
     win.show()
     app.processEvents()
+    assert win.tray.isVisible() is False
 
     win._record_history(Image.new("RGB", (120, 80), (10, 20, 30)), "AlphaApp")
     win._record_history(Image.new("RGB", (120, 80), (40, 50, 60)), "BetaApp")

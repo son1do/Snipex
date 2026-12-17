@@ -656,7 +656,7 @@ class LauncherWindow(QMainWindow):
 
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._on_tray_activated)
-        self.tray.show()
+        # Keep system tray hidden until Instant Replay background standby is enabled
 
     def _on_tray_activated(self, reason) -> None:
         if reason in (QSystemTrayIcon.ActivationReason.Trigger, QSystemTrayIcon.ActivationReason.DoubleClick):
@@ -718,16 +718,24 @@ class LauncherWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self._save_launcher_geometry()
-        event.ignore()
-        self.hide()
-        if not self._tray_notified:
-            self._tray_notified = True
-            self.tray.showMessage(
-                APP_NAME,
-                "システムトレイに常駐しています。ホットキーまたはトレイアイコンから撮影できます。",
-                QSystemTrayIcon.MessageIcon.Information,
-                2000,
-            )
+        if self._replay_manager.is_running:
+            if hasattr(self, "tray") and not self.tray.isVisible():
+                self.tray.show()
+            event.ignore()
+            self.hide()
+            if not self._tray_notified:
+                self._tray_notified = True
+                self.tray.showMessage(
+                    APP_NAME,
+                    "リプレイ待機中のためシステムトレイに常駐しています。トレイアイコンまたはホットキーから操作できます。",
+                    QSystemTrayIcon.MessageIcon.Information,
+                    2200,
+                )
+            return
+        if self.quit_app():
+            event.accept()
+        else:
+            event.ignore()
 
     def _set_tray_badge(self, color_hex: str | None) -> None:
         """Overlay a colored status dot on the tray icon (red=recording, blue=countdown, None=normal #21)."""
@@ -751,7 +759,7 @@ class LauncherWindow(QMainWindow):
         p.end()
         self.tray.setIcon(QIcon(pm))
 
-    def quit_app(self) -> None:
+    def quit_app(self) -> bool:
         # Restore hidden editor and check for unsaved changes before exiting (#32)
         self._restore_hidden_editor()
         dirty_editors = [
@@ -766,7 +774,7 @@ class LauncherWindow(QMainWindow):
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             )
             if ans != QMessageBox.StandardButton.Yes:
-                return
+                return False
 
         self._overlay_launch_timer.stop()
         if self._active_overlay is not None:
@@ -787,6 +795,7 @@ class LauncherWindow(QMainWindow):
         self._teardown_hotkeys()
         self.tray.hide()
         QApplication.quit()
+        return True
 
     def nativeEvent(self, eventType, message):
         handled, res = handle_frameless_resize_native_event(self, eventType, message)
@@ -1295,6 +1304,8 @@ class LauncherWindow(QMainWindow):
             self._replay_health_timer.start()
             self._replay_ui_timer.start()
             self._tick_replay_ui()
+            if hasattr(self, "tray"):
+                self.tray.show()
             self._set_tray_badge("#22c55e")
             self.status_lbl.setText(f"リプレイ設定を反映して再起動: {msg}")
         else:
@@ -1331,7 +1342,13 @@ class LauncherWindow(QMainWindow):
         if hasattr(self, "act_replay_save"):
             self.act_replay_save.setEnabled(False)
         self._set_tray_badge(None)
+        if hasattr(self, "tray"):
+            self.tray.hide()
         self.status_lbl.setText(status_msg)
+        if not self.isVisible():
+            has_visible_editor = any(shiboken6.isValid(ed) and ed.isVisible() for ed in self._editors)
+            if not has_visible_editor:
+                self.show_and_raise()
 
     def _tick_replay_ui(self) -> None:
         """Update elapsed buffer duration (#3), temp disk usage (#8), and gently pulse green dot (#24)."""
@@ -1382,6 +1399,8 @@ class LauncherWindow(QMainWindow):
         )
         if ok:
             self._replay_health_timer.start()
+            if hasattr(self, "tray"):
+                self.tray.show()
             self._set_tray_badge("#22c55e")
             self.status_lbl.setText("リプレイ待機を自動復旧しました")
         else:
@@ -1431,6 +1450,8 @@ class LauncherWindow(QMainWindow):
             self.act_replay_toggle.setText("インスタントリプレイ待機を停止")
         if hasattr(self, "act_replay_save"):
             self.act_replay_save.setEnabled(True)
+        if hasattr(self, "tray"):
+            self.tray.show()
         self._set_tray_badge("#22c55e")
         self._replay_health_timer.start()
         self._replay_ui_timer.start()
