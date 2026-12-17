@@ -57,38 +57,6 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "watermark_text": "@Snipex",
     "custom_gradient_colors": ["#0EA5E9", "#8B5CF6"],
     "editor_style_presets": {
-        "sns_blur_169": {
-            "label": "SNS映え (自動補正+ぼかし16:9)",
-            "auto_enhance": True,
-            "brightness": 1.04,
-            "contrast": 1.06,
-            "saturation": 1.08,
-            "sharpness": 1.2,
-            "frame_enabled": True,
-            "frame_backdrop": "blur",
-            "frame_preset": "Lavender",
-            "frame_padding": 44,
-            "frame_radius": 16,
-            "frame_shadow": 26,
-            "frame_border": True,
-            "frame_aspect": "16:9",
-        },
-        "clean_doc": {
-            "label": "資料向け (くっきり+余白32)",
-            "auto_enhance": True,
-            "brightness": 1.0,
-            "contrast": 1.05,
-            "saturation": 1.0,
-            "sharpness": 1.35,
-            "frame_enabled": True,
-            "frame_backdrop": "gradient",
-            "frame_preset": "Slate",
-            "frame_padding": 32,
-            "frame_radius": 12,
-            "frame_shadow": 18,
-            "frame_border": True,
-            "frame_aspect": "auto",
-        },
         "photo_vivid": {
             "label": "写真: 鮮やかビビッド (風景・SS向け)",
             "auto_enhance": True,
@@ -270,6 +238,10 @@ class ConfigManager:
                 loaded = json.load(f)
             if isinstance(loaded, dict):
                 self._deep_merge(self.data, loaded)
+                presets = self.data.get("editor_style_presets")
+                if isinstance(presets, dict):
+                    for legacy_key in ("sns_blur_169", "clean_doc"):
+                        presets.pop(legacy_key, None)
         except Exception:
             pass
 
