@@ -13,6 +13,7 @@ from PySide6.QtCore import QBuffer, QIODevice, QObject, QSize, Qt, QTimer, Signa
 from PySide6.QtGui import QColor, QMovie, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QComboBox,
     QDialog,
     QDoubleSpinBox,
     QHBoxLayout,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
 
 from ..audio_capture import WasapiLoopbackWavRecorder, get_wasapi_loopback_info
 from ..screen_recorder import (
+    compress_video_to_target_mb,
     convert_recording_format,
     load_recording_frames,
     probe_video_duration,
@@ -303,6 +305,27 @@ class _TrimVideoWorker(QObject):
             self.finished.emit("", str(exc))
 
 
+class _CompressVideoWorker(QObject):
+    finished = Signal(str, bool, float, str)  # (out_path_str, was_compressed, target_mb, error_str)
+
+    def __init__(self, saved_path: Path, target_mb: float, ffmpeg_path: str = "") -> None:
+        super().__init__()
+        self._saved_path = saved_path
+        self._target_mb = float(target_mb)
+        self._ffmpeg_path = ffmpeg_path
+
+    def run(self) -> None:
+        try:
+            out_path, compressed = compress_video_to_target_mb(
+                self._saved_path,
+                target_mb=self._target_mb,
+                ffmpeg_path=self._ffmpeg_path,
+            )
+            self.finished.emit(str(out_path), compressed, self._target_mb, "")
+        except Exception as exc:
+            self.finished.emit("", False, self._target_mb, str(exc))
+
+
 class _TrimTimelineBar(QWidget):
     """Visual playback position & trim range timeline bar for _RecordDoneDialog (#21)."""
 
@@ -401,7 +424,7 @@ class _RecordDoneDialog(QDialog):
         self._active_action_btn: QPushButton | None = None
 
         self.setWindowTitle("録画保存完了")
-        self.resize(500, 380)
+        self.resize(520, 415)
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(16, 14, 16, 14)
@@ -484,6 +507,31 @@ class _RecordDoneDialog(QDialog):
                 trim_row.addWidget(btn_trim)
                 trim_row.addStretch()
                 lay.addLayout(trim_row)
+
+            # Target file-size compression row (Discord 10MB / 8MB / 25MB / 5MB #16)
+            comp_row = QHBoxLayout()
+            comp_row.setSpacing(6)
+            cur_mb = saved_path.stat().st_size / (1024.0 * 1024.0) if saved_path.is_file() else 0.0
+            c_lbl = QLabel(f"サイズ圧縮 (現在 {cur_mb:.1f} MB):")
+            c_lbl.setStyleSheet("font-size: 11px; color: #94a3b8;")
+            self.target_mb_combo = QComboBox()
+            self.target_mb_combo.setFixedHeight(26)
+            for clbl, cmb in (
+                ("Discord (10MB以下)", 10.0),
+                ("Discord旧枠 (8MB以下)", 8.0),
+                ("超軽量 (5MB以下)", 5.0),
+                ("シェア用 (25MB以下)", 25.0),
+            ):
+                self.target_mb_combo.addItem(clbl, cmb)
+            btn_comp = QPushButton("圧縮して保存")
+            btn_comp.setFixedHeight(26)
+            btn_comp.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 10px; }")
+            btn_comp.clicked.connect(lambda: self._compress_mp4(btn_comp))
+            comp_row.addWidget(c_lbl)
+            comp_row.addWidget(self.target_mb_combo)
+            comp_row.addWidget(btn_comp)
+            comp_row.addStretch()
+            lay.addLayout(comp_row)
 
         row = QHBoxLayout()
         btn_play = QPushButton("外部アプリで再生")
@@ -693,6 +741,41 @@ class _RecordDoneDialog(QDialog):
         if btn is not None and shiboken6.isValid(btn):
             btn.setText("✓ カット保存済")
         GlassToast(self, f"トリム保存完了（コピー済み）: {out_path.name}")
+
+    def _compress_mp4(self, btn: QPushButton) -> None:
+        if self._task_runner.is_running:
+            GlassToast(self, "別の処理を実行中です。完了までお待ちください。")
+            return
+        target_mb = float(self.target_mb_combo.currentData() or 10.0)
+        btn.setEnabled(False)
+        btn.setText("圧縮中...")
+        self._active_action_btn = btn
+        worker = _CompressVideoWorker(self.saved_path, target_mb, ffmpeg_path=self._ffmpeg_path)
+        BackgroundTaskRunner.connect_queued(worker.finished, self._on_compress_finished)
+        self._task_runner.start(worker)
+
+    def _on_compress_finished(self, out_path_str: str, was_compressed: bool, target_mb: float, err: str) -> None:
+        self._task_runner.cleanup()
+        btn = self._active_action_btn
+        self._active_action_btn = None
+        if self._closed or not shiboken6.isValid(self):
+            return
+        if err:
+            if btn is not None and shiboken6.isValid(btn):
+                btn.setEnabled(True)
+                btn.setText("圧縮して保存")
+            QMessageBox.warning(self, "動画圧縮エラー", err)
+            return
+        out_path = Path(out_path_str)
+        out_mb = out_path.stat().st_size / (1024.0 * 1024.0) if out_path.is_file() else 0.0
+        copy_file_to_clipboard(out_path, include_text_path=True)
+        if btn is not None and shiboken6.isValid(btn):
+            btn.setEnabled(True)
+            btn.setText("圧縮して保存")
+        if not was_compressed:
+            GlassToast(self, f"すでに {target_mb:.0f}MB 以下です（現在 {out_mb:.1f} MB・コピー済み）")
+        else:
+            GlassToast(self, f"圧縮完了 ({out_mb:.1f} MB・コピー済み): {out_path.name}")
 
     def _open_file(self) -> None:
         try:

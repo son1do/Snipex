@@ -312,3 +312,110 @@ def trim_video_ffmpeg(
         detail = (res.stderr or "").strip()[:240]
         raise RuntimeError(f"動画トリミングに失敗しました: {detail or 'ffmpeg error'}")
     return out_path
+
+
+def compute_target_video_bitrate_kbps(
+    duration_sec: float,
+    target_mb: float = 10.0,
+    safety_ratio: float = 0.90,
+) -> tuple[int, int, int]:
+    """Return (video_kbps, audio_kbps, max_width_or_0) to fit a video within `target_mb` (#16)."""
+    dur = max(1.0, float(duration_sec))
+    mb = max(1.0, float(target_mb))
+    total_kbps = (mb * 8192.0 * max(0.5, min(0.98, float(safety_ratio)))) / dur
+    audio_kbps = 64 if total_kbps < 280.0 else 96
+    video_kbps = max(120, int(total_kbps - audio_kbps))
+    max_width = 0
+    if video_kbps < 320:
+        max_width = 854
+    elif video_kbps < 700:
+        max_width = 1280
+    return video_kbps, audio_kbps, max_width
+
+
+def compress_video_to_target_mb(
+    src_path: str | Path,
+    target_mb: float = 10.0,
+    *,
+    ffmpeg_path: str = "",
+) -> tuple[Path, bool]:
+    """Compress an MP4 video to fit within `target_mb` (e.g. Discord 10MB).
+
+    Returns (output_path, was_compressed). If the source is already <= target_mb, returns (src, False).
+    """
+    import subprocess
+    from .replay_buffer import find_ffmpeg
+
+    src = Path(src_path)
+    if not src.is_file():
+        raise FileNotFoundError(f"動画ファイルが見つかりません: {src}")
+
+    target_bytes = int(max(1.0, float(target_mb)) * 1024 * 1024)
+    if src.stat().st_size <= int(target_bytes * 0.99):
+        return src, False
+
+    ff = find_ffmpeg(ffmpeg_path)
+    if not ff:
+        raise RuntimeError("動画のサイズ収め圧縮には外部 FFmpeg が必要です。")
+
+    dur = probe_video_duration(src)
+    if dur <= 0.0:
+        dur = 10.0
+
+    tag = f"{int(round(target_mb))}mb"
+    out_path = resolve_unique_output_path(
+        save_dir=src.parent,
+        pattern=f"{src.stem}_{tag}",
+        app_name="Compressed",
+        ext="mp4",
+        subfolder_mode="none",
+    )
+
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    for attempt_ratio in (0.90, 0.74):
+        v_kbps, a_kbps, max_w = compute_target_video_bitrate_kbps(dur, target_mb, safety_ratio=attempt_ratio)
+        vf = (
+            f"scale='min({max_w},iw)':-2,scale=trunc(iw/2)*2:trunc(ih/2)*2"
+            if max_w > 0
+            else "scale=trunc(iw/2)*2:trunc(ih/2)*2"
+        )
+        cmd = [
+            ff,
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-i",
+            str(src),
+            "-vf",
+            vf,
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-b:v",
+            f"{v_kbps}k",
+            "-maxrate",
+            f"{int(v_kbps * 1.2)}k",
+            "-bufsize",
+            f"{int(v_kbps * 2.0)}k",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+            "-b:a",
+            f"{a_kbps}k",
+            "-ac",
+            "2",
+            "-movflags",
+            "+faststart",
+            str(out_path),
+        ]
+        res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=flags)
+        if res.returncode != 0 or not out_path.is_file():
+            detail = (res.stderr or "").strip()[:240]
+            raise RuntimeError(f"動画のサイズ圧縮に失敗しました: {detail or 'ffmpeg error'}")
+        if out_path.stat().st_size <= target_bytes:
+            break
+
+    return out_path, True

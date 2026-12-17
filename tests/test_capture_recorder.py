@@ -243,3 +243,40 @@ def test_convert_recording_format_between_mp4_and_gif(tmp_path: Path):
     assert gif_path.exists() and gif_path.suffix == ".gif"
     webp_path = convert_recording_format(gif_path, "webp")
     assert webp_path.exists() and webp_path.suffix == ".webp"
+
+
+def test_compress_video_to_target_mb_bitrate_and_passthrough(tmp_path: Path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    import snipex.replay_buffer as rb
+    from snipex.screen_recorder import compress_video_to_target_mb, compute_target_video_bitrate_kbps
+
+    vk, ak, mw = compute_target_video_bitrate_kbps(10.0, 10.0)
+    assert vk > 5000 and ak == 96 and mw == 0
+
+    vk2, ak2, mw2 = compute_target_video_bitrate_kbps(120.0, 10.0)
+    assert 400 <= vk2 < 700 and mw2 == 1280
+    vk3, ak3, mw3 = compute_target_video_bitrate_kbps(180.0, 10.0)
+    assert vk3 < 320 and mw3 == 854
+
+    small_mp4 = tmp_path / "small.mp4"
+    small_mp4.write_bytes(b"\x00" * 50_000)
+    out_small, compressed = compress_video_to_target_mb(small_mp4, target_mb=10.0)
+    assert out_small == small_mp4 and compressed is False
+
+    big_mp4 = tmp_path / "big.mp4"
+    big_mp4.write_bytes(b"\x00" * (2 * 1024 * 1024))
+    seen_cmd: list[str] = []
+
+    monkeypatch.setattr(rb, "find_ffmpeg", lambda _p="": "ffmpeg.exe")
+    monkeypatch.setattr("snipex.screen_recorder.probe_video_duration", lambda _p: 30.0)
+
+    def fake_run(cmd, **_kw):
+        seen_cmd.extend(cmd)
+        Path(cmd[-1]).write_bytes(b"\x00" * (500 * 1024))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    out_big, compressed2 = compress_video_to_target_mb(big_mp4, target_mb=1.0)
+    assert compressed2 is True and out_big.exists()
+    assert "-b:v" in seen_cmd and "+faststart" in seen_cmd
