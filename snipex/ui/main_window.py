@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
-import io
-import json
 import sys
-import uuid
 import webbrowser
 from pathlib import Path
 
@@ -48,6 +44,7 @@ from .. import APP_NAME, APP_VERSION
 from ..annotations import load_image_for_editor
 from ..capture_engine import capture_region, capture_virtual_screen, detect_target_app_name
 from ..config import ConfigManager
+from ..history_store import CaptureHistoryStore, decode_history_webp
 from ..qr_decoder import decode_qr_codes
 from ..replay_buffer import ReplayBufferManager
 from ..uia_snap import collect_ui_elements
@@ -428,118 +425,26 @@ class LauncherWindow(QMainWindow):
             self.resize(max(self.width(), 510), 420)
 
     @property
-    def _history_dir(self) -> Path:
-        return self.config.path.parent / "history"
+    def _history_store(self) -> CaptureHistoryStore:
+        return CaptureHistoryStore(self.config.path.parent / "history", max_items=20)
 
     def _load_persisted_history(self) -> None:
         """Restore up to 20 recent captures persisted under <config_dir>/history/ (#6)."""
-        hdir = self._history_dir
-        idx_path = hdir / "index.json"
-        if not idx_path.is_file():
-            return
-        try:
-            raw = json.loads(idx_path.read_text(encoding="utf-8"))
-        except Exception:
-            return
-        if not isinstance(raw, list):
-            return
-        loaded: list[dict] = []
-        for item in raw[:20]:
-            if not isinstance(item, dict):
-                continue
-            fname = str(item.get("file", "")).strip()
-            if not fname:
-                continue
-            fpath = hdir / Path(fname).name
-            if not fpath.is_file():
-                continue
-            try:
-                data = fpath.read_bytes()
-                with Image.open(io.BytesIO(data)) as opened:
-                    if opened.mode == "RGBA" and opened.getchannel("A").getextrema()[0] < 255:
-                        img = opened.convert("RGBA")
-                    else:
-                        img = opened.convert("RGB")
-                thumb_img = img.copy()
-                thumb_img.thumbnail((84, 52), Image.Resampling.LANCZOS)
-                loaded.append(
-                    {
-                        "bytes": data,
-                        "file": fpath.name,
-                        "thumb": pil_to_qpixmap(thumb_img),
-                        "app": str(item.get("app", "Capture")),
-                        "size": str(item.get("size", f"{img.width}×{img.height}")),
-                        "time": str(item.get("time", "")),
-                    }
-                )
-            except Exception:
-                continue
-        self._capture_history = loaded
+        self._capture_history = self._history_store.load_entries(pil_to_qpixmap)
         self._refresh_history_ui()
 
     def _save_history_index(self) -> None:
-        """Persist history metadata index and remove orphaned .webp files (#6)."""
-        hdir = self._history_dir
-        try:
-            hdir.mkdir(parents=True, exist_ok=True)
-            keep_files: set[str] = set()
-            meta: list[dict] = []
-            for e in self._capture_history[:20]:
-                fname = str(e.get("file", "")).strip()
-                if fname:
-                    keep_files.add(fname)
-                    meta.append(
-                        {
-                            "file": fname,
-                            "app": e.get("app", "Capture"),
-                            "size": e.get("size", ""),
-                            "time": e.get("time", ""),
-                        }
-                    )
-            tmp = hdir / "index.json.tmp"
-            tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
-            tmp.replace(hdir / "index.json")
-            for p in hdir.glob("*.webp"):
-                if p.name not in keep_files:
-                    try:
-                        p.unlink()
-                    except OSError:
-                        pass
-        except OSError:
-            pass
+        self._history_store.save_index(self._capture_history)
 
     def _record_history(self, img: Image.Image, app_name: str) -> None:
-        thumb_img = img.copy()
-        thumb_img.thumbnail((84, 52), Image.Resampling.LANCZOS)
-        # Store compressed WebP bytes in RAM & persist to disk, preserving RGBA alpha (#6, #30, #36)
-        buf = io.BytesIO()
-        save_img = img.convert("RGBA") if img.mode == "RGBA" else img.convert("RGB")
-        save_img.save(buf, format="WEBP", quality=92, method=2)
-        raw_bytes = buf.getvalue()
-        fname = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.webp"
-        try:
-            self._history_dir.mkdir(parents=True, exist_ok=True)
-            (self._history_dir / fname).write_bytes(raw_bytes)
-        except OSError:
-            fname = ""
-        entry = {
-            "bytes": raw_bytes,
-            "file": fname,
-            "thumb": pil_to_qpixmap(thumb_img),
-            "app": app_name,
-            "size": f"{img.width}×{img.height}",
-            "time": datetime.now().strftime("%H:%M:%S"),
-        }
+        entry = self._history_store.create_entry(img, app_name, pil_to_qpixmap)
         self._capture_history.insert(0, entry)
         del self._capture_history[20:]
         self._save_history_index()
         self._refresh_history_ui()
 
     def _decode_history_image(self, entry: dict) -> Image.Image:
-        with Image.open(io.BytesIO(entry["bytes"])) as opened:
-            if opened.mode == "RGBA" and opened.getchannel("A").getextrema()[0] < 255:
-                return opened.convert("RGBA")
-            return opened.convert("RGB")
+        return decode_history_webp(entry["bytes"])
 
     def _clear_history(self) -> None:
         self._capture_history.clear()
