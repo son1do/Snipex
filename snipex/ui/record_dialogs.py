@@ -42,6 +42,7 @@ from .worker_utils import BackgroundTaskRunner
 
 class _ScrollCaptureWorker(QObject):
     progress = Signal(int, int)
+    preview = Signal(object)  # PIL.Image thumbnail
     finished = Signal(object, str, str)  # (PIL.Image | None, str error, str app_name)
 
     def __init__(
@@ -71,6 +72,7 @@ class _ScrollCaptureWorker(QObject):
                 wheel_clicks=self.wheel_clicks,
                 stop_event=self.stop_event,
                 progress_cb=lambda cur, tot: self.progress.emit(cur, tot),
+                preview_cb=lambda img: self.preview.emit(img),
                 auto_focus=self.auto_focus,
             )
             self.finished.emit(img, "", self.app_name)
@@ -192,7 +194,15 @@ class _ReplaySaveWorker(QObject):
 
 
 class _ScrollProgressDialog(QDialog):
-    def __init__(self, stop_cb, title: str = "スクロール撮影中...", stop_label: str = "ここで終了して結合する", parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        stop_cb,
+        title: str = "スクロール撮影中...",
+        stop_label: str = "ここで終了して結合する",
+        parent: QWidget | None = None,
+        *,
+        show_preview: bool = False,
+    ) -> None:
         super().__init__(
             parent,
             Qt.WindowType.WindowStaysOnTopHint
@@ -202,16 +212,35 @@ class _ScrollProgressDialog(QDialog):
         self._stop_cb = stop_cb
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         self.setWindowTitle(title)
-        self.setFixedSize(308, 108)
+        self.setFixedSize(308, 208 if show_preview else 108)
         lay = QVBoxLayout(self)
+        lay.setSpacing(6)
         self.lbl = QLabel(f"{title} (準備中)")
         lay.addWidget(self.lbl)
+        self.preview_lbl: QLabel | None = None
+        if show_preview:
+            self.preview_lbl = QLabel("最新ページを待機中...")
+            self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            self.preview_lbl.setFixedHeight(92)
+            self.preview_lbl.setStyleSheet(
+                "background-color: rgba(15, 23, 42, 180); border: 1px solid rgba(148, 163, 184, 70); "
+                "border-radius: 6px; font-size: 11px; color: #94a3b8;"
+            )
+            lay.addWidget(self.preview_lbl)
         self.btn_stop = QPushButton(stop_label)
         self.btn_stop.setObjectName("dangerBtn")
         self.btn_stop.clicked.connect(self._on_stop_clicked)
         lay.addWidget(self.btn_stop)
         enable_clear_window(self, mode="acrylic")
         fade_in_dialog(self)
+
+    def update_preview(self, pil_img) -> None:
+        if self.preview_lbl is None or pil_img is None or not shiboken6.isValid(self.preview_lbl):
+            return
+        pm = pil_to_qpixmap(pil_img).scaled(
+            276, 86, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation
+        )
+        self.preview_lbl.setPixmap(pm)
 
     def _on_stop_clicked(self) -> None:
         self.btn_stop.setEnabled(False)

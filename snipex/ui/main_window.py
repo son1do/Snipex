@@ -1102,12 +1102,13 @@ class LauncherWindow(QMainWindow):
             auto_focus=bool(self.config.get("scroll_auto_focus", True)),
         )
 
-        self._scroll_dialog = _ScrollProgressDialog(worker.stop_event.set)
+        self._scroll_dialog = _ScrollProgressDialog(worker.stop_event.set, show_preview=True)
         scr = QApplication.primaryScreen().availableGeometry()
         self._scroll_dialog.move(scr.right() - 320, scr.top() + 24)
         self._scroll_dialog.show()
 
         BackgroundTaskRunner.connect_queued(worker.progress, self._scroll_dialog.update_progress)
+        BackgroundTaskRunner.connect_queued(worker.preview, self._scroll_dialog.update_preview)
         BackgroundTaskRunner.connect_queued(worker.finished, self._on_scroll_finished)
         self._scroll_runner.start(worker)
 

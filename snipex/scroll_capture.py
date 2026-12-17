@@ -140,12 +140,23 @@ def run_scroll_capture(
     wheel_clicks: int = -5,
     stop_event: threading.Event | None = None,
     progress_cb: Callable[[int, int], None] | None = None,
+    preview_cb: Callable[[Image.Image], None] | None = None,
     initial_delay_ms: int = 150,
     auto_focus: bool = True,
 ) -> Image.Image:
     """Automatically scroll inside `region` and stitch frames into a tall image."""
     if initial_delay_ms > 0:
         time.sleep(initial_delay_ms / 1000.0)
+
+    def _emit_thumb(img: Image.Image) -> None:
+        if not preview_cb:
+            return
+        try:
+            thumb = img.copy()
+            thumb.thumbnail((280, 96), Image.Resampling.BILINEAR)
+            preview_cb(thumb)
+        except Exception:
+            pass
 
     frames: list[Image.Image] = []
     cx = region.x + region.w // 2
@@ -159,6 +170,7 @@ def run_scroll_capture(
     frames.append(first)
     if progress_cb:
         progress_cb(1, max_pages)
+    _emit_thumb(first)
 
     consecutive_same = 0
     for page in range(2, max_pages + 1):
@@ -180,5 +192,6 @@ def run_scroll_capture(
         frames.append(frame)
         if progress_cb:
             progress_cb(len(frames), max_pages)
+        _emit_thumb(frame)
 
     return stitch_vertical_images(frames)
