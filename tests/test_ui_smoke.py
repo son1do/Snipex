@@ -60,6 +60,43 @@ def test_editor_window_offscreen_smoke_and_inspector_fit(tmp_path: Path):
     ed.resize(900, 600)
     app.processEvents()
     assert ed.width() == 900 and ed.height() == 600
+
+    # Verify frameless edge grip drag actually resizes EditorWindow
+    from PySide6.QtCore import QEvent, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+
+    br = ed._resize_helper._handles["br"]
+    p0 = QPointF(float(ed.x() + 900), float(ed.y() + 600))
+    p1 = QPointF(float(ed.x() + 1040), float(ed.y() + 680))
+    ev_press = QMouseEvent(
+        QEvent.Type.MouseButtonPress,
+        QPointF(4.0, 4.0),
+        p0,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    ev_move = QMouseEvent(
+        QEvent.Type.MouseMove,
+        QPointF(4.0, 4.0),
+        p1,
+        Qt.MouseButton.NoButton,
+        Qt.MouseButton.LeftButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    ev_rel = QMouseEvent(
+        QEvent.Type.MouseButtonRelease,
+        QPointF(4.0, 4.0),
+        p1,
+        Qt.MouseButton.LeftButton,
+        Qt.MouseButton.NoButton,
+        Qt.KeyboardModifier.NoModifier,
+    )
+    br.mousePressEvent(ev_press)
+    br.mouseMoveEvent(ev_move)
+    br.mouseReleaseEvent(ev_rel)
+    app.processEvents()
+    assert ed.width() == 1040 and ed.height() == 680
     left_w = ed.left_inspector.widget().minimumSizeHint().width()
     left_vp_w = ed.left_inspector.viewport().width()
     assert left_w <= left_vp_w + 16

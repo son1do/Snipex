@@ -215,7 +215,7 @@ class EditorWindow(QMainWindow):
         self._restore_window_geometry(image)
         self._build_ui()
         self._drop_overlay = DropZoneOverlay(self, "ここに画像ファイルをドロップして開く")
-        self._resize_helper = FramelessResizeHelper(self, edge_thickness=6, corner_size=14)
+        self._resize_helper = FramelessResizeHelper(self, edge_thickness=8, corner_size=16)
         self._bind_shortcuts()
         self._update_status()
         enable_clear_window(self, mode="acrylic")

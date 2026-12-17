@@ -46,45 +46,11 @@ def handle_frameless_resize_native_event(
     message,
     border: int = 7,
 ) -> tuple[bool, int]:
-    """Handle Win32 WM_NCHITTEST on frameless windows to enable native edge/corner resizing."""
-    if widget.isMaximized() or event_type not in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
-        return False, 0
-    try:
-        msg = _WIN_MSG.from_address(int(message))
-        if msg.message != WM_NCHITTEST:
-            return False, 0
+    """Deprecated native WM_NCHITTEST hook: keep returning False so FramelessResizeHelper handles all edges reliably.
 
-        # Extract signed 16-bit screen coordinates from lParam
-        x = ctypes.c_short(msg.lParam & 0xFFFF).value
-        y = ctypes.c_short((msg.lParam >> 16) & 0xFFFF).value
-
-        rect = wintypes.RECT()
-        if not ctypes.windll.user32.GetWindowRect(msg.hwnd, ctypes.byref(rect)):
-            return False, 0
-
-        left = x < rect.left + border
-        right = x >= rect.right - border
-        top = y < rect.top + border
-        bottom = y >= rect.bottom - border
-
-        if top and left:
-            return True, HTTOPLEFT
-        if top and right:
-            return True, HTTOPRIGHT
-        if bottom and left:
-            return True, HTBOTTOMLEFT
-        if bottom and right:
-            return True, HTBOTTOMRIGHT
-        if left:
-            return True, HTLEFT
-        if right:
-            return True, HTRIGHT
-        if top:
-            return True, HTTOP
-        if bottom:
-            return True, HTBOTTOM
-    except Exception:
-        pass
+    On Windows frameless translucent windows without WS_THICKFRAME, returning HTLEFT/HTRIGHT
+    from WM_NCHITTEST steals mouse events from Qt child grips without starting OS resize.
+    """
     return False, 0
 
 
@@ -283,17 +249,13 @@ class _ResizeEdgeHandle(QWidget):
         self._start_global: QPointF | None = None
         self._start_geom: QRect | None = None
         self.setCursor(cursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
-        self.setStyleSheet("background: transparent;")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        # alpha=1 ensures Windows layered/translucent windows register mouse hits along edges
+        self.setStyleSheet("background-color: rgba(0, 0, 0, 1); border: none;")
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton or self._win.isMaximized():
             return
-        handle = self._win.windowHandle()
-        if handle is not None and handle.startSystemResize(self._edges):
-            event.accept()
-            return
-        # Manual fallback if platform window handle rejects startSystemResize
         self._dragging = True
         self._start_global = event.globalPosition()
         self._start_geom = QRect(self._win.geometry())
