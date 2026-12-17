@@ -749,6 +749,14 @@ class LauncherWindow(QMainWindow):
                     2200,
                 )
             return
+        open_editors = [
+            ed for ed in list(self._editors)
+            if shiboken6.isValid(ed) and ed.isVisible()
+        ]
+        if open_editors:
+            event.ignore()
+            self.hide()
+            return
         if self.quit_app():
             event.accept()
         else:
@@ -1617,3 +1625,14 @@ class LauncherWindow(QMainWindow):
             self._editors.remove(ed)
         except ValueError:
             pass
+        if (
+            shiboken6.isValid(self)
+            and not self.isVisible()
+            and not self._replay_manager.is_running
+        ):
+            remaining = [
+                w for w in list(self._editors)
+                if shiboken6.isValid(w) and w.isVisible()
+            ]
+            if not remaining:
+                QTimer.singleShot(0, self.quit_app)

@@ -290,7 +290,8 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     arrow_line_row.setSpacing(4)
     editor.arrow_style_combo = QComboBox()
     editor.arrow_style_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-    editor.arrow_style_combo.setMinimumContentsLength(4)
+    editor.arrow_style_combo.setMinimumContentsLength(2)
+    editor.arrow_style_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
     editor.arrow_style_combo.setFixedHeight(25)
     editor.arrow_style_combo.setToolTip("矢印の形状（通常 / 両端 / 曲線）")
     for albl, aval in (("矢印:通常", "single"), ("矢印:両端", "double"), ("矢印:曲線", "curve")):
@@ -299,7 +300,8 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
 
     editor.line_style_combo = QComboBox()
     editor.line_style_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-    editor.line_style_combo.setMinimumContentsLength(4)
+    editor.line_style_combo.setMinimumContentsLength(2)
+    editor.line_style_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
     editor.line_style_combo.setFixedHeight(25)
     editor.line_style_combo.setToolTip("線種（実線 / 破線 — 矢印・枠線・楕円）")
     for llbl, lval in (("線種:実線", "solid"), ("線種:破線", "dashed")):
@@ -315,7 +317,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         c_stroke, "不透明度: 100%", 15, 100, int(round(editor.item_opacity * 100)),
         editor._on_item_opacity_preview, editor._commit_item_opacity_change, unit="%",
     )
-    editor.item_shadow_chk = QCheckBox("注釈にドロップシャドウ（影）を付ける")
+    editor.item_shadow_chk = QCheckBox("ドロップシャドウ（影）を付ける")
     editor.item_shadow_chk.setChecked(editor.item_shadow)
     editor.item_shadow_chk.toggled.connect(editor._on_item_shadow_toggled)
     c_stroke.addWidget(editor.item_shadow_chk)
@@ -437,7 +439,8 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     sp_row.setSpacing(4)
     editor.style_preset_combo = QComboBox()
     editor.style_preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-    editor.style_preset_combo.setMinimumContentsLength(4)
+    editor.style_preset_combo.setMinimumContentsLength(2)
+    editor.style_preset_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
     editor.style_preset_combo.setFixedHeight(26)
     editor._reload_style_presets()
 
@@ -645,13 +648,13 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     # 8-band HSL Color Mixer card (#1)
     c_hsl = _card(tab_photo, "HSL カラー別調整（8色）", key="hsl_mixer")
     hsl_btn_row = QHBoxLayout()
-    hsl_btn_row.setSpacing(3)
+    hsl_btn_row.setSpacing(2)
     editor._hsl_band_buttons = {}
     editor._active_hsl_band = "red"
     for bkey, blbl, _deg, bhex in HSL_BANDS:
         hb = QPushButton("")
         hb.setCheckable(True)
-        hb.setFixedSize(22, 20)
+        hb.setFixedSize(20, 20)
         hb.setToolTip(f"{blbl} ({bkey}) の色相・彩度・輝度を調整")
         hb.setStyleSheet(
             f"QPushButton {{ background-color: {bhex}; border: 1.5px solid rgba(255,255,255,70); border-radius: 6px; padding: 0; }}"
@@ -663,7 +666,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     hsl_btn_row.addStretch()
     btn_hsl_rst = QPushButton("戻す")
     btn_hsl_rst.setObjectName("compactBtn")
-    btn_hsl_rst.setFixedSize(40, 20)
+    btn_hsl_rst.setFixedSize(36, 20)
     btn_hsl_rst.setToolTip("選択中の色域の HSL 調整を 0 にリセット")
     btn_hsl_rst.clicked.connect(editor._reset_active_hsl_band)
     hsl_btn_row.addWidget(btn_hsl_rst)
@@ -879,7 +882,8 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
 
     editor.frame_aspect_combo = QComboBox()
     editor.frame_aspect_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
-    editor.frame_aspect_combo.setMinimumContentsLength(4)
+    editor.frame_aspect_combo.setMinimumContentsLength(2)
+    editor.frame_aspect_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
     editor.frame_aspect_combo.setFixedHeight(25)
     for albl, aval in (("比率:自動", "auto"), ("16:9", "16:9"), ("4:3", "4:3"), ("1:1", "1:1")):
         editor.frame_aspect_combo.addItem(albl, aval)
@@ -1122,6 +1126,8 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     c_ocr.addWidget(editor.btn_auto_redact)
 
     editor.btn_face_redact = QPushButton("顔自動モザイク (OpenCV)")
+    editor.btn_face_redact.setObjectName("compactBtn")
+    editor.btn_face_redact.setMinimumWidth(0)
     editor.btn_face_redact.setIcon(svg_icon("mosaic"))
     editor.btn_face_redact.setToolTip("写真内の顔をオフライン自動検出し、現在のマスク方式・強度で一括モザイク（Undo対応）")
     editor.btn_face_redact.clicked.connect(editor.run_auto_face_redact)

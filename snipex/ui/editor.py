@@ -987,6 +987,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             btn_sel = QPushButton(label_txt)
             btn_sel.setObjectName("compactBtn")
             btn_sel.setMinimumWidth(0)
+            btn_sel.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
             btn_sel.setFixedHeight(22)
             btn_sel.setCheckable(True)
             btn_sel.setChecked(idx == self.selected_item_idx)
@@ -1232,7 +1233,6 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             "dehaze": (self.photo_deh_lbl, self.photo_deh_slider, "かすみ除去", "", 0.01),
             "bloom": (self.photo_blm_lbl, self.photo_blm_slider, "ブルーム", "%", 0.01),
             "denoise": (self.photo_denoise_lbl, self.photo_denoise_slider, "ノイズ除去", "%", 0.01),
-            "free_angle": (self.photo_ang_lbl, self.photo_ang_slider, "傾き", "°", 1.0),
             "color_pop_tolerance": (self.color_pop_tol_lbl, self.color_pop_tol_slider, "許容幅", "", 1.0),
         }
         lbl, sl, prefix, unit, scale = spec[field_name]
@@ -2425,7 +2425,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             radius=self.retouch_radius,
             strength=self.retouch_strength,
         )
-        self.doc.apply_ai_background_removal(updated, label="クローンスタンプ")
+        self.doc.apply_ai_background_removal(updated, label="クローンスタンプ", reset_alpha_fx=False)
         self._refresh_canvas()
 
     def commit_retouch_stroke(self, points: list[tuple[int, int]]) -> None:
@@ -2446,7 +2446,11 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             radius=self.retouch_radius,
             strength=self.retouch_strength,
         )
-        self.doc.apply_ai_background_removal(updated, label=mode_labels.get(self.retouch_mode, "部分レタッチ"))
+        self.doc.apply_ai_background_removal(
+            updated,
+            label=mode_labels.get(self.retouch_mode, "部分レタッチ"),
+            reset_alpha_fx=False,
+        )
         self._refresh_canvas()
 
     def commit_freehand_action(self, points: list[tuple[int, int]]) -> None:
@@ -2531,10 +2535,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
         new_w, new_h, resampling = dlg.selected_result()
-        if new_w == base.width and new_h == base.height:
+        if not self.doc.resize_base_image(new_w, new_h, resampling):
             return
-        resized = base.resize((new_w, new_h), resampling)
-        self.doc.apply_ai_background_removal(resized, label=f"リサイズ ({new_w}×{new_h})")
         self._refresh_canvas()
         self._toast(f"サイズを変更しました: {new_w}×{new_h} px（Undo可）")
 
@@ -2543,8 +2545,12 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         if not pts:
             self.cancel_perspective_correction()
             return
-        warped = apply_perspective_correction(self.doc.active_base_image, pts)
-        self.doc.apply_ai_background_removal(warped, label="台形/パース補正")
+        try:
+            warped = apply_perspective_correction(self.doc.active_base_image, pts)
+        except ValueError as exc:
+            self._toast(str(exc))
+            return
+        self.doc.apply_ai_background_removal(warped, label="台形/パース補正", reset_alpha_fx=False)
         self.select_tool("select")
         self._refresh_canvas()
         self._toast(f"台形/パース補正を適用しました ({warped.width}×{warped.height} px・Undo可)")

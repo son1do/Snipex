@@ -457,6 +457,36 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     rdlg.close()
     rdlg.deleteLater()
 
+    # Left & right inspector tabs fit within viewport width without horizontal overflow (#31)
+    from PySide6.QtWidgets import QScrollArea
+    for sc in ed.findChildren(QScrollArea):
+        w = sc.widget()
+        if w is not None and w is not ed.canvas and sc.viewport().width() >= 260:
+            assert w.minimumSizeHint().width() <= sc.viewport().width()
+
     ed.close()
     ed.deleteLater()
     app.processEvents()
+
+
+def test_launcher_close_hides_when_editor_open(tmp_path: Path):
+    app = _ensure_qapp()
+    cfg = ConfigManager(config_path=tmp_path / "cfg.json")
+    cfg.set("confirm_unsaved_close", False)
+    win = LauncherWindow(cfg)
+    win.show()
+    app.processEvents()
+
+    win._open_editor(Image.new("RGB", (120, 80), (20, 30, 40)), "OpenView")
+    app.processEvents()
+    assert len(win._editors) == 1
+
+    # Closing launcher while an editor window is visible hides launcher without quitting (#29)
+    win.close()
+    app.processEvents()
+    assert win.isVisible() is False
+    assert win._editors[0].isVisible() is True
+
+    win._editors[0].close()
+    app.processEvents()
+    _cleanup_launcher(win, app)
