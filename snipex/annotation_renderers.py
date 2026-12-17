@@ -1,10 +1,11 @@
 from __future__ import annotations
 
+import io
 import math
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from .privacy_redact import apply_redaction
 from .win32_utils import Rect
@@ -46,24 +47,179 @@ def measure_text_bounds(x0: int, y0: int, text: str, font_size: int, bold: bool)
     return Rect(x0, y0, tw, th)
 
 
+def _draw_arrowhead(
+    draw: ImageDraw.ImageDraw,
+    tip: tuple[int, int],
+    angle: float,
+    color: tuple[int, int, int],
+    width: int,
+) -> None:
+    head_len = max(14, width * 4)
+    a1 = angle + math.radians(152)
+    a2 = angle - math.radians(152)
+    pt_a = (int(tip[0] + head_len * math.cos(a1)), int(tip[1] + head_len * math.sin(a1)))
+    pt_b = (int(tip[0] + head_len * math.cos(a2)), int(tip[1] + head_len * math.sin(a2)))
+    draw.polygon([tip, pt_a, pt_b], fill=color)
+
+
+def _draw_dashed_polyline(
+    draw: ImageDraw.ImageDraw,
+    pts: list[tuple[float, float]],
+    color: tuple[int, int, int],
+    width: int,
+) -> None:
+    dash_len = max(10.0, width * 3.2)
+    gap_len = max(6.0, width * 2.0)
+    cycle = dash_len + gap_len
+    acc = 0.0
+    for i in range(len(pts) - 1):
+        x0, y0 = pts[i]
+        x1, y1 = pts[i + 1]
+        seg_len = math.hypot(x1 - x0, y1 - y0)
+        if seg_len < 1e-3:
+            continue
+        pos = 0.0
+        while pos < seg_len:
+            phase = acc % cycle
+            if phase < dash_len:
+                step = min(dash_len - phase, seg_len - pos)
+                t0 = pos / seg_len
+                t1 = (pos + step) / seg_len
+                draw.line(
+                    [(x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0), (x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1)],
+                    fill=color,
+                    width=width,
+                )
+            else:
+                step = min(cycle - phase, seg_len - pos)
+            pos += step
+            acc += step
+
+
 def draw_arrow_pil(
     img: Image.Image,
     p0: tuple[int, int],
     p1: tuple[int, int],
     color: tuple[int, int, int],
     width: int = 4,
+    arrow_style: str = "single",
+    line_style: str = "solid",
 ) -> Image.Image:
     out = img.copy()
     draw = ImageDraw.Draw(out)
-    draw.line([p0, p1], fill=color, width=width)
+
+    if arrow_style == "curve":
+        dx = p1[0] - p0[0]
+        dy = p1[1] - p0[1]
+        dist = math.hypot(dx, dy)
+        mx = (p0[0] + p1[0]) / 2.0
+        my = (p0[1] + p1[1]) / 2.0
+        if dist >= 4.0:
+            nx, ny = -dy / dist, dx / dist
+            bend = min(140.0, dist * 0.24)
+            cx, cy = mx + nx * bend, my + ny * bend
+        else:
+            cx, cy = mx, my
+        steps = 28
+        pts: list[tuple[float, float]] = []
+        for i in range(steps + 1):
+            t = i / steps
+            u = 1.0 - t
+            qx = u * u * p0[0] + 2 * u * t * cx + t * t * p1[0]
+            qy = u * u * p0[1] + 2 * u * t * cy + t * t * p1[1]
+            pts.append((qx, qy))
+        if line_style == "dashed":
+            _draw_dashed_polyline(draw, pts, color, width)
+        else:
+            draw.line([(int(x), int(y)) for x, y in pts], fill=color, width=width, joint="curve")
+        end_angle = math.atan2(p1[1] - cy, p1[0] - cx)
+        _draw_arrowhead(draw, p1, end_angle, color, width)
+        return out
+
+    if line_style == "dashed":
+        _draw_dashed_polyline(draw, [(float(p0[0]), float(p0[1])), (float(p1[0]), float(p1[1]))], color, width)
+    else:
+        draw.line([p0, p1], fill=color, width=width)
+
     angle = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
-    head_len = max(14, width * 4)
-    a1 = angle + math.radians(152)
-    a2 = angle - math.radians(152)
-    pt_a = (int(p1[0] + head_len * math.cos(a1)), int(p1[1] + head_len * math.sin(a1)))
-    pt_b = (int(p1[0] + head_len * math.cos(a2)), int(p1[1] + head_len * math.sin(a2)))
-    draw.polygon([p1, pt_a, pt_b], fill=color)
+    _draw_arrowhead(draw, p1, angle, color, width)
+    if arrow_style == "double":
+        _draw_arrowhead(draw, p0, angle + math.pi, color, width)
     return out
+
+
+def draw_dashed_rect_pil(
+    img: Image.Image,
+    rect: Rect,
+    color: tuple[int, int, int],
+    width: int = 4,
+) -> Image.Image:
+    out = img.copy()
+    draw = ImageDraw.Draw(out)
+    x0, y0, x1, y1 = float(rect.x), float(rect.y), float(rect.right), float(rect.bottom)
+    _draw_dashed_polyline(draw, [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], color, width)
+    return out
+
+
+def draw_dashed_ellipse_pil(
+    img: Image.Image,
+    rect: Rect,
+    color: tuple[int, int, int],
+    width: int = 4,
+) -> Image.Image:
+    out = img.copy()
+    draw = ImageDraw.Draw(out)
+    cx = rect.x + rect.w / 2.0
+    cy = rect.y + rect.h / 2.0
+    rx = max(2.0, rect.w / 2.0)
+    ry = max(2.0, rect.h / 2.0)
+    steps = max(36, int(min(180, (rx + ry) * 0.6)))
+    pts = [
+        (cx + rx * math.cos(2 * math.pi * i / steps), cy + ry * math.sin(2 * math.pi * i / steps))
+        for i in range(steps + 1)
+    ]
+    _draw_dashed_polyline(draw, pts, color, width)
+    return out
+
+
+def apply_focus_blur_pil(
+    img: Image.Image,
+    focus_rects: list[Rect],
+    radius: int = 12,
+) -> Image.Image:
+    """Portrait-style selective focus: keep ellipses sharp and softly blur the surroundings (#7)."""
+    if not focus_rects:
+        return img
+    r = max(3, min(32, int(radius)))
+    blurred = img.filter(ImageFilter.GaussianBlur(radius=r))
+    mask = Image.new("L", img.size, 0)
+    mdraw = ImageDraw.Draw(mask)
+    for rect in focus_rects:
+        mdraw.ellipse((rect.x, rect.y, rect.right, rect.bottom), fill=255)
+    feather = max(8, min(36, int(min(img.width, img.height) * 0.04)))
+    mask = mask.filter(ImageFilter.GaussianBlur(radius=feather))
+    return Image.composite(img, blurred, mask)
+
+
+def draw_image_stamp_pil(
+    img: Image.Image,
+    rect: Rect,
+    stamp_bytes: bytes,
+) -> Image.Image:
+    """Composite a PNG/RGB image stamp onto `img` inside `rect` preserving alpha (#11)."""
+    if not stamp_bytes or rect.w < 4 or rect.h < 4:
+        return img
+    try:
+        stamp = Image.open(io.BytesIO(stamp_bytes)).convert("RGBA")
+    except Exception:
+        return img
+    stamp = stamp.resize((rect.w, rect.h), Image.Resampling.LANCZOS)
+    has_alpha = img.mode == "RGBA"
+    base = img.convert("RGBA")
+    layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    layer.paste(stamp, (rect.x, rect.y), stamp)
+    merged = Image.alpha_composite(base, layer)
+    return merged if has_alpha else merged.convert("RGB")
 
 
 def draw_plain_text_pil(

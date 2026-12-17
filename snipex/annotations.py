@@ -8,10 +8,14 @@ from dataclasses import dataclass, field
 from PIL import Image, ImageDraw
 
 from .annotation_renderers import (
+    apply_focus_blur_pil,
     detect_solid_margin_crop,
     draw_arrow_pil,
     draw_callout_pil,
+    draw_dashed_ellipse_pil,
+    draw_dashed_rect_pil,
     draw_freehand_pil,
+    draw_image_stamp_pil,
     draw_mosaic_brush_pil,
     draw_plain_text_pil,
     draw_watermark_pil,
@@ -61,6 +65,9 @@ class AnnotationItem:
     intensity: int = 12  # block_size for mosaic / radius for blur
     brush_mode: str = "mosaic"  # "mosaic" | "blur" | "black" (for mosaic_brush)
     tail_dir: str = "bl"  # "bl" | "br" | "tl" | "tr" (for callout)
+    arrow_style: str = "single"  # "single" | "double" | "curve" (for arrow)
+    line_style: str = "solid"  # "solid" | "dashed" (for arrow / rect / ellipse)
+    stamp_bytes: bytes = b""  # PNG bytes for image_stamp
     points: list[tuple[int, int]] = field(default_factory=list)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
@@ -457,6 +464,8 @@ class AnnotationDocument:
         outline: bool | None = None,
         brush_mode: str | None = None,
         tail_dir: str | None = None,
+        arrow_style: str | None = None,
+        line_style: str | None = None,
     ) -> bool:
         if not (0 <= index < len(self.items)):
             return False
@@ -485,8 +494,14 @@ class AnnotationDocument:
         if tail_dir is not None and tail_dir != cur.tail_dir:
             it.tail_dir = str(tail_dir)
             changed = True
+        if arrow_style is not None and arrow_style != cur.arrow_style:
+            it.arrow_style = str(arrow_style)
+            changed = True
+        if line_style is not None and line_style != cur.line_style:
+            it.line_style = str(line_style)
+            changed = True
         if changed:
-            self._push_state(nxt)
+            self._push_state(nxt, "スタイル変更")
         return changed
 
     def update_item_text(self, index: int, text: str) -> None:
@@ -924,6 +939,12 @@ class AnnotationDocument:
             elif item.kind == "mosaic_brush" and item.points:
                 out = draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
 
+        # 1.5 Portrait-style selective focus blur (#7)
+        focus_items = [item for item in self.items if item.kind == "focus_blur"]
+        if focus_items:
+            avg_rad = int(round(sum(i.intensity for i in focus_items) / len(focus_items)))
+            out = apply_focus_blur_pil(out, [i.bounds() for i in focus_items], radius=avg_rad)
+
         # 2. Spotlights combined
         spotlights = [item.bounds() for item in self.items if item.kind == "spotlight"]
         if spotlights:
@@ -934,21 +955,37 @@ class AnnotationDocument:
             if item.kind == "highlighter" and item.points:
                 out = draw_freehand_pil(out, item.points, hex_to_rgb(item.color), item.width, translucent=True)
 
-        # 4. Vector drawings (rects, ellipses, callouts, arrows, pens, text)
+        # 4. Vector drawings & image stamps
         for item in self.items:
             rgb = hex_to_rgb(item.color)
-            if item.kind == "pen" and item.points:
+            if item.kind == "image_stamp" and item.stamp_bytes:
+                out = draw_image_stamp_pil(out, item.bounds(), item.stamp_bytes)
+            elif item.kind == "pen" and item.points:
                 out = draw_freehand_pil(out, item.points, rgb, item.width, translucent=False)
             elif item.kind == "arrow":
-                out = draw_arrow_pil(out, (item.x0, item.y0), (item.x1, item.y1), rgb, width=item.width)
+                out = draw_arrow_pil(
+                    out,
+                    (item.x0, item.y0),
+                    (item.x1, item.y1),
+                    rgb,
+                    width=item.width,
+                    arrow_style=item.arrow_style,
+                    line_style=item.line_style,
+                )
             elif item.kind == "rect":
                 b = item.bounds()
-                draw = ImageDraw.Draw(out)
-                draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
+                if item.line_style == "dashed":
+                    out = draw_dashed_rect_pil(out, b, rgb, width=item.width)
+                else:
+                    draw = ImageDraw.Draw(out)
+                    draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
             elif item.kind == "ellipse":
                 b = item.bounds()
-                draw = ImageDraw.Draw(out)
-                draw.ellipse((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
+                if item.line_style == "dashed":
+                    out = draw_dashed_ellipse_pil(out, b, rgb, width=item.width)
+                else:
+                    draw = ImageDraw.Draw(out)
+                    draw.ellipse((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
             elif item.kind == "callout":
                 out = draw_callout_pil(
                     out,
