@@ -259,6 +259,10 @@ def apply_photo_adjustments(
     tint: float = 0.0,
     highlights: float = 0.0,
     shadows: float = 0.0,
+    vibrance: float = 0.0,
+    clarity: float = 0.0,
+    dehaze: float = 0.0,
+    bloom: float = 0.0,
     vignette: float = 0.0,
     grain: float = 0.0,
     fade: float = 0.0,
@@ -266,12 +270,16 @@ def apply_photo_adjustments(
     color_pop_hex: str = "#FF3B30",
     color_pop_tolerance: float = 38.0,
 ) -> Image.Image:
-    """Non-destructive NumPy-accelerated photo grading (WB, tone, vignette, grain, fade, color splash)."""
+    """Non-destructive NumPy-accelerated photo grading (WB, tone, vibrance, clarity, dehaze, bloom, vignette, grain, fade, color splash)."""
     has_op = (
         abs(temperature) > 0.005
         or abs(tint) > 0.005
         or abs(highlights) > 0.005
         or abs(shadows) > 0.005
+        or abs(vibrance) > 0.005
+        or abs(clarity) > 0.005
+        or abs(dehaze) > 0.005
+        or bloom > 0.005
         or vignette > 0.005
         or grain > 0.005
         or fade > 0.005
@@ -306,6 +314,54 @@ def apply_photo_adjustments(
             sh_w = np.clip((0.55 - luma) / 0.55, 0.0, 1.0) ** 1.6
             delta += sh_w * max(-1.0, min(1.0, float(shadows))) * 0.38
         arr = np.clip(arr + delta[..., None], 0.0, 1.0)
+
+    # 2b. Dehaze (-1..1): clear atmospheric haze or add dreamy mist
+    if abs(dehaze) > 0.005:
+        dh = max(-1.0, min(1.0, float(dehaze)))
+        if dh > 0:
+            black_floor = dh * 0.14
+            arr = np.clip((arr - black_floor) / max(0.35, 1.0 - black_floor), 0.0, 1.0)
+            arr = np.clip(0.5 + (arr - 0.5) * (1.0 + dh * 0.28), 0.0, 1.0)
+            gray_dh = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2])[..., None]
+            arr = np.clip(gray_dh + (arr - gray_dh) * (1.0 + dh * 0.22), 0.0, 1.0)
+        else:
+            mist = (-dh) * 0.26
+            arr = np.clip(arr * (1.0 - mist) + 0.88 * mist, 0.0, 1.0)
+
+    # 2c. Vibrance (-1..1): boost muted colors while protecting already saturated tones
+    if abs(vibrance) > 0.005:
+        vb = max(-1.0, min(1.0, float(vibrance)))
+        max_c = np.max(arr, axis=-1)
+        min_c = np.min(arr, axis=-1)
+        sat = max_c - min_c
+        gray_vb = (0.299 * arr[..., 0] + 0.587 * arr[..., 1] + 0.114 * arr[..., 2])[..., None]
+        if vb > 0:
+            factor = 1.0 + vb * 0.9 * (1.0 - sat)[..., None]
+        else:
+            factor = 1.0 + vb * 0.75 * (0.4 + 0.6 * sat)[..., None]
+        arr = np.clip(gray_vb + (arr - gray_vb) * factor, 0.0, 1.0)
+
+    # 2d. Clarity (-1..1): local midtone contrast via wide-radius unsharp mask
+    if abs(clarity) > 0.005:
+        import cv2
+
+        cl = max(-1.0, min(1.0, float(clarity)))
+        sigma = max(4.0, min(28.0, min(arr.shape[0], arr.shape[1]) * 0.025))
+        blurred = cv2.GaussianBlur(arr, (0, 0), sigmaX=sigma, sigmaY=sigma)
+        arr = np.clip(arr + (arr - blurred) * (cl * 0.55), 0.0, 1.0)
+
+    # 2e. Soft Bloom / Halation Glow (0..1): screen-blend blurred highlights
+    if bloom > 0.005:
+        import cv2
+
+        bl = max(0.0, min(1.0, float(bloom)))
+        luma_bl = 0.2126 * arr[..., 0] + 0.7152 * arr[..., 1] + 0.0722 * arr[..., 2]
+        hi_mask = np.clip((luma_bl - 0.58) / 0.42, 0.0, 1.0) ** 1.5
+        hi_only = arr * hi_mask[..., None]
+        sigma_b = max(6.0, min(36.0, min(arr.shape[0], arr.shape[1]) * 0.032))
+        glow = cv2.GaussianBlur(hi_only, (0, 0), sigmaX=sigma_b, sigmaY=sigma_b)
+        glow_scaled = np.clip(glow * (bl * 1.15), 0.0, 1.0)
+        arr = np.clip(1.0 - (1.0 - arr) * (1.0 - glow_scaled), 0.0, 1.0)
 
     # 3. Color Pop (Color Splash): keep target hue/color, desaturate the rest smoothly
     if color_pop_enabled:

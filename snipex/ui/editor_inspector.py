@@ -507,6 +507,26 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         lambda v: editor._on_photo_slider_preview("shadows", v),
         lambda: editor._commit_photo_slider("shadows"),
     )
+    editor.photo_vib_lbl, editor.photo_vib_slider = _make_slider_row(
+        c_photo, "自然な彩度: 0", -100, 100, 0,
+        lambda v: editor._on_photo_slider_preview("vibrance", v),
+        lambda: editor._commit_photo_slider("vibrance"),
+    )
+    editor.photo_cla_lbl, editor.photo_cla_slider = _make_slider_row(
+        c_photo, "明瞭度: 0", -100, 100, 0,
+        lambda v: editor._on_photo_slider_preview("clarity", v),
+        lambda: editor._commit_photo_slider("clarity"),
+    )
+    editor.photo_deh_lbl, editor.photo_deh_slider = _make_slider_row(
+        c_photo, "かすみ除去: 0", -100, 100, 0,
+        lambda v: editor._on_photo_slider_preview("dehaze", v),
+        lambda: editor._commit_photo_slider("dehaze"),
+    )
+    editor.photo_blm_lbl, editor.photo_blm_slider = _make_slider_row(
+        c_photo, "ブルーム: 0%", 0, 100, 0,
+        lambda v: editor._on_photo_slider_preview("bloom", v),
+        lambda: editor._commit_photo_slider("bloom"), unit="%",
+    )
     editor.photo_vig_lbl, editor.photo_vig_slider = _make_slider_row(
         c_photo, "ビネット: 0%", 0, 100, 0,
         lambda v: editor._on_photo_slider_preview("vignette", v),

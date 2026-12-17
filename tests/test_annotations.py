@@ -628,3 +628,35 @@ def test_sticker_outline_and_rgb_levels_adjustment():
     assert doc2.set_levels(black=20, gamma=1.5, white=235) is True
     brightened = doc2.render()
     assert brightened.getpixel((30, 30))[0] > 128
+
+
+def test_extended_photo_params_and_presets():
+    import numpy as np
+    from snipex.config import DEFAULT_CONFIG
+
+    img = Image.new("RGB", (140, 100), (110, 125, 140))
+    ImageDraw.Draw(img).rectangle((20, 20, 70, 80), fill=(245, 240, 230))
+    ImageDraw.Draw(img).rectangle((80, 25, 125, 75), fill=(70, 95, 130))
+    doc = AnnotationDocument(img)
+
+    # New photo grading params: vibrance, clarity, dehaze, bloom
+    assert doc.set_photo_grading(vibrance=0.4, clarity=0.35, dehaze=0.3, bloom=0.45) is True
+    rendered = doc.render()
+    diff = np.abs(np.asarray(rendered, dtype=np.int16) - np.asarray(img, dtype=np.int16)).sum()
+    assert diff > 0
+
+    # Export & reset roundtrip
+    exported = doc.export_style_preset("CustomTest")
+    assert exported["vibrance"] == 0.4 and exported["clarity"] == 0.35
+    assert exported["dehaze"] == 0.3 and exported["bloom"] == 0.45
+    assert doc.reset_style() is True
+    assert doc.state.vibrance == 0.0 and doc.state.clarity == 0.0
+    assert doc.state.dehaze == 0.0 and doc.state.bloom == 0.0
+
+    # All built-in photo presets apply cleanly
+    presets = DEFAULT_CONFIG["editor_style_presets"]
+    assert len(presets) >= 14
+    for key in ("photo_teal_orange", "photo_night_neon", "photo_clear_landscape", "photo_pastel_dream"):
+        assert key in presets
+        doc.apply_style_preset(presets[key])
+        assert doc.render().size == img.size

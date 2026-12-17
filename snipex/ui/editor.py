@@ -352,6 +352,10 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 (self.photo_vig_slider, self.photo_vig_lbl, int(round(s.vignette * 100)), "ビネット", "%"),
                 (self.photo_grain_slider, self.photo_grain_lbl, int(round(s.grain * 100)), "グレイン", "%"),
                 (self.photo_fade_slider, self.photo_fade_lbl, int(round(s.fade * 100)), "フェード", "%"),
+                (self.photo_vib_slider, self.photo_vib_lbl, int(round(s.vibrance * 100)), "自然な彩度", ""),
+                (self.photo_cla_slider, self.photo_cla_lbl, int(round(s.clarity * 100)), "明瞭度", ""),
+                (self.photo_deh_slider, self.photo_deh_lbl, int(round(s.dehaze * 100)), "かすみ除去", ""),
+                (self.photo_blm_slider, self.photo_blm_lbl, int(round(s.bloom * 100)), "ブルーム", "%"),
                 (self.photo_ang_slider, self.photo_ang_lbl, int(round(s.free_angle)), "傾き", "°"),
                 (self.color_pop_tol_slider, self.color_pop_tol_lbl, int(round(s.color_pop_tolerance)), "許容幅", ""),
             ):
@@ -382,6 +386,10 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 or s.vignette >= 1e-3
                 or s.grain >= 1e-3
                 or s.fade >= 1e-3
+                or abs(s.vibrance) >= 1e-3
+                or abs(s.clarity) >= 1e-3
+                or abs(s.dehaze) >= 1e-3
+                or s.bloom >= 1e-3
                 or s.color_pop_enabled
                 or abs(s.free_angle) >= 0.05
             )
@@ -1167,6 +1175,10 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             "vignette": (self.photo_vig_lbl, self.photo_vig_slider, "ビネット", "%", 0.01),
             "grain": (self.photo_grain_lbl, self.photo_grain_slider, "グレイン", "%", 0.01),
             "fade": (self.photo_fade_lbl, self.photo_fade_slider, "フェード", "%", 0.01),
+            "vibrance": (self.photo_vib_lbl, self.photo_vib_slider, "自然な彩度", "", 0.01),
+            "clarity": (self.photo_cla_lbl, self.photo_cla_slider, "明瞭度", "", 0.01),
+            "dehaze": (self.photo_deh_lbl, self.photo_deh_slider, "かすみ除去", "", 0.01),
+            "bloom": (self.photo_blm_lbl, self.photo_blm_slider, "ブルーム", "%", 0.01),
             "free_angle": (self.photo_ang_lbl, self.photo_ang_slider, "傾き", "°", 1.0),
             "color_pop_tolerance": (self.color_pop_tol_lbl, self.color_pop_tol_slider, "許容幅", "", 1.0),
         }
@@ -1187,6 +1199,10 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             "vignette": (self.photo_vig_slider, 0.01),
             "grain": (self.photo_grain_slider, 0.01),
             "fade": (self.photo_fade_slider, 0.01),
+            "vibrance": (self.photo_vib_slider, 0.01),
+            "clarity": (self.photo_cla_slider, 0.01),
+            "dehaze": (self.photo_deh_slider, 0.01),
+            "bloom": (self.photo_blm_slider, 0.01),
             "free_angle": (self.photo_ang_slider, 1.0),
             "color_pop_tolerance": (self.color_pop_tol_slider, 1.0),
         }

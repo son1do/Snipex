@@ -222,6 +222,10 @@ class _DocState:
     tint: float = 0.0  # -1.0 .. 1.0
     highlights: float = 0.0  # -1.0 .. 1.0
     shadows: float = 0.0  # -1.0 .. 1.0
+    vibrance: float = 0.0  # -1.0 .. 1.0
+    clarity: float = 0.0  # -1.0 .. 1.0
+    dehaze: float = 0.0  # -1.0 .. 1.0
+    bloom: float = 0.0  # 0.0 .. 1.0
     vignette: float = 0.0  # 0.0 .. 1.0
     grain: float = 0.0  # 0.0 .. 1.0
     fade: float = 0.0  # 0.0 .. 1.0
@@ -437,6 +441,10 @@ class AnnotationDocument:
             int(self._effective("levels_black")),
             round(float(self._effective("levels_gamma")), 2),
             int(self._effective("levels_white")),
+            round(float(self._effective("vibrance")), 3),
+            round(float(self._effective("clarity")), 3),
+            round(float(self._effective("dehaze")), 3),
+            round(float(self._effective("bloom")), 3),
         )
         if self._enh_cache is not None and self._enh_cache[0] == enh_key:
             return self._enh_cache[1]
@@ -464,6 +472,10 @@ class AnnotationDocument:
             tint=enh_key[7],
             highlights=enh_key[8],
             shadows=enh_key[9],
+            vibrance=enh_key[20],
+            clarity=enh_key[21],
+            dehaze=enh_key[22],
+            bloom=enh_key[23],
             vignette=enh_key[10],
             grain=enh_key[11],
             fade=enh_key[12],
@@ -1019,6 +1031,10 @@ class AnnotationDocument:
         tint: float | None = None,
         highlights: float | None = None,
         shadows: float | None = None,
+        vibrance: float | None = None,
+        clarity: float | None = None,
+        dehaze: float | None = None,
+        bloom: float | None = None,
         vignette: float | None = None,
         grain: float | None = None,
         fade: float | None = None,
@@ -1064,6 +1080,26 @@ class AnnotationDocument:
             v = round(max(0.0, min(1.0, float(fade))), 2)
             if abs(nxt.fade - v) >= 1e-3:
                 nxt.fade = v
+                changed = True
+        if vibrance is not None:
+            v = round(max(-1.0, min(1.0, float(vibrance))), 2)
+            if abs(nxt.vibrance - v) >= 1e-3:
+                nxt.vibrance = v
+                changed = True
+        if clarity is not None:
+            v = round(max(-1.0, min(1.0, float(clarity))), 2)
+            if abs(nxt.clarity - v) >= 1e-3:
+                nxt.clarity = v
+                changed = True
+        if dehaze is not None:
+            v = round(max(-1.0, min(1.0, float(dehaze))), 2)
+            if abs(nxt.dehaze - v) >= 1e-3:
+                nxt.dehaze = v
+                changed = True
+        if bloom is not None:
+            v = round(max(0.0, min(1.0, float(bloom))), 2)
+            if abs(nxt.bloom - v) >= 1e-3:
+                nxt.bloom = v
                 changed = True
         if color_pop_enabled is not None and nxt.color_pop_enabled != bool(color_pop_enabled):
             nxt.color_pop_enabled = bool(color_pop_enabled)
@@ -1119,6 +1155,10 @@ class AnnotationDocument:
             and s.vignette == 0.0
             and s.grain == 0.0
             and s.fade == 0.0
+            and s.vibrance == 0.0
+            and s.clarity == 0.0
+            and s.dehaze == 0.0
+            and s.bloom == 0.0
             and s.color_pop_enabled is False
             and s.free_angle == 0.0
             and not s.color_keys
@@ -1146,6 +1186,10 @@ class AnnotationDocument:
         nxt.vignette = 0.0
         nxt.grain = 0.0
         nxt.fade = 0.0
+        nxt.vibrance = 0.0
+        nxt.clarity = 0.0
+        nxt.dehaze = 0.0
+        nxt.bloom = 0.0
         nxt.color_pop_enabled = False
         nxt.free_angle = 0.0
         nxt.color_keys = []
@@ -1177,6 +1221,10 @@ class AnnotationDocument:
         nxt.vignette = float(preset.get("vignette", 0.0))
         nxt.grain = float(preset.get("grain", 0.0))
         nxt.fade = float(preset.get("fade", 0.0))
+        nxt.vibrance = float(preset.get("vibrance", 0.0))
+        nxt.clarity = float(preset.get("clarity", 0.0))
+        nxt.dehaze = float(preset.get("dehaze", 0.0))
+        nxt.bloom = float(preset.get("bloom", 0.0))
         nxt.color_pop_enabled = bool(preset.get("color_pop_enabled", False))
         nxt.color_pop_color = str(preset.get("color_pop_color", nxt.color_pop_color))
         nxt.color_pop_tolerance = float(preset.get("color_pop_tolerance", 38.0))
@@ -1208,6 +1256,10 @@ class AnnotationDocument:
             "vignette": s.vignette,
             "grain": s.grain,
             "fade": s.fade,
+            "vibrance": s.vibrance,
+            "clarity": s.clarity,
+            "dehaze": s.dehaze,
+            "bloom": s.bloom,
             "color_pop_enabled": s.color_pop_enabled,
             "color_pop_color": s.color_pop_color,
             "color_pop_tolerance": s.color_pop_tolerance,
