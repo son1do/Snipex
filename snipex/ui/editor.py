@@ -85,9 +85,9 @@ class _EditorStatusBar(QFrame):
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setObjectName("editorStatusBar")
-        self.setFixedHeight(34)
+        self.setFixedHeight(36)
         self._lay = QHBoxLayout(self)
-        self._lay.setContentsMargins(10, 4, 10, 4)
+        self._lay.setContentsMargins(10, 4, 16, 6)
         self._lay.setSpacing(6)
         self._msg_lbl = QLabel("")
         self._msg_lbl.setObjectName("mutedLabel")

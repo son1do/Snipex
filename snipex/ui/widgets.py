@@ -4,7 +4,7 @@ import ctypes
 from ctypes import wintypes
 
 from PySide6.QtCore import QEvent, QObject, QPointF, QPropertyAnimation, QRect, QSize, Qt, QTimer
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtGui import QColor, QMouseEvent, QPainter
 from PySide6.QtWidgets import (
     QFrame,
     QGraphicsOpacityEffect,
@@ -249,9 +249,14 @@ class _ResizeEdgeHandle(QWidget):
         self._start_global: QPointF | None = None
         self._start_geom: QRect | None = None
         self.setCursor(cursor)
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        # alpha=1 ensures Windows layered/translucent windows register mouse hits along edges
-        self.setStyleSheet("background-color: rgba(0, 0, 0, 1); border: none;")
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground, True)
+        self.setStyleSheet("background: transparent; border: none;")
+
+    def paintEvent(self, _event) -> None:
+        # 1/255 alpha is invisible to the eye but registers mouse hits on Windows layered windows
+        p = QPainter(self)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 1))
+        p.end()
 
     def mousePressEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton or self._win.isMaximized():
