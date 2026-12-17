@@ -443,7 +443,7 @@ class _ImageCanvas(QWidget):
         if (
             self._hover_pos is not None
             and self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key")
-            and self._pixmap is not None
+            and not self.pixmap.isNull()
         ):
             rx, ry = self._to_rendered_pt(self._hover_pos)
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)

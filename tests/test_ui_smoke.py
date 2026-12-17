@@ -58,6 +58,12 @@ def test_editor_window_offscreen_smoke_and_inspector_fit(tmp_path: Path):
     ed.pick_color_at((20, 20))
     ed.pick_color_pop_at((20, 20))
     assert ed.doc.state.color_pop_enabled is True
+    # Verify eyedropper hover color ring paints cleanly without AttributeError
+    from PySide6.QtCore import QPoint
+
+    ed.select_tool("eyedropper")
+    ed.canvas._hover_pos = QPoint(30, 30)
+    ed.canvas.grab()
     ed.apply_color_key_at((10, 10))
     ed._apply_shape_cutout("circle")
     assert ed.doc.history_index > 0
