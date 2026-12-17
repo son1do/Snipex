@@ -2,7 +2,7 @@ $ErrorActionPreference = "Stop"
 
 $running = Get-Process -Name "Snipex" -ErrorAction SilentlyContinue
 if ($running) {
-    Write-Error "Snipex.exe が起動中です。トレイから終了してから再ビルドしてください。"
+    Write-Error "Snipex.exe is currently running. Close it from the system tray before building."
     exit 1
 }
 
