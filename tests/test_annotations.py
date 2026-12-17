@@ -745,6 +745,7 @@ def test_clone_stamp_and_local_retouch_brushes():
 
 
 def test_perspective_correction_warps_quad_to_rectangle():
+    import pytest
     from snipex.image_effects import apply_perspective_correction
 
     img = Image.new("RGB", (200, 150), (30, 60, 90))
@@ -754,3 +755,40 @@ def test_perspective_correction_warps_quad_to_rectangle():
     # Center of warped quadrilateral should be the bright inner polygon color
     c = warped.getpixel((warped.width // 2, warped.height // 2))
     assert c[0] > 180 and c[1] > 160
+
+    # Crossed/swapped corner order is normalized cleanly (#28)
+    warped_swapped = apply_perspective_correction(img, [(185, 130), (30, 20), (15, 120), (170, 30)])
+    assert warped_swapped.size == warped.size
+
+    # Collinear / degenerate quad raises ValueError instead of producing broken warp (#28)
+    with pytest.raises(ValueError):
+        apply_perspective_correction(img, [(10, 10), (50, 10), (90, 10), (130, 10)])
+
+
+def test_resize_base_image_scales_annotations_and_retouch_preserves_alpha_fx():
+    base = Image.new("RGB", (200, 100), (255, 255, 255))
+    ImageDraw.Draw(base).rectangle((50, 20, 150, 80), fill=(40, 90, 180))
+    doc = AnnotationDocument(base)
+    doc.add_color_key((255, 255, 255), tolerance=20)
+    doc.set_bg_fill("solid", color="#112233")
+    doc.add_item(AnnotationItem(kind="rect", x0=20, y0=10, x1=100, y1=50, width=4, font_size=20))
+    doc.add_item(AnnotationItem(kind="pen", x0=10, y0=10, x1=40, y1=20, width=4, points=[(10, 10), (40, 20)]))
+
+    # Retouch with reset_alpha_fx=False keeps color_keys and bg_fill_mode intact (#27)
+    doc.apply_ai_background_removal(base.copy(), label="クローンスタンプ", reset_alpha_fx=False)
+    assert len(doc.state.color_keys) == 1
+    assert doc.state.bg_fill_mode == "solid"
+
+    # Resize 2x scales all annotation coordinates, points, width, and font_size proportionally (#26)
+    assert doc.resize_base_image(400, 200) is True
+    assert doc.active_base_image.size == (400, 200)
+    rect_it = doc.items[0]
+    assert (rect_it.x0, rect_it.y0, rect_it.x1, rect_it.y1) == (40, 20, 200, 100)
+    assert rect_it.width == 8 and rect_it.font_size == 40
+    pen_it = doc.items[1]
+    assert pen_it.points == [(20, 20), (80, 40)]
+
+    # Undo restores original size and coordinates cleanly
+    assert doc.undo() is True
+    assert doc.active_base_image.size == (200, 100)
+    assert (doc.items[0].x0, doc.items[0].y0, doc.items[0].x1, doc.items[0].y1) == (20, 10, 100, 50)

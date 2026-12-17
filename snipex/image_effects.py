@@ -682,6 +682,21 @@ def build_clipping_overlay_image(img: Image.Image) -> Image.Image:
     return Image.fromarray(overlay, mode="RGBA")
 
 
+def _order_quad_points(pts: np.ndarray) -> np.ndarray:
+    """Normalize 4 corner points into clockwise [TL, TR, BR, BL] order (#28)."""
+    cx, cy = float(pts[:, 0].mean()), float(pts[:, 1].mean())
+    angles = np.arctan2(pts[:, 1] - cy, pts[:, 0] - cx)
+    cw = pts[np.argsort(angles)]
+    start = int(np.argmin(cw[:, 0] + cw[:, 1]))
+    return np.roll(cw, -start, axis=0).astype(np.float32)
+
+
+def _polygon_area(pts: np.ndarray) -> float:
+    x = pts[:, 0]
+    y = pts[:, 1]
+    return float(0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+
+
 def apply_perspective_correction(
     img: Image.Image,
     quad_points: list[tuple[float, float]],
@@ -692,13 +707,19 @@ def apply_perspective_correction(
 
     import cv2
 
-    pts = np.array(quad_points, dtype=np.float32)
+    pts = _order_quad_points(np.array(quad_points, dtype=np.float32))
+    if _polygon_area(pts) < 100.0:
+        raise ValueError("4隅の領域が小さすぎるか一直線になっています。四隅を広げて再度お試しください。")
+
     tl, tr, br, bl = pts[0], pts[1], pts[2], pts[3]
 
     w_top = float(np.linalg.norm(tr - tl))
     w_bot = float(np.linalg.norm(br - bl))
     h_left = float(np.linalg.norm(bl - tl))
     h_right = float(np.linalg.norm(br - tr))
+    if max(w_top, w_bot) < 8.0 or max(h_left, h_right) < 8.0:
+        raise ValueError("4隅の幅または高さが小さすぎます。四隅を広げて再度お試しください。")
+
     out_w = max(16, int(round(max(w_top, w_bot))))
     out_h = max(16, int(round(max(h_left, h_right))))
 
@@ -707,6 +728,8 @@ def apply_perspective_correction(
         dtype=np.float32,
     )
     mat = cv2.getPerspectiveTransform(pts, dst)
+    if not np.all(np.isfinite(mat)):
+        raise ValueError("4隅の配置から正しいパース変換を計算できませんでした。四隅を調整してください。")
     has_alpha = img.mode == "RGBA"
     src_arr = np.asarray(img.convert("RGBA") if has_alpha else img.convert("RGB"), dtype=np.uint8)
     warped = cv2.warpPerspective(

@@ -106,6 +106,19 @@ class AnnotationItem:
         if self.points:
             self.points = [(px + dx, py + dy) for (px, py) in self.points]
 
+    def scale_coords(self, sx: float, sy: float) -> None:
+        """Scale coordinates and stroke/font sizes proportionally after an image resize (#26)."""
+        self.x0 = int(round(self.x0 * sx))
+        self.y0 = int(round(self.y0 * sy))
+        self.x1 = int(round(self.x1 * sx))
+        self.y1 = int(round(self.y1 * sy))
+        if self.points:
+            self.points = [(int(round(px * sx)), int(round(py * sy))) for (px, py) in self.points]
+        s_avg = (sx + sy) * 0.5
+        self.width = max(1, int(round(self.width * s_avg)))
+        self.font_size = max(8, int(round(self.font_size * s_avg)))
+        self.intensity = max(2, int(round(self.intensity * s_avg)))
+
     def transform_coords(self, op: str, w: int, h: int) -> None:
         """Transform item coordinates to match an image rotate/flip operation on (w, h)."""
         def _xf(x: int, y: int) -> tuple[int, int]:
@@ -812,8 +825,14 @@ class AnnotationDocument:
             return False
         return self.crop(tight)
 
-    def apply_ai_background_removal(self, cutout_rgba: Image.Image, label: str = "AI背景透過 (Nano Banana 3)") -> None:
-        """Non-destructively replace the active base with an AI-processed image (Undoable)."""
+    def apply_ai_background_removal(
+        self,
+        cutout_rgba: Image.Image,
+        label: str = "AI背景透過 (Nano Banana 3)",
+        *,
+        reset_alpha_fx: bool = True,
+    ) -> None:
+        """Non-destructively replace the active base with a processed image (Undoable)."""
         self.clear_preview_overrides()
         if _has_alpha_channel(cutout_rgba):
             rgba = cutout_rgba.convert("RGBA")
@@ -821,7 +840,7 @@ class AnnotationDocument:
         else:
             save_img = cutout_rgba.convert("RGB")
         buf = io.BytesIO()
-        save_img.save(buf, format="PNG")
+        save_img.save(buf, format="PNG", compress_level=1)
         nxt = self._clone_state()
         nxt.ai_base_bytes = buf.getvalue()
         nxt.ai_base_id = uuid.uuid4().hex[:8]
@@ -829,9 +848,45 @@ class AnnotationDocument:
         nxt.crop_box = None
         nxt.transforms = []
         nxt.canvas_pad = 0
-        nxt.color_keys = []
-        nxt.bg_fill_mode = "none"
+        if reset_alpha_fx:
+            nxt.color_keys = []
+            nxt.bg_fill_mode = "none"
         self._push_state(nxt, label)
+
+    def resize_base_image(
+        self,
+        new_w: int,
+        new_h: int,
+        resampling: Image.Resampling = Image.Resampling.LANCZOS,
+    ) -> bool:
+        """Resize active base image and proportionally scale all existing annotations (#26)."""
+        base = self.active_base_image
+        old_w, old_h = base.size
+        nw, nh = max(1, int(new_w)), max(1, int(new_h))
+        if nw == old_w and nh == old_h:
+            return False
+        self.clear_preview_overrides()
+        resized = base.resize((nw, nh), resampling)
+        if _has_alpha_channel(resized):
+            rgba = resized.convert("RGBA")
+            save_img = rgba if rgba.getchannel("A").getextrema()[0] < 255 else rgba.convert("RGB")
+        else:
+            save_img = resized.convert("RGB")
+        buf = io.BytesIO()
+        save_img.save(buf, format="PNG", compress_level=1)
+        sx = nw / max(1, old_w)
+        sy = nh / max(1, old_h)
+        nxt = self._clone_state()
+        nxt.ai_base_bytes = buf.getvalue()
+        nxt.ai_base_id = uuid.uuid4().hex[:8]
+        nxt.ai_base_size = save_img.size
+        nxt.crop_box = None
+        nxt.transforms = []
+        nxt.canvas_pad = 0
+        for it in nxt.items:
+            it.scale_coords(sx, sy)
+        self._push_state(nxt, f"リサイズ ({nw}×{nh})")
+        return True
 
     def set_bg_fill(
         self,
