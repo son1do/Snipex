@@ -12,6 +12,6 @@ winrt-Windows.Graphics.Imaging>=2.1.0
 winrt-Windows.Globalization>=2.1.0
 winrt-Windows.Graphics.Imaging>=4!10.0.28000.3231
 winrt-Windows.Media.Ocr>=2.1.0
-winrt-Windows.Storage.Streams>=2.1.0
+winrt-Windows.Storage.Streams>=4!10.0.28000.3231
 pyinstaller>=6.6.0
 pytest>=8.0.0
