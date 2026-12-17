@@ -137,6 +137,11 @@ class EditorWindow(QMainWindow):
         self._palette_timer.setInterval(260)
         self._palette_timer.timeout.connect(self._refresh_dominant_palette)
 
+        self._hist_timer = QTimer(self)
+        self._hist_timer.setSingleShot(True)
+        self._hist_timer.setInterval(80)
+        self._hist_timer.timeout.connect(self._update_histogram_live)
+
         self._child_editors: list["EditorWindow"] = []
         self._themed_icon_buttons: list[tuple[QPushButton, str]] = []
 
@@ -803,12 +808,18 @@ class EditorWindow(QMainWindow):
 
             QTimer.singleShot(1100, self, _clear)
 
+    def _update_histogram_live(self) -> None:
+        if hasattr(self, "histogram_widget"):
+            self.histogram_widget.update_image(self._rendered_image)
+
     def _refresh_canvas_preview(self) -> None:
         self._rendered_image = self.doc.render()
         self.canvas.set_image(self._rendered_image)
         if hasattr(self, "title_bar") and hasattr(self.title_bar, "sub_lbl"):
             self.title_bar.sub_lbl.setText(f"{self._rendered_image.width}×{self._rendered_image.height}")
         self._update_status()
+        if hasattr(self, "_hist_timer"):
+            self._hist_timer.start()
 
     def _on_auto_enhance_toggled(self, checked: bool) -> None:
         self.doc.set_enhance(auto_enhance=checked)
@@ -1485,6 +1496,7 @@ class EditorWindow(QMainWindow):
         self._ocr_pulse_timer.stop()
         self._est_size_timer.stop()
         self._palette_timer.stop()
+        self._hist_timer.stop()
         self._ocr_runner.cleanup()
         self._save_window_geometry()
         super().closeEvent(event)
@@ -1770,6 +1782,7 @@ class EditorWindow(QMainWindow):
         self._ocr_pulse_timer.stop()
         self._est_size_timer.stop()
         self._palette_timer.stop()
+        self._hist_timer.stop()
         if self._ocr_runner.is_running:
             return
         self.btn_ocr.setEnabled(False)
@@ -1877,7 +1890,14 @@ class EditorWindow(QMainWindow):
         QTimer.singleShot(900, self, _clear)
 
     def copy_raw_image(self) -> None:
-        QApplication.clipboard().setPixmap(pil_to_qpixmap(self.current_image))
+        img = self.current_image
+        if img.mode == "RGBA":
+            # Preserve alpha channel on Windows clipboard by providing PNG file URL + image (#29)
+            buf = io.BytesIO()
+            img.save(buf, format="PNG", optimize=True)
+            copy_encoded_image_to_clipboard(buf.getvalue(), ext="png", preview_image=img)
+        else:
+            QApplication.clipboard().setPixmap(pil_to_qpixmap(img))
         self._dirty_since_export = False
         self._update_dirty_indicator()
         self._flash_status_chip()

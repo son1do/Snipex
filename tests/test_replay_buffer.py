@@ -31,9 +31,9 @@ def test_build_segment_command_with_nvenc_and_audio(tmp_path: Path):
     assert "0:v:0" in cmd and "1:a:0" in cmd
     assert "-c:a" in cmd
     assert "-an" not in cmd
-    # 300s / 10s + 2 safety segments = 32
+    # 300s / 10s + 4 safety segments = 34
     wrap_idx = cmd.index("-segment_wrap")
-    assert cmd[wrap_idx + 1] == "32"
+    assert cmd[wrap_idx + 1] == "34"
 
 
 def test_build_segment_command_video_only_libx264(tmp_path: Path):

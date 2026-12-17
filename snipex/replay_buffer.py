@@ -164,7 +164,8 @@ def build_segment_command(
     """Build the ffmpeg command for circular ring-buffer segment recording."""
     fps = max(10, min(60, int(fps)))
     seg_sec = max(5, int(segment_seconds))
-    wrap_count = max(4, math.ceil(max(30, int(duration_sec)) / seg_sec) + 2)
+    # +4 segments (40s) safety headroom prevents overwrite races while concatenating (#32)
+    wrap_count = max(6, math.ceil(max(30, int(duration_sec)) / seg_sec) + 4)
 
     cmd = [
         ffmpeg_path,
@@ -247,6 +248,34 @@ def select_recent_segments(
     return [p for _, p in segs[-max_count:]]
 
 
+def cleanup_stale_replay_dirs(
+    base_dir: Path | None = None,
+    active_dir: Path | None = None,
+    max_age_hours: float = 24.0,
+) -> int:
+    """Remove orphaned buf_* replay temp directories left behind by crashes (#28)."""
+    root = base_dir if base_dir is not None else (Path(tempfile.gettempdir()) / "SnipexReplay")
+    if not root.is_dir():
+        return 0
+    now = time.time()
+    cutoff = max(0.0, float(max_age_hours)) * 3600.0
+    active_resolved = active_dir.resolve() if active_dir is not None else None
+    removed = 0
+    for child in root.iterdir():
+        if not child.is_dir() or not child.name.startswith("buf_"):
+            continue
+        if active_resolved is not None and child.resolve() == active_resolved:
+            continue
+        try:
+            age = now - child.stat().st_mtime
+            if age >= cutoff:
+                shutil.rmtree(child, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 class ReplayBufferManager:
     """ShadowPlay-style background ring-buffer recorder powered by external ffmpeg."""
 
@@ -321,6 +350,7 @@ class ReplayBufferManager:
                 )
 
             seg_dir = Path(tempfile.gettempdir()) / "SnipexReplay" / f"buf_{int(time.time() * 1000)}"
+            cleanup_stale_replay_dirs(base_dir=seg_dir.parent, active_dir=seg_dir, max_age_hours=6.0)
             seg_dir.mkdir(parents=True, exist_ok=True)
             log_path = seg_dir / "ffmpeg.log"
 

@@ -318,9 +318,13 @@ class AnnotationDocument:
                 img = img.transpose(Image.Transpose.FLIP_TOP_BOTTOM)
         cpad = max(0, int(self.state.canvas_pad))
         if cpad > 0:
-            bg_rgb = img.getpixel((0, 0))
-            expanded = Image.new("RGB", (img.width + cpad * 2, img.height + cpad * 2), bg_rgb)
-            expanded.paste(img, (cpad, cpad))
+            if img.mode == "RGBA":
+                expanded = Image.new("RGBA", (img.width + cpad * 2, img.height + cpad * 2), (0, 0, 0, 0))
+                expanded.paste(img, (cpad, cpad), img)
+            else:
+                bg_rgb = img.getpixel((0, 0))
+                expanded = Image.new("RGB", (img.width + cpad * 2, img.height + cpad * 2), bg_rgb)
+                expanded.paste(img, (cpad, cpad))
             img = expanded
 
         for r, g, b, tol in self.state.color_keys:

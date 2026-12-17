@@ -447,11 +447,17 @@ class _ImageCanvas(QWidget):
         ):
             rx, ry = self._to_rendered_pt(self._hover_pos)
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
-            src = (
-                self.editor.doc.active_base_image
-                if self.editor.active_tool in ("color_pop_pick", "color_key")
-                else self.editor.doc.enhanced_base_image
-            ).convert("RGB")
+            if self.editor.active_tool == "color_pop_pick":
+                src_raw = self.editor.doc.active_base_image
+                if abs(self.editor.doc.state.free_angle) >= 0.05:
+                    from ..image_effects import apply_free_rotate
+
+                    src_raw = apply_free_rotate(src_raw, self.editor.doc.state.free_angle)
+                src = src_raw.convert("RGB")
+            elif self.editor.active_tool == "color_key":
+                src = self.editor.doc.active_base_image.convert("RGB")
+            else:
+                src = self.editor.doc.enhanced_base_image.convert("RGB")
             sx = max(0, min(src.width - 1, bx))
             sy = max(0, min(src.height - 1, by))
             r, g, b = src.getpixel((sx, sy))

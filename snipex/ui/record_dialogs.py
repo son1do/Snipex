@@ -231,6 +231,7 @@ class _RecordDoneDialog(QDialog):
     def __init__(self, saved_path: Path, parent: QWidget | None = None, *, allow_convert: bool = True) -> None:
         super().__init__(parent)
         self.saved_path = saved_path
+        self._allow_convert = allow_convert
         self._movie: QMovie | None = None
         self._mp4_frames: list[QPixmap] = []
         self._mp4_idx = 0
@@ -255,7 +256,7 @@ class _RecordDoneDialog(QDialog):
             "background-color: rgba(10, 14, 24, 180); border: 1px solid rgba(148, 163, 184, 70); border-radius: 10px;"
         )
         lay.addWidget(self.preview_lbl, 1)
-        self._init_preview()
+        QTimer.singleShot(0, self._init_preview)
 
         # One-click cross-format conversion row (disabled for long replay MP4s)
         if allow_convert:
@@ -314,7 +315,8 @@ class _RecordDoneDialog(QDialog):
                     self.preview_lbl.setMovie(movie)
                     movie.start()
                     return
-            frames, fps = load_recording_frames(self.saved_path, max_frames=45)
+            max_f = 45 if self._allow_convert else 15
+            frames, fps = load_recording_frames(self.saved_path, max_frames=max_f)
             if frames:
                 for f in frames:
                     pm = pil_to_qpixmap(f).scaled(
