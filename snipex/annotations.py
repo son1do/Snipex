@@ -6,7 +6,7 @@ import math
 import uuid
 from dataclasses import dataclass, field
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFilter
 
 from .annotation_renderers import (
     apply_focus_blur_pil,
@@ -30,9 +30,11 @@ from .image_effects import (
     apply_color_key_transparency,
     apply_free_rotate,
     apply_image_enhance,
+    apply_levels_adjustment,
     apply_photo_adjustments,
     apply_shape_cutout,
     apply_spotlight,
+    apply_sticker_outline,
     compute_beautify_layout,
 )
 from .privacy_redact import apply_redaction
@@ -70,6 +72,10 @@ class AnnotationItem:
     arrow_style: str = "single"  # "single" | "double" | "curve" (for arrow)
     line_style: str = "solid"  # "solid" | "dashed" (for arrow / rect / ellipse)
     stamp_bytes: bytes = b""  # PNG bytes for image_stamp
+    opacity: float = 1.0  # 0.15 .. 1.0 (#5)
+    shadow: bool = False  # drop shadow (#6)
+    visible: bool = True  # layer visibility (#25)
+    locked: bool = False  # layer lock (#25)
     points: list[tuple[int, int]] = field(default_factory=list)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
@@ -226,6 +232,12 @@ class _DocState:
     color_keys: list[tuple[int, int, int, int]] = field(default_factory=list)
     cutout_shape: str = "none"  # "none" | "circle" | "rounded"
     cutout_radius: int = 40
+    sticker_enabled: bool = False  # sticker outline + shadow for RGBA cutouts (#11)
+    sticker_width: int = 8
+    sticker_color: str = "#FFFFFF"
+    levels_black: int = 0  # 0..240 (#16)
+    levels_gamma: float = 1.0  # 0.25..3.0 (#16)
+    levels_white: int = 255  # 10..255 (#16)
     bg_fill_mode: str = "none"  # "none" | "solid" | "gradient"
     bg_fill_color: str = "#FFFFFF"
     bg_fill_gradient: str = "Lavender"
@@ -333,6 +345,9 @@ class AnnotationDocument:
             tuple(self.state.color_keys),
             self.state.cutout_shape,
             int(self.state.cutout_radius),
+            bool(self.state.sticker_enabled),
+            int(self.state.sticker_width),
+            self.state.sticker_color,
             self.state.bg_fill_mode,
             self.state.bg_fill_color,
             self.state.bg_fill_gradient,
@@ -376,6 +391,14 @@ class AnnotationDocument:
         if self.state.cutout_shape in ("circle", "rounded"):
             img = apply_shape_cutout(img, shape=self.state.cutout_shape, radius=self.state.cutout_radius)
 
+        if img.mode == "RGBA" and self.state.sticker_enabled:
+            img = apply_sticker_outline(
+                img,
+                width=int(self.state.sticker_width),
+                color=hex_to_rgb(self.state.sticker_color),
+                shadow=True,
+            )
+
         if img.mode == "RGBA" and self.state.bg_fill_mode in ("solid", "gradient"):
             if self.state.bg_fill_mode == "solid":
                 r, g, b = hex_to_rgb(self.state.bg_fill_color)
@@ -411,6 +434,9 @@ class AnnotationDocument:
             str(self._effective("color_pop_color")),
             round(float(self._effective("color_pop_tolerance")), 1),
             round(float(self._effective("free_angle")), 2),
+            int(self._effective("levels_black")),
+            round(float(self._effective("levels_gamma")), 2),
+            int(self._effective("levels_white")),
         )
         if self._enh_cache is not None and self._enh_cache[0] == enh_key:
             return self._enh_cache[1]
@@ -418,6 +444,12 @@ class AnnotationDocument:
         out = self.active_base_image
         if abs(enh_key[16]) >= 0.05:
             out = apply_free_rotate(out, enh_key[16])
+        out = apply_levels_adjustment(
+            out,
+            black_point=enh_key[17],
+            gamma=enh_key[18],
+            white_point=enh_key[19],
+        )
         out = apply_image_enhance(
             out,
             auto_enhance=enh_key[1],
@@ -531,14 +563,14 @@ class AnnotationDocument:
         self._push_state(nxt)
 
     def move_item(self, index: int, dx: int, dy: int) -> None:
-        if (dx == 0 and dy == 0) or not (0 <= index < len(self.items)):
+        if (dx == 0 and dy == 0) or not (0 <= index < len(self.items)) or self.items[index].locked:
             return
         nxt = self._clone_state()
         nxt.items[index].translate(dx, dy)
         self._push_state(nxt)
 
     def resize_item(self, index: int, x0: int, y0: int, x1: int, y1: int) -> None:
-        if not (0 <= index < len(self.items)):
+        if not (0 <= index < len(self.items)) or self.items[index].locked:
             return
         nxt = self._clone_state()
         it = nxt.items[index]
@@ -557,8 +589,10 @@ class AnnotationDocument:
         tail_dir: str | None = None,
         arrow_style: str | None = None,
         line_style: str | None = None,
+        opacity: float | None = None,
+        shadow: bool | None = None,
     ) -> bool:
-        if not (0 <= index < len(self.items)):
+        if not (0 <= index < len(self.items)) or self.items[index].locked:
             return False
         cur = self.items[index]
         changed = False
@@ -587,6 +621,14 @@ class AnnotationDocument:
             changed = True
         if arrow_style is not None and arrow_style != cur.arrow_style:
             it.arrow_style = str(arrow_style)
+            changed = True
+        if opacity is not None:
+            op = round(max(0.15, min(1.0, float(opacity))), 2)
+            if abs(op - cur.opacity) >= 1e-3:
+                it.opacity = op
+                changed = True
+        if shadow is not None and bool(shadow) != cur.shadow:
+            it.shadow = bool(shadow)
             changed = True
         if line_style is not None and line_style != cur.line_style:
             it.line_style = str(line_style)
@@ -785,6 +827,84 @@ class AnnotationDocument:
         lbl = "背景差し替え解除" if valid_mode == "none" else f"背景差し替え ({valid_mode})"
         self._push_state(nxt, lbl)
         return True
+
+    def set_sticker_outline(
+        self,
+        enabled: bool,
+        *,
+        width: int | None = None,
+        color: str | None = None,
+    ) -> bool:
+        """Enable or adjust sticker-style outline + drop shadow on RGBA cutouts (#11)."""
+        en = bool(enabled)
+        w = self.state.sticker_width if width is None else max(2, min(40, int(width)))
+        col = self.state.sticker_color if color is None else color.upper()
+        if (
+            self.state.sticker_enabled == en
+            and self.state.sticker_width == w
+            and self.state.sticker_color == col
+        ):
+            return False
+        nxt = self._clone_state()
+        nxt.sticker_enabled = en
+        nxt.sticker_width = w
+        nxt.sticker_color = col
+        self._push_state(nxt, "ステッカー白フチ" if en else "ステッカー白フチ解除")
+        return True
+
+    def set_levels(
+        self,
+        *,
+        black: int | None = None,
+        gamma: float | None = None,
+        white: int | None = None,
+    ) -> bool:
+        """Set non-destructive RGB levels (black point, gamma, white point) (#16)."""
+        self.clear_preview_overrides()
+        bp = self.state.levels_black if black is None else max(0, min(240, int(black)))
+        wp = self.state.levels_white if white is None else max(bp + 10, min(255, int(white)))
+        gm = self.state.levels_gamma if gamma is None else round(max(0.25, min(3.0, float(gamma))), 2)
+        if (
+            self.state.levels_black == bp
+            and self.state.levels_white == wp
+            and abs(self.state.levels_gamma - gm) < 1e-3
+        ):
+            return False
+        nxt = self._clone_state()
+        nxt.levels_black = bp
+        nxt.levels_white = wp
+        nxt.levels_gamma = gm
+        self._push_state(nxt, "レベル補正")
+        return True
+
+    def toggle_item_visibility(self, index: int) -> bool:
+        """Toggle visibility of an annotation layer (#25)."""
+        if not (0 <= index < len(self.items)):
+            return False
+        nxt = self._clone_state()
+        nxt.items[index].visible = not nxt.items[index].visible
+        self._push_state(nxt, "レイヤー表示切替")
+        return True
+
+    def toggle_item_lock(self, index: int) -> bool:
+        """Toggle lock state of an annotation layer (#25)."""
+        if not (0 <= index < len(self.items)):
+            return False
+        nxt = self._clone_state()
+        nxt.items[index].locked = not nxt.items[index].locked
+        self._push_state(nxt, "レイヤーロック切替")
+        return True
+
+    def move_item_order(self, index: int, delta: int) -> int | None:
+        """Reorder an annotation layer by delta (-1=back, +1=front) (#25)."""
+        target = index + int(delta)
+        if not (0 <= index < len(self.items)) or not (0 <= target < len(self.items)) or index == target:
+            return None
+        nxt = self._clone_state()
+        it = nxt.items.pop(index)
+        nxt.items.insert(target, it)
+        self._push_state(nxt, "レイヤー順序変更")
+        return target
 
     def set_frame(
         self,
@@ -1125,103 +1245,134 @@ class AnnotationDocument:
         ox, oy = self.content_offset
         bx, by = rendered_x - ox, rendered_y - oy
         for idx in range(len(self.items) - 1, -1, -1):
-            if self.items[idx].hit_test(bx, by):
+            it = self.items[idx]
+            if not it.visible or it.locked:
+                continue
+            if it.hit_test(bx, by):
                 return idx
         return None
 
-    def render(self) -> Image.Image:
-        # Start from cached transformed + enhanced base image (#9)
-        out = self.enhanced_base_image.copy()
-
-        # 1. Privacy redactions (rectangles & freehand mosaic/blur/black brush)
-        for item in self.items:
-            if item.kind in ("mosaic", "blur", "black"):
-                out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
-            elif item.kind == "mosaic_brush" and item.points:
-                out = draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
-
-        # 1.5 Portrait-style selective focus blur (#7)
-        focus_items = [item for item in self.items if item.kind == "focus_blur"]
-        if focus_items:
-            avg_rad = int(round(sum(i.intensity for i in focus_items) / len(focus_items)))
-            out = apply_focus_blur_pil(out, [i.bounds() for i in focus_items], radius=avg_rad)
-
-        # 2. Spotlights combined
-        spotlights = [item.bounds() for item in self.items if item.kind == "spotlight"]
-        if spotlights:
-            out = apply_spotlight(out, spotlights)
-
-        # 3. Freehand highlighters (behind crisp lines/text)
-        for item in self.items:
-            if item.kind == "highlighter" and item.points:
-                out = draw_freehand_pil(out, item.points, hex_to_rgb(item.color), item.width, translucent=True)
-
-        # 4. Vector drawings & image stamps
-        for item in self.items:
-            rgb = hex_to_rgb(item.color)
-            if item.kind == "image_stamp" and item.stamp_bytes:
-                out = draw_image_stamp_pil(out, item.bounds(), item.stamp_bytes)
-            elif item.kind == "pen" and item.points:
-                out = draw_freehand_pil(out, item.points, rgb, item.width, translucent=False)
-            elif item.kind == "arrow":
-                out = draw_arrow_pil(
-                    out,
-                    (item.x0, item.y0),
-                    (item.x1, item.y1),
-                    rgb,
-                    width=item.width,
-                    arrow_style=item.arrow_style,
-                    line_style=item.line_style,
-                )
-            elif item.kind == "rect":
-                b = item.bounds()
-                if item.line_style == "dashed":
-                    out = draw_dashed_rect_pil(out, b, rgb, width=item.width)
-                else:
-                    draw = ImageDraw.Draw(out)
-                    draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
-            elif item.kind == "ellipse":
-                b = item.bounds()
-                if item.line_style == "dashed":
-                    out = draw_dashed_ellipse_pil(out, b, rgb, width=item.width)
-                else:
-                    draw = ImageDraw.Draw(out)
-                    draw.ellipse((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
-            elif item.kind == "callout":
-                out = draw_callout_pil(
-                    out,
-                    item.bounds(),
-                    item.text,
-                    rgb,
-                    width=item.width,
-                    font_size=item.font_size,
-                    bold=item.bold,
-                    tail_dir=item.tail_dir,
-                )
-            elif item.kind == "rect_text":
-                b = item.bounds()
-                draw = ImageDraw.Draw(out)
-                draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
-                if item.text.strip():
-                    out = draw_plain_text_pil(
-                        out,
-                        (b.x, max(2, b.y - item.font_size - 8)),
-                        item.text.strip(),
-                        rgb,
-                        font_size=item.font_size,
-                        bold=item.bold,
-                        outline=item.outline,
-                    )
-            elif item.kind == "text" and item.text.strip():
-                out = draw_plain_text_pil(
-                    out,
-                    (item.x0, item.y0),
+    def _draw_single_vector_item(self, canvas: Image.Image, item: AnnotationItem) -> Image.Image:
+        rgb = hex_to_rgb(item.color)
+        if item.kind == "image_stamp" and item.stamp_bytes:
+            return draw_image_stamp_pil(canvas, item.bounds(), item.stamp_bytes)
+        if item.kind == "pen" and item.points:
+            return draw_freehand_pil(canvas, item.points, rgb, item.width, translucent=False)
+        if item.kind == "arrow":
+            return draw_arrow_pil(
+                canvas,
+                (item.x0, item.y0),
+                (item.x1, item.y1),
+                rgb,
+                width=item.width,
+                arrow_style=item.arrow_style,
+                line_style=item.line_style,
+            )
+        if item.kind == "rect":
+            b = item.bounds()
+            if item.line_style == "dashed":
+                return draw_dashed_rect_pil(canvas, b, rgb, width=item.width)
+            draw = ImageDraw.Draw(canvas)
+            draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
+            return canvas
+        if item.kind == "ellipse":
+            b = item.bounds()
+            if item.line_style == "dashed":
+                return draw_dashed_ellipse_pil(canvas, b, rgb, width=item.width)
+            draw = ImageDraw.Draw(canvas)
+            draw.ellipse((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
+            return canvas
+        if item.kind == "callout":
+            return draw_callout_pil(
+                canvas,
+                item.bounds(),
+                item.text,
+                rgb,
+                width=item.width,
+                font_size=item.font_size,
+                bold=item.bold,
+                tail_dir=item.tail_dir,
+            )
+        if item.kind == "rect_text":
+            b = item.bounds()
+            draw = ImageDraw.Draw(canvas)
+            draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
+            if item.text.strip():
+                return draw_plain_text_pil(
+                    canvas,
+                    (b.x, max(2, b.y - item.font_size - 8)),
                     item.text.strip(),
                     rgb,
                     font_size=item.font_size,
                     bold=item.bold,
                     outline=item.outline,
                 )
+            return canvas
+        if item.kind == "text" and item.text.strip():
+            return draw_plain_text_pil(
+                canvas,
+                (item.x0, item.y0),
+                item.text.strip(),
+                rgb,
+                font_size=item.font_size,
+                bold=item.bold,
+                outline=item.outline,
+            )
+        return canvas
+
+    def render(self) -> Image.Image:
+        # Start from cached transformed + enhanced base image (#9)
+        out = self.enhanced_base_image.copy()
+        visible_items = [it for it in self.items if it.visible]
+
+        # 1. Privacy redactions (rectangles & freehand mosaic/blur/black brush)
+        for item in visible_items:
+            if item.kind in ("mosaic", "blur", "black"):
+                out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
+            elif item.kind == "mosaic_brush" and item.points:
+                out = draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
+
+        # 1.5 Portrait-style selective focus blur (#7)
+        focus_items = [item for item in visible_items if item.kind == "focus_blur"]
+        if focus_items:
+            avg_rad = int(round(sum(i.intensity for i in focus_items) / len(focus_items)))
+            out = apply_focus_blur_pil(out, [i.bounds() for i in focus_items], radius=avg_rad)
+
+        # 2. Spotlights combined
+        spotlights = [item.bounds() for item in visible_items if item.kind == "spotlight"]
+        if spotlights:
+            out = apply_spotlight(out, spotlights)
+
+        # 3. Freehand highlighters (behind crisp lines/text)
+        for item in visible_items:
+            if item.kind == "highlighter" and item.points:
+                out = draw_freehand_pil(out, item.points, hex_to_rgb(item.color), item.width, translucent=True)
+
+        # 4. Vector drawings & image stamps (with optional opacity #5 and drop shadow #6)
+        vector_kinds = ("image_stamp", "pen", "arrow", "rect", "ellipse", "callout", "rect_text", "text")
+        for item in visible_items:
+            if item.kind not in vector_kinds:
+                continue
+            needs_layer = item.shadow or item.opacity < 0.995
+            if not needs_layer:
+                out = self._draw_single_vector_item(out, item)
+                continue
+            layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
+            layer = self._draw_single_vector_item(layer, item)
+            if item.opacity < 0.995:
+                alpha = layer.getchannel("A")
+                op = max(0.15, min(1.0, float(item.opacity)))
+                layer.putalpha(alpha.point(lambda a: int(round(a * op))))
+            has_alpha = out.mode == "RGBA"
+            base_rgba = out.convert("RGBA")
+            if item.shadow:
+                sh_a = layer.getchannel("A").filter(ImageFilter.GaussianBlur(radius=3.5))
+                sh_a = sh_a.point(lambda a: int(round(a * 0.48)))
+                sh_layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
+                sh_layer.putalpha(sh_a)
+                base_rgba.alpha_composite(sh_layer, (3, 4))
+            base_rgba.alpha_composite(layer)
+            out = base_rgba if has_alpha else base_rgba.convert("RGB")
 
         # 5. Watermark (#19 position / opacity / size, #20 custom PNG logo)
         if self.state.watermark_enabled:

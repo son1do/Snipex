@@ -305,6 +305,16 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     arrow_line_row.addWidget(editor.line_style_combo, 1)
     c_stroke.addLayout(arrow_line_row)
 
+    # Annotation Opacity (#5) & Drop Shadow (#6)
+    editor.item_op_lbl, editor.item_op_slider = _make_slider_row(
+        c_stroke, "不透明度: 100%", 15, 100, int(round(editor.item_opacity * 100)),
+        editor._on_item_opacity_preview, editor._commit_item_opacity_change, unit="%",
+    )
+    editor.item_shadow_chk = QCheckBox("注釈にドロップシャドウ（影）を付ける")
+    editor.item_shadow_chk.setChecked(editor.item_shadow)
+    editor.item_shadow_chk.toggled.connect(editor._on_item_shadow_toggled)
+    c_stroke.addWidget(editor.item_shadow_chk)
+
     c_text = _card(tab_annot, "文字・吹き出し")
     font_row = QHBoxLayout()
     font_row.setSpacing(6)
@@ -436,6 +446,23 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     editor.histogram_widget = _HistogramWidget()
     editor.histogram_widget.setToolTip("RGB 輝度ヒストグラム（白飛び・黒潰れ確認）")
     c_photo.addWidget(editor.histogram_widget)
+
+    # RGB Levels (Black / Gamma / White) (#16)
+    editor.lvl_black_lbl, editor.lvl_black_slider = _make_slider_row(
+        c_photo, "黒点: 0", 0, 120, 0,
+        lambda v: editor._on_levels_preview("levels_black", v),
+        lambda: editor._commit_levels_slider(),
+    )
+    editor.lvl_gamma_lbl, editor.lvl_gamma_slider = _make_slider_row(
+        c_photo, "ガンマ: 1.00", 30, 250, 100,
+        lambda v: editor._on_levels_preview("levels_gamma", v),
+        lambda: editor._commit_levels_slider(),
+    )
+    editor.lvl_white_lbl, editor.lvl_white_slider = _make_slider_row(
+        c_photo, "白点: 255", 135, 255, 255,
+        lambda v: editor._on_levels_preview("levels_white", v),
+        lambda: editor._commit_levels_slider(),
+    )
 
     editor.photo_temp_lbl, editor.photo_temp_slider = _make_slider_row(
         c_photo, "色温度: 0", -100, 100, 0,
@@ -576,6 +603,20 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     editor.color_key_tol_lbl, editor.color_key_tol_slider = _make_slider_row(
         c_alpha, "透過許容: 32", 5, 100, editor.color_key_tolerance,
         editor._on_color_key_tol_changed, lambda: None,
+    )
+
+    # Sticker-style white outline + shadow for RGBA cutouts (#11)
+    sticker_row = QHBoxLayout()
+    sticker_row.setSpacing(4)
+    editor.sticker_chk = QCheckBox("ステッカー白フチ＋影")
+    editor.sticker_chk.setToolTip("透過した画像の輪郭にスタンプ風の白いフチと影を付与")
+    editor.sticker_chk.toggled.connect(editor._on_sticker_toggled)
+    sticker_row.addWidget(editor.sticker_chk, 1)
+    c_alpha.addLayout(sticker_row)
+
+    editor.sticker_w_lbl, editor.sticker_w_slider = _make_slider_row(
+        c_alpha, "フチ太さ: 8px", 2, 32, 8,
+        editor._on_sticker_width_changed, editor._commit_sticker_width, unit="px",
     )
 
     c_cut = _card(tab_ai, "切り抜き・画像スタンプ")

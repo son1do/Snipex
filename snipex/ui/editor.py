@@ -176,6 +176,8 @@ class EditorWindow(QMainWindow):
         self.callout_tail_dir = "bl"
         self.arrow_style = "single"
         self.line_style = "solid"
+        self.item_opacity = 1.0
+        self.item_shadow = False
         self.color_pop_color = "#FF3B30"
         self.color_key_tolerance = 32
         self.cutout_radius = 40
@@ -344,6 +346,28 @@ class EditorWindow(QMainWindow):
             self.watermark_op_slider.blockSignals(False)
             self.watermark_op_lbl.setText(f"{op_pct}%")
         if hasattr(self, "photo_temp_slider"):
+            if hasattr(self, "lvl_black_slider"):
+                self.lvl_black_slider.blockSignals(True)
+                self.lvl_black_slider.setValue(int(s.levels_black))
+                self.lvl_black_slider.blockSignals(False)
+                self.lvl_black_lbl.setText(f"黒点: {int(s.levels_black)}")
+                g_i = int(round(s.levels_gamma * 100))
+                self.lvl_gamma_slider.blockSignals(True)
+                self.lvl_gamma_slider.setValue(g_i)
+                self.lvl_gamma_slider.blockSignals(False)
+                self.lvl_gamma_lbl.setText(f"ガンマ: {s.levels_gamma:.2f}")
+                self.lvl_white_slider.blockSignals(True)
+                self.lvl_white_slider.setValue(int(s.levels_white))
+                self.lvl_white_slider.blockSignals(False)
+                self.lvl_white_lbl.setText(f"白点: {int(s.levels_white)}")
+            if hasattr(self, "sticker_chk"):
+                self.sticker_chk.blockSignals(True)
+                self.sticker_chk.setChecked(bool(s.sticker_enabled))
+                self.sticker_chk.blockSignals(False)
+                self.sticker_w_slider.blockSignals(True)
+                self.sticker_w_slider.setValue(int(s.sticker_width))
+                self.sticker_w_slider.blockSignals(False)
+                self.sticker_w_lbl.setText(f"フチ太さ: {int(s.sticker_width)}px")
             for sl, lbl, val, prefix, unit in (
                 (self.photo_temp_slider, self.photo_temp_lbl, int(round(s.temperature * 100)), "色温度", ""),
                 (self.photo_tint_slider, self.photo_tint_lbl, int(round(s.tint * 100)), "ティント", ""),
@@ -427,6 +451,18 @@ class EditorWindow(QMainWindow):
                     self.tail_dir_combo.blockSignals(True)
                     self.tail_dir_combo.setCurrentIndex(tidx)
                     self.tail_dir_combo.blockSignals(False)
+            if hasattr(self, "item_op_slider"):
+                op_pct = int(round(item.opacity * 100))
+                self.item_opacity = item.opacity
+                self.item_op_slider.blockSignals(True)
+                self.item_op_slider.setValue(op_pct)
+                self.item_op_slider.blockSignals(False)
+                self.item_op_lbl.setText(f"不透明度: {op_pct}%")
+            if hasattr(self, "item_shadow_chk"):
+                self.item_shadow = bool(item.shadow)
+                self.item_shadow_chk.blockSignals(True)
+                self.item_shadow_chk.setChecked(self.item_shadow)
+                self.item_shadow_chk.blockSignals(False)
 
     def _build_ui(self) -> None:
         central = QWidget()
@@ -1513,6 +1549,70 @@ class EditorWindow(QMainWindow):
             if self.doc.update_item_style(self.selected_item_idx, font_size=val):
                 self._refresh_canvas()
 
+    def _on_item_opacity_preview(self, val: int) -> None:
+        self.item_opacity = max(0.15, min(1.0, val / 100.0))
+        if hasattr(self, "item_op_lbl"):
+            self.item_op_lbl.setText(f"不透明度: {val}%")
+        if hasattr(self, "item_op_slider") and not self.item_op_slider.isSliderDown():
+            self._commit_item_opacity_change()
+
+    def _commit_item_opacity_change(self) -> None:
+        val = self.item_op_slider.value()
+        self.item_opacity = max(0.15, min(1.0, val / 100.0))
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, opacity=self.item_opacity):
+                self._refresh_canvas()
+
+    def _on_item_shadow_toggled(self, checked: bool) -> None:
+        self.item_shadow = bool(checked)
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, shadow=self.item_shadow):
+                self._refresh_canvas()
+
+    def _on_sticker_toggled(self, checked: bool) -> None:
+        w = self.sticker_w_slider.value() if hasattr(self, "sticker_w_slider") else 8
+        if self.doc.set_sticker_outline(checked, width=w):
+            self._refresh_canvas()
+            if checked and self.doc.active_base_image.mode != "RGBA":
+                self._toast("ステッカー白フチは透過済み画像（AI背景透過 / 色透過 / 円形切抜）で表示されます")
+
+    def _on_sticker_width_changed(self, val: int) -> None:
+        if hasattr(self, "sticker_w_lbl"):
+            self.sticker_w_lbl.setText(f"フチ太さ: {val}px")
+        if hasattr(self, "sticker_w_slider") and not self.sticker_w_slider.isSliderDown():
+            self._commit_sticker_width()
+
+    def _commit_sticker_width(self) -> None:
+        if self.doc.state.sticker_enabled:
+            if self.doc.set_sticker_outline(True, width=self.sticker_w_slider.value()):
+                self._refresh_canvas()
+
+    def _on_levels_preview(self, field_name: str, val: int) -> None:
+        if field_name == "levels_black":
+            self.lvl_black_lbl.setText(f"黒点: {val}")
+            sl = self.lvl_black_slider
+            eff_val = int(val)
+        elif field_name == "levels_gamma":
+            eff_val = val / 100.0
+            self.lvl_gamma_lbl.setText(f"ガンマ: {eff_val:.2f}")
+            sl = self.lvl_gamma_slider
+        else:
+            self.lvl_white_lbl.setText(f"白点: {val}")
+            sl = self.lvl_white_slider
+            eff_val = int(val)
+        if sl.isSliderDown():
+            self.doc.set_preview_overrides(**{field_name: eff_val})
+            self._refresh_canvas_preview()
+        else:
+            self._commit_levels_slider()
+
+    def _commit_levels_slider(self) -> None:
+        bp = self.lvl_black_slider.value()
+        gm = self.lvl_gamma_slider.value() / 100.0
+        wp = self.lvl_white_slider.value()
+        if self.doc.set_levels(black=bp, gamma=gm, white=wp):
+            self._refresh_canvas()
+
     def _on_text_outline_toggled(self, checked: bool) -> None:
         self.text_outline = checked
         self.config.set("editor_text_outline", checked)
@@ -2063,6 +2163,8 @@ class EditorWindow(QMainWindow):
             font_size=self.font_size,
             bold=self.font_bold,
             outline=self.text_outline,
+            opacity=self.item_opacity,
+            shadow=self.item_shadow,
         )
         idx = self.doc.add_item(item)
         self.set_selected_item(idx)
@@ -2083,6 +2185,8 @@ class EditorWindow(QMainWindow):
             width=self.stroke_width,
             intensity=self.redact_intensity,
             brush_mode=self.brush_mode,
+            opacity=self.item_opacity,
+            shadow=self.item_shadow,
             points=points,
         )
         idx = self.doc.add_item(item)
@@ -2122,6 +2226,8 @@ class EditorWindow(QMainWindow):
             tail_dir=self.callout_tail_dir,
             arrow_style=self.arrow_style,
             line_style=self.line_style,
+            opacity=self.item_opacity,
+            shadow=self.item_shadow,
         )
         idx = self.doc.add_item(item)
         self.set_selected_item(idx)

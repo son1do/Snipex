@@ -421,3 +421,68 @@ def apply_shape_cutout(
     combined_a = Image.fromarray(np.clip(existing_a * mask_a, 0, 255).astype(np.uint8), mode="L")
     rgba.putalpha(combined_a)
     return rgba
+
+
+def apply_sticker_outline(
+    img: Image.Image,
+    width: int = 8,
+    color: tuple[int, int, int] = (255, 255, 255),
+    shadow: bool = True,
+) -> Image.Image:
+    """Add a sticker-style white outline and drop shadow around an RGBA cutout (#11)."""
+    if img.mode != "RGBA":
+        return img
+    stroke_w = max(2, min(40, int(width)))
+    alpha = img.getchannel("A")
+    if alpha.getextrema()[0] >= 250:
+        return img
+
+    # Dilate alpha smoothly via iterative MaxFilter(size=3..5) to keep circular corners
+    dilated = alpha
+    rem = stroke_w
+    while rem > 0:
+        step = min(2, rem)
+        dilated = dilated.filter(ImageFilter.MaxFilter(size=step * 2 + 1))
+        rem -= step
+    dilated = dilated.filter(ImageFilter.GaussianBlur(radius=0.8))
+
+    canvas = Image.new("RGBA", img.size, (0, 0, 0, 0))
+    if shadow:
+        sh_alpha = dilated.filter(ImageFilter.GaussianBlur(radius=max(3.0, stroke_w * 0.7)))
+        sh_arr = (np.asarray(sh_alpha, dtype=np.float32) * 0.45).astype(np.uint8)
+        sh_layer = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        sh_layer.putalpha(Image.fromarray(sh_arr, mode="L"))
+        off = max(2, stroke_w // 2)
+        canvas.alpha_composite(sh_layer, (off, off))
+
+    outline_layer = Image.new("RGBA", img.size, (color[0], color[1], color[2], 255))
+    outline_layer.putalpha(dilated)
+    canvas = Image.alpha_composite(canvas, outline_layer)
+    return Image.alpha_composite(canvas, img)
+
+
+def apply_levels_adjustment(
+    img: Image.Image,
+    black_point: int = 0,
+    gamma: float = 1.0,
+    white_point: int = 255,
+) -> Image.Image:
+    """Apply RGB levels adjustment (black point, midtone gamma, white point) (#16)."""
+    bp = max(0, min(240, int(black_point)))
+    wp = max(bp + 10, min(255, int(white_point)))
+    gm = max(0.25, min(3.0, float(gamma)))
+    if bp == 0 and wp == 255 and abs(gm - 1.0) < 1e-3:
+        return img
+
+    x = np.arange(256, dtype=np.float32)
+    norm = np.clip((x - bp) / float(wp - bp), 0.0, 1.0)
+    lut = np.clip(np.power(norm, 1.0 / gm) * 255.0, 0, 255).astype(np.uint8)
+
+    has_alpha = img.mode == "RGBA"
+    alpha_band = img.getchannel("A") if has_alpha else None
+    arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+    out = Image.fromarray(lut[arr], mode="RGB")
+    if has_alpha and alpha_band is not None:
+        out = out.convert("RGBA")
+        out.putalpha(alpha_band)
+    return out
