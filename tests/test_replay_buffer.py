@@ -27,6 +27,8 @@ def test_build_segment_command_with_nvenc_and_audio(tmp_path: Path):
     assert "gdigrab" in cmd
     assert "h264_nvenc" in cmd
     assert "audio=Stereo Mix" in cmd
+    assert "-map" in cmd
+    assert "0:v:0" in cmd and "1:a:0" in cmd
     assert "-c:a" in cmd
     assert "-an" not in cmd
     # 300s / 10s + 2 safety segments = 32

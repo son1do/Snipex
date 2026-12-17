@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import os
 import subprocess
+import tempfile
 import threading
+import time
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QSize, Qt, QTimer, Signal
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..audio_capture import WasapiLoopbackWavRecorder, get_wasapi_loopback_info
 from ..screen_recorder import (
     convert_recording_format,
     load_recording_frames,
@@ -97,7 +100,17 @@ class _RecordWorker(QObject):
         self.stop_event = threading.Event()
 
     def run(self) -> None:
+        audio_rec: WasapiLoopbackWavRecorder | None = None
+        wav_path: Path | None = None
         try:
+            if self.fmt.lower() == "mp4":
+                dev = get_wasapi_loopback_info()
+                if dev is not None:
+                    tmp_wav = Path(tempfile.gettempdir()) / f"snipex_rec_{int(time.time() * 1000)}.wav"
+                    rec = WasapiLoopbackWavRecorder(dev, tmp_wav)
+                    if rec.start():
+                        audio_rec = rec
+
             stats: dict[str, float] = {}
             frames = record_region_frames(
                 self.region,
@@ -107,6 +120,9 @@ class _RecordWorker(QObject):
                 progress_cb=lambda el, mx, cnt: self.progress.emit(el, mx, cnt),
                 stats_out=stats,
             )
+            if audio_rec is not None:
+                wav_path = audio_rec.stop()
+                audio_rec = None
             self.encoding.emit()
             eff_fps = stats.get("effective_fps", float(self.fps))
             out_path = save_animation(
@@ -117,10 +133,19 @@ class _RecordWorker(QObject):
                 fmt=self.fmt,
                 fps=eff_fps,
                 subfolder_mode=self.subfolder_mode,
+                audio_wav_path=wav_path,
             )
             self.finished.emit(str(out_path), "")
         except Exception as exc:
             self.finished.emit("", str(exc))
+        finally:
+            if audio_rec is not None:
+                wav_path = audio_rec.stop()
+            if wav_path is not None:
+                try:
+                    wav_path.unlink()
+                except OSError:
+                    pass
 
 
 class _ReplaySaveWorker(QObject):

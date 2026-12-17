@@ -10,6 +10,7 @@ import threading
 import time
 from pathlib import Path
 
+from .audio_capture import LoopbackDeviceInfo, WasapiLoopbackPipeFeeder, get_wasapi_loopback_info
 from .export_manager import resolve_unique_output_path
 
 SEGMENT_SECONDS = 10
@@ -185,6 +186,8 @@ def build_segment_command(
 
     # Ensure even dimensions for H.264 yuv420p encoding across any monitor resolution
     cmd.extend(["-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2"])
+    if audio_args:
+        cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
     cmd.extend(_encoder_args(encoder, fps))
     cmd.extend(["-pix_fmt", "yuv420p"])
 
@@ -250,6 +253,7 @@ class ReplayBufferManager:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._proc: subprocess.Popen | None = None
+        self._audio_feeder: WasapiLoopbackPipeFeeder | None = None
         self._segment_dir: Path | None = None
         self._ffmpeg_path: str | None = None
         self._duration_sec: int = 300
@@ -280,31 +284,58 @@ class ReplayBufferManager:
                 return False, "FFMPEG_NOT_FOUND"
 
             encoder = detect_best_h264_encoder(ff)
-            audio_args, audio_label = detect_audio_input_args(
-                ff,
-                audio_enabled=audio_enabled,
-                audio_device=audio_device,
-            )
+            wasapi_dev: LoopbackDeviceInfo | None = None
+            if audio_enabled and audio_device.strip().lower() in ("", "auto"):
+                wasapi_dev = get_wasapi_loopback_info()
+
+            if wasapi_dev is not None:
+                audio_args = [
+                    "-f",
+                    "s16le",
+                    "-ar",
+                    str(wasapi_dev.sample_rate),
+                    "-ac",
+                    str(wasapi_dev.channels),
+                    "-i",
+                    "pipe:0",
+                ]
+                audio_label = f"WASAPI: {wasapi_dev.name}"
+            else:
+                audio_args, audio_label = detect_audio_input_args(
+                    ff,
+                    audio_enabled=audio_enabled,
+                    audio_device=audio_device,
+                )
 
             seg_dir = Path(tempfile.gettempdir()) / "SnipexReplay" / f"buf_{int(time.time() * 1000)}"
             seg_dir.mkdir(parents=True, exist_ok=True)
 
-            cmd = build_segment_command(
-                ff,
-                seg_dir,
-                duration_sec=duration_sec,
-                fps=fps,
-                encoder=encoder,
-                audio_args=audio_args,
-            )
-            try:
-                proc = subprocess.Popen(
+            def _spawn(enc: str) -> tuple[subprocess.Popen, WasapiLoopbackPipeFeeder | None]:
+                cmd = build_segment_command(
+                    ff,
+                    seg_dir,
+                    duration_sec=duration_sec,
+                    fps=fps,
+                    encoder=enc,
+                    audio_args=audio_args,
+                )
+                p = subprocess.Popen(
                     cmd,
                     stdin=subprocess.PIPE,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.PIPE,
                     creationflags=_CREATE_NO_WINDOW,
                 )
+                feeder: WasapiLoopbackPipeFeeder | None = None
+                if wasapi_dev is not None and p.stdin is not None:
+                    feeder = WasapiLoopbackPipeFeeder(wasapi_dev, p.stdin)
+                    if not feeder.start():
+                        feeder.stop()
+                        feeder = None
+                return p, feeder
+
+            try:
+                proc, feeder = _spawn(encoder)
             except Exception as exc:
                 shutil.rmtree(seg_dir, ignore_errors=True)
                 return False, f"FFmpeg の起動に失敗しました: {exc}"
@@ -312,29 +343,19 @@ class ReplayBufferManager:
             # Brief health check so immediate hardware-encoder failures fall back to libx264
             time.sleep(0.6)
             if proc.poll() is not None and encoder != "libx264":
+                if feeder is not None:
+                    feeder.stop()
                 encoder = "libx264"
-                cmd = build_segment_command(
-                    ff,
-                    seg_dir,
-                    duration_sec=duration_sec,
-                    fps=fps,
-                    encoder=encoder,
-                    audio_args=audio_args,
-                )
                 try:
-                    proc = subprocess.Popen(
-                        cmd,
-                        stdin=subprocess.PIPE,
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.PIPE,
-                        creationflags=_CREATE_NO_WINDOW,
-                    )
+                    proc, feeder = _spawn(encoder)
                     time.sleep(0.5)
                 except Exception as exc:
                     shutil.rmtree(seg_dir, ignore_errors=True)
                     return False, f"FFmpeg の起動に失敗しました: {exc}"
 
             if proc.poll() is not None:
+                if feeder is not None:
+                    feeder.stop()
                 err_tail = ""
                 try:
                     err_tail = (proc.stderr.read() or b"").decode("utf-8", errors="replace").strip()[-400:]
@@ -344,6 +365,7 @@ class ReplayBufferManager:
                 return False, f"リプレイ録画の開始に失敗しました:\n{err_tail or 'FFmpeg exited immediately'}"
 
             self._proc = proc
+            self._audio_feeder = feeder
             self._segment_dir = seg_dir
             self._ffmpeg_path = ff
             self._duration_sec = int(duration_sec)
@@ -355,13 +377,18 @@ class ReplayBufferManager:
     def stop(self) -> None:
         with self._lock:
             proc = self._proc
+            feeder = self._audio_feeder
             seg_dir = self._segment_dir
             self._proc = None
+            self._audio_feeder = None
             self._segment_dir = None
+
+        if feeder is not None:
+            feeder.stop()
 
         if proc is not None and proc.poll() is None:
             try:
-                if proc.stdin is not None:
+                if feeder is None and proc.stdin is not None:
                     proc.stdin.write(b"q\n")
                     proc.stdin.flush()
                 proc.wait(timeout=2.5)

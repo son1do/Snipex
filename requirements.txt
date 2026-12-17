@@ -19,3 +19,4 @@ winrt-Windows.Media.Ocr>=2.1.0
 winrt-Windows.Storage.Streams>=4!10.0.28000.3231
 pyinstaller>=6.6.0
 pytest>=8.0.0
+PyAudioWPatch>=0.2.12.6

@@ -9,6 +9,7 @@ hidden_imports = (
         "comtypes.gen",
         "mss",
         "cv2",
+        "pyaudiowpatch",
     ]
 )
 

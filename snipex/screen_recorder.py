@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import subprocess
 import threading
 import time
 from datetime import datetime
@@ -12,7 +13,10 @@ from PIL import Image
 
 from .capture_engine import capture_region
 from .export_manager import resize_long_edge, resolve_unique_output_path
+from .replay_buffer import find_ffmpeg
 from .win32_utils import Rect
+
+_CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
 def record_region_frames(
@@ -67,6 +71,8 @@ def save_animation(
     fps: float = 10.0,
     max_edge: int = 1280,
     subfolder_mode: str = "none",
+    audio_wav_path: str | Path | None = None,
+    ffmpeg_path: str = "",
 ) -> Path:
     """Encode captured frames into an animated WebP or GIF file with auto-naming."""
     if not frames:
@@ -100,8 +106,12 @@ def save_animation(
         # Ensure even dimensions required by MP4 codecs
         tw = max(2, processed[0].width - (processed[0].width % 2))
         th = max(2, processed[0].height - (processed[0].height % 2))
+        wav_file = Path(audio_wav_path) if audio_wav_path else None
+        ff = find_ffmpeg(ffmpeg_path) if (wav_file is not None and wav_file.is_file()) else None
+        video_target = out_path.with_name(f"{out_path.stem}.video_tmp.mp4") if ff else out_path
+
         writer = cv2.VideoWriter(
-            str(out_path),
+            str(video_target),
             cv2.VideoWriter_fourcc(*"mp4v"),
             float(safe_fps),
             (tw, th),
@@ -116,6 +126,49 @@ def save_animation(
                 writer.write(bgr)
         finally:
             writer.release()
+
+        if ff and wav_file is not None:
+            try:
+                proc = subprocess.run(
+                    [
+                        ff,
+                        "-hide_banner",
+                        "-loglevel",
+                        "error",
+                        "-y",
+                        "-i",
+                        str(video_target),
+                        "-i",
+                        str(wav_file),
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "veryfast",
+                        "-pix_fmt",
+                        "yuv420p",
+                        "-c:a",
+                        "aac",
+                        "-b:a",
+                        "128k",
+                        "-shortest",
+                        "-movflags",
+                        "+faststart",
+                        str(out_path),
+                    ],
+                    capture_output=True,
+                    timeout=60,
+                    creationflags=_CREATE_NO_WINDOW,
+                )
+                if proc.returncode == 0 and out_path.exists():
+                    try:
+                        video_target.unlink()
+                    except OSError:
+                        pass
+                else:
+                    video_target.replace(out_path)
+            except Exception:
+                if video_target.exists() and not out_path.exists():
+                    video_target.replace(out_path)
     elif ext == "gif":
         paletted = [f.quantize(colors=128, method=Image.Quantize.MEDIANCUT) for f in processed]
         paletted[0].save(
