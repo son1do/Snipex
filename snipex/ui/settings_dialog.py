@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 from ..config import ConfigManager
 from ..export_manager import generate_filename
 from ..replay_buffer import find_ffmpeg
+from ..secret_store import protect_secret, unprotect_secret
 from .icons import svg_icon
 from .theme import UI_TONE_LABELS, apply_app_tone, enable_clear_window
 
@@ -288,7 +289,7 @@ class SettingsDialog(QDialog):
         grp_ai = QGroupBox("AI 背景透過 (Nano Banana 3 / Gemini API)")
         form_ai = QFormLayout(grp_ai)
         ai_key_row = QHBoxLayout()
-        self.gemini_key_edit = QLineEdit(str(self.config.get("gemini_api_key", "")))
+        self.gemini_key_edit = QLineEdit(unprotect_secret(str(self.config.get("gemini_api_key", ""))))
         self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
         self.gemini_key_edit.setPlaceholderText("未入力時は環境変数 GEMINI_API_KEY を使用")
         btn_toggle_key = QPushButton("表示")
@@ -502,7 +503,7 @@ class SettingsDialog(QDialog):
         self.config.set("replay_audio_enabled", self.chk_replay_audio.isChecked(), auto_save=False)
         self.config.set("replay_audio_device", self.replay_audio_dev_edit.text().strip() or "auto", auto_save=False)
         self.config.set("replay_ffmpeg_path", self.replay_ffmpeg_edit.text().strip(), auto_save=False)
-        self.config.set("gemini_api_key", self.gemini_key_edit.text().strip(), auto_save=False)
+        self.config.set("gemini_api_key", protect_secret(self.gemini_key_edit.text().strip()), auto_save=False)
         self.config.set("gemini_bg_image_size", str(self.gemini_size_combo.currentData() or "1K"), auto_save=False)
         self.config.set("export_presets", self._presets, auto_save=False)
         self.config.set(

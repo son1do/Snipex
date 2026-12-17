@@ -4,11 +4,14 @@ import base64
 import io
 import json
 import os
+import threading
 import urllib.error
 import urllib.request
 
 import numpy as np
 from PIL import Image
+
+from .secret_store import unprotect_secret
 
 NANO_BANANA3_MODEL = "gemini-nano-banana-3"
 INTERACTIONS_V1BETA_URL = "https://generativelanguage.googleapis.com/v1beta/interactions"
@@ -23,11 +26,71 @@ _DEFAULT_BG_REMOVE_PROMPT = (
 
 
 def resolve_gemini_api_key(config_key: str | None = None) -> str:
-    """Return configured Gemini API key, falling back to GEMINI_API_KEY env var."""
-    key = (config_key or "").strip()
+    """Return decrypted configured Gemini API key, falling back to GEMINI_API_KEY env var."""
+    key = unprotect_secret(config_key).strip()
     if key:
         return key
     return os.environ.get("GEMINI_API_KEY", "").strip()
+
+
+def _downscale_for_upload(image: Image.Image, max_edge: int) -> Image.Image:
+    """Downscale oversized images before API upload to prevent HTTP 413 / timeouts (#2, #32)."""
+    w, h = image.size
+    longest = max(w, h)
+    if max_edge <= 0 or longest <= max_edge:
+        return image
+    ratio = max_edge / float(longest)
+    nw = max(1, int(round(w * ratio)))
+    nh = max(1, int(round(h * ratio)))
+    return image.resize((nw, nh), Image.Resampling.LANCZOS)
+
+
+def _post_interactions(
+    body: dict,
+    api_key: str,
+    *,
+    timeout_sec: float = 120.0,
+    cancel_event: threading.Event | None = None,
+) -> dict:
+    """POST to Gemini Interactions v1beta REST endpoint with optional cancel support (#33)."""
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("キャンセルされました。")
+
+    req = urllib.request.Request(
+        INTERACTIONS_V1BETA_URL,
+        data=json.dumps(body).encode("utf-8"),
+        headers={
+            "x-goog-api-key": api_key,
+            "Content-Type": "application/json",
+            "Api-Revision": API_REVISION,
+        },
+        method="POST",
+    )
+
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("キャンセルされました。")
+            raw = resp.read().decode("utf-8", errors="replace")
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            pass
+        raise RuntimeError(_format_http_error(exc.code, err_body)) from exc
+    except urllib.error.URLError as exc:
+        raise RuntimeError(f"Gemini API への接続に失敗しました: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise RuntimeError("Gemini API からの応答がタイムアウトしました。") from exc
+
+    if cancel_event is not None and cancel_event.is_set():
+        raise RuntimeError("キャンセルされました。")
+
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("Gemini API のレスポンス JSON を解析できませんでした。") from exc
 
 
 def _extract_image_bytes(payload: dict) -> bytes:
@@ -103,9 +166,10 @@ def remove_background_nano_banana3(
     image_size: str = "1K",
     match_original_size: bool = True,
     timeout_sec: float = 120.0,
+    cancel_event: threading.Event | None = None,
 ) -> Image.Image:
     """Remove image background with native RGBA alpha using Nano Banana 3 REST API (v1beta)."""
-    key = api_key.strip()
+    key = unprotect_secret(api_key).strip()
     if not key:
         raise ValueError("Gemini API キーが設定されていません。")
 
@@ -114,8 +178,10 @@ def remove_background_nano_banana3(
         size_opt = "1K"
 
     orig_w, orig_h = image.size
+    upload_limit = 2048 if size_opt == "2K" else 1536
+    upload_img = _downscale_for_upload(image, upload_limit)
     buf = io.BytesIO()
-    image.convert("RGBA").save(buf, format="PNG")
+    upload_img.convert("RGBA").save(buf, format="PNG")
     b64_in = base64.b64encode(buf.getvalue()).decode("ascii")
 
     body = {
@@ -135,37 +201,7 @@ def remove_background_nano_banana3(
         "store": False,
     }
 
-    req = urllib.request.Request(
-        INTERACTIONS_V1BETA_URL,
-        data=json.dumps(body).encode("utf-8"),
-        headers={
-            "x-goog-api-key": key,
-            "Content-Type": "application/json",
-            "Api-Revision": API_REVISION,
-        },
-        method="POST",
-    )
-
-    try:
-        with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-    except urllib.error.HTTPError as exc:
-        err_body = ""
-        try:
-            err_body = exc.read().decode("utf-8", errors="replace")
-        except Exception:
-            pass
-        raise RuntimeError(_format_http_error(exc.code, err_body)) from exc
-    except urllib.error.URLError as exc:
-        raise RuntimeError(f"Gemini API への接続に失敗しました: {exc.reason}") from exc
-    except TimeoutError as exc:
-        raise RuntimeError("Gemini API からの応答がタイムアウトしました。") from exc
-
-    try:
-        payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError("Gemini API のレスポンス JSON を解析できませんでした。") from exc
-
+    payload = _post_interactions(body, key, timeout_sec=timeout_sec, cancel_event=cancel_event)
     img_bytes = _extract_image_bytes(payload)
     out = Image.open(io.BytesIO(img_bytes)).convert("RGBA")
     out = _cleanup_sparse_alpha(out, threshold=16)

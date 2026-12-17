@@ -453,7 +453,11 @@ class LauncherWindow(QMainWindow):
                 continue
             try:
                 data = fpath.read_bytes()
-                img = Image.open(io.BytesIO(data)).convert("RGB")
+                with Image.open(io.BytesIO(data)) as opened:
+                    if opened.mode == "RGBA" and opened.getchannel("A").getextrema()[0] < 255:
+                        img = opened.convert("RGBA")
+                    else:
+                        img = opened.convert("RGB")
                 thumb_img = img.copy()
                 thumb_img.thumbnail((84, 52), Image.Resampling.LANCZOS)
                 loaded.append(
@@ -505,9 +509,10 @@ class LauncherWindow(QMainWindow):
     def _record_history(self, img: Image.Image, app_name: str) -> None:
         thumb_img = img.copy()
         thumb_img.thumbnail((84, 52), Image.Resampling.LANCZOS)
-        # Store compressed WebP bytes in RAM & persist to disk (#6, #36)
+        # Store compressed WebP bytes in RAM & persist to disk, preserving RGBA alpha (#6, #30, #36)
         buf = io.BytesIO()
-        img.convert("RGB").save(buf, format="WEBP", quality=92, method=2)
+        save_img = img.convert("RGBA") if img.mode == "RGBA" else img.convert("RGB")
+        save_img.save(buf, format="WEBP", quality=92, method=2)
         raw_bytes = buf.getvalue()
         fname = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.webp"
         try:
@@ -529,7 +534,10 @@ class LauncherWindow(QMainWindow):
         self._refresh_history_ui()
 
     def _decode_history_image(self, entry: dict) -> Image.Image:
-        return Image.open(io.BytesIO(entry["bytes"])).convert("RGB")
+        with Image.open(io.BytesIO(entry["bytes"])) as opened:
+            if opened.mode == "RGBA" and opened.getchannel("A").getextrema()[0] < 255:
+                return opened.convert("RGBA")
+            return opened.convert("RGB")
 
     def _clear_history(self) -> None:
         self._capture_history.clear()
@@ -610,13 +618,15 @@ class LauncherWindow(QMainWindow):
                 QMessageBox.warning(self, "画像読込エラー", str(exc))
 
     def open_image_file(self) -> None:
-        start_dir = str(self.config.get("save_dir", ""))
+        start_dir = str(self.config.get("last_open_dir", "") or self.config.get("save_dir", ""))
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "編集する画像ファイルを選択",
             start_dir,
             "画像ファイル (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;すべてのファイル (*)",
         )
+        if paths:
+            self.config.set("last_open_dir", str(Path(paths[0]).parent))
         for path_str in paths:
             p = Path(path_str)
             try:

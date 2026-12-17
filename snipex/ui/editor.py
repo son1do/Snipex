@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import io
 import os
+import threading
+import time
 import webbrowser
 from pathlib import Path
 
@@ -78,25 +80,28 @@ _load_pil_font = load_pil_font
 
 
 class _AiBgRemoveWorker(QObject):
-    finished = Signal(object, str)  # (PIL.Image | None, error_message)
+    finished = Signal(object, str, float)  # (PIL.Image | None, error_message, elapsed_sec)
 
     def __init__(self, image: Image.Image, api_key: str, image_size: str = "1K") -> None:
         super().__init__()
         self._image = image.copy()
         self._api_key = api_key
         self._image_size = image_size
+        self.cancel_event = threading.Event()
 
     def run(self) -> None:
+        t0 = time.monotonic()
         try:
             out = remove_background_nano_banana3(
                 self._image,
                 self._api_key,
                 image_size=self._image_size,
                 match_original_size=True,
+                cancel_event=self.cancel_event,
             )
-            self.finished.emit(out, "")
+            self.finished.emit(out, "", time.monotonic() - t0)
         except Exception as exc:
-            self.finished.emit(None, str(exc))
+            self.finished.emit(None, str(exc), time.monotonic() - t0)
 
 
 class EditorWindow(QMainWindow):
@@ -1069,19 +1074,21 @@ class EditorWindow(QMainWindow):
         BackgroundTaskRunner.connect_queued(worker.finished, self._on_ai_bg_finished)
         self._ai_bg_runner.start(worker)
 
-    def _on_ai_bg_finished(self, result_img, err_msg: str) -> None:
+    def _on_ai_bg_finished(self, result_img, err_msg: str, elapsed_sec: float = 0.0) -> None:
         self._ai_bg_runner.cleanup()
         if hasattr(self, "btn_ai_bg_remove") and shiboken6.isValid(self.btn_ai_bg_remove):
             self.btn_ai_bg_remove.setEnabled(True)
             self.btn_ai_bg_remove.setText("✨ AI背景透過 (NB3)")
         self.statusBar().clearMessage()
         if err_msg:
-            QMessageBox.warning(self, "AI背景透過エラー", err_msg)
+            if "キャンセル" not in err_msg:
+                QMessageBox.warning(self, "AI背景透過エラー", err_msg)
             return
         if result_img is not None:
             self.doc.apply_ai_background_removal(result_img)
             self._refresh_canvas()
-            self._toast("AI背景透過を適用しました（PNG保存・Ctrl+Cで透過維持 / Ctrl+Zで元に戻せます）")
+            sec_txt = f" ({elapsed_sec:.1f}秒)" if elapsed_sec > 0 else ""
+            self._toast(f"AI背景透過を適用しました{sec_txt}（PNG保存・Ctrl+Cで透過維持 / Ctrl+Zで元に戻せます）")
 
     def _apply_shape_cutout(self, shape: str) -> None:
         if self.doc.set_shape_cutout(shape, radius=self.cutout_radius):
@@ -1560,13 +1567,15 @@ class EditorWindow(QMainWindow):
                 QMessageBox.warning(self, "画像読込エラー", str(exc))
 
     def open_image_file(self) -> None:
-        start_dir = str(self.config.get("save_dir", ""))
+        start_dir = str(self.config.get("last_open_dir", "") or self.config.get("save_dir", ""))
         paths, _ = QFileDialog.getOpenFileNames(
             self,
             "編集する画像ファイルを選択",
             start_dir,
             "画像ファイル (*.png *.jpg *.jpeg *.webp *.bmp *.gif *.tif *.tiff);;すべてのファイル (*)",
         )
+        if paths:
+            self.config.set("last_open_dir", str(Path(paths[0]).parent))
         for path_str in paths:
             p = Path(path_str)
             try:
@@ -1654,7 +1663,9 @@ class EditorWindow(QMainWindow):
         self._palette_timer.stop()
         self._hist_timer.stop()
         self._ocr_runner.cleanup()
-        self._ai_bg_runner.cleanup()
+        if hasattr(self._ai_bg_runner.worker, "cancel_event"):
+            self._ai_bg_runner.worker.cancel_event.set()
+        self._ai_bg_runner.cleanup(wait_ms=1000)
         self._save_window_geometry()
         super().closeEvent(event)
 
@@ -2060,19 +2071,30 @@ class EditorWindow(QMainWindow):
         self._flash_status_chip()
         self._toast("原寸画像をクリップボードにコピーしました")
 
+    def _resolve_export_preset_for_alpha(self, preset: dict | None) -> tuple[dict | None, bool]:
+        """Auto-fallback JPEG preset to PNG when image has RGBA transparency (#36)."""
+        if not isinstance(preset, dict) or self.current_image.mode != "RGBA":
+            return preset, False
+        fmt = str(preset.get("format", "png")).lower().lstrip(".")
+        if fmt in ("jpg", "jpeg"):
+            adjusted = dict(preset)
+            adjusted["format"] = "png"
+            return adjusted, True
+        return preset, False
+
     def copy_with_preset(self) -> None:
         preset_key = self.preset_combo.currentData()
         presets = self.config.get("export_presets", {})
-        preset = presets.get(preset_key, {})
+        preset, alpha_swapped = self._resolve_export_preset_for_alpha(presets.get(preset_key, {}))
         self.config.set("active_export_preset", preset_key)
 
         try:
             data, resized, ext = compress_and_resize(
                 self.current_image,
-                max_edge=int(preset.get("max_edge", 0)),
-                fmt=str(preset.get("format", "png")),
-                max_mb=float(preset.get("max_mb", 0.0)),
-                quality=int(preset.get("quality", 88)),
+                max_edge=int((preset or {}).get("max_edge", 0)),
+                fmt=str((preset or {}).get("format", "png")),
+                max_mb=float((preset or {}).get("max_mb", 0.0)),
+                quality=int((preset or {}).get("quality", 88)),
             )
             copy_encoded_image_to_clipboard(data, ext=ext, preview_image=resized)
         except Exception as exc:
@@ -2084,14 +2106,15 @@ class EditorWindow(QMainWindow):
         self._flash_status_chip()
         kb = len(data) / 1024.0
         size_str = f"{kb:.1f} KB" if kb < 1024 else f"{kb / 1024.0:.2f} MB"
-        self._toast(f"圧縮コピー完了: {resized.width}×{resized.height} ({ext.upper()}, {size_str})")
+        note = " · 透過維持のためPNG出力" if alpha_swapped else ""
+        self._toast(f"圧縮コピー完了: {resized.width}×{resized.height} ({ext.upper()}, {size_str}{note})")
 
     def save_auto(self) -> None:
         preset_key = self.preset_combo.currentData()
         if preset_key:
             self.config.set("active_export_preset", preset_key)
         presets = self.config.get("export_presets", {})
-        preset = presets.get(preset_key)
+        preset, alpha_swapped = self._resolve_export_preset_for_alpha(presets.get(preset_key))
         try:
             out_path, data = save_image_auto(
                 self.current_image,
@@ -2109,13 +2132,19 @@ class EditorWindow(QMainWindow):
         self._update_dirty_indicator()
         self._flash_status_chip()
         kb = len(data) / 1024.0
-        self._toast(f"保存完了: {out_path.name} ({kb:.1f} KB)", action_text="開く", on_action=self.open_save_folder)
+        note = " · 透過維持のためPNG出力" if alpha_swapped else ""
+        self._toast(f"保存完了: {out_path.name} ({kb:.1f} KB{note})", action_text="開く", on_action=self.open_save_folder)
 
     def save_as(self) -> None:
+        base_dir = (
+            self._last_saved_path.parent
+            if self._last_saved_path is not None
+            else Path(str(self.config.get("last_save_dir", "") or self.config.get("save_dir", "")))
+        )
         path_str, _ = QFileDialog.getSaveFileName(
             self,
             "名前を付けて保存",
-            str(Path(self.config.get("save_dir")) / f"{self.app_name}.png"),
+            str(base_dir / f"{self.app_name}.png"),
             "PNG (*.png);;WebP (*.webp);;JPEG (*.jpg)",
         )
         if not path_str:
@@ -2129,6 +2158,7 @@ class EditorWindow(QMainWindow):
             QMessageBox.warning(self, "保存エラー", f"ファイルを保存できませんでした:\n{exc}")
             return
         self._last_saved_path = p
+        self.config.set("last_save_dir", str(p.parent))
         self._dirty_since_export = False
         self._update_dirty_indicator()
         self._flash_status_chip()

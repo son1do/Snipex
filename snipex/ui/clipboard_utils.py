@@ -29,12 +29,27 @@ def extract_dropped_image_paths(mime_data: QMimeData) -> list[Path]:
 
 
 def read_clipboard_pil_image() -> Image.Image | None:
-    qimg = QApplication.clipboard().image()
+    """Read image from clipboard, preserving PNG alpha when available (#29)."""
+    cb = QApplication.clipboard()
+    mime = cb.mimeData()
+    if mime is not None:
+        for p in extract_dropped_image_paths(mime):
+            if p.is_file():
+                try:
+                    from ..annotations import load_image_for_editor
+
+                    return load_image_for_editor(p)
+                except Exception:
+                    break
+    qimg = cb.image()
     if qimg.isNull():
         return None
     qimg = qimg.convertToFormat(qimg.Format.Format_RGBA8888)
     ptr = qimg.constBits()
-    return Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(ptr)).convert("RGB")
+    rgba = Image.frombytes("RGBA", (qimg.width(), qimg.height()), bytes(ptr))
+    if rgba.getchannel("A").getextrema()[0] < 255:
+        return rgba
+    return rgba.convert("RGB")
 
 
 def copy_file_to_clipboard(
