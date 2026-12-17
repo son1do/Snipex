@@ -139,7 +139,7 @@ class EditorWindow(QMainWindow):
         self._themed_icon_buttons: list[tuple[QPushButton, str]] = []
 
         self.setWindowTitle(f"Snipex Editor - {app_name}")
-        self.setMinimumSize(760, 520)
+        self.setMinimumSize(880, 540)
         self._restore_window_geometry(image)
         self._build_ui()
         self._drop_overlay = DropZoneOverlay(self, "ここに画像ファイルをドロップして開く")
@@ -634,6 +634,10 @@ class EditorWindow(QMainWindow):
         super().resizeEvent(event)
         self._reposition_zoom_pill()
         self._update_responsive_toolbar()
+        if hasattr(self, "left_inspector") and hasattr(self, "btn_toggle_panel"):
+            if self.btn_toggle_panel.isChecked():
+                # Keep central canvas usable when window is narrow (#36)
+                self.left_inspector.setVisible(self.width() >= 960)
 
     def _on_section_toggled(self, key: str, collapsed: bool) -> None:
         cur = list(self.config.get("editor_collapsed_sections", []) or [])

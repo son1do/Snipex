@@ -139,7 +139,31 @@ class AnnotationItem:
                     return True
             return False
         if self.kind == "arrow":
-            return _point_to_segment_dist(px, py, self.x0, self.y0, self.x1, self.y1) <= max(tolerance, self.width + 6)
+            tol = max(tolerance, self.width + 6)
+            if self.arrow_style == "curve":
+                dx = self.x1 - self.x0
+                dy = self.y1 - self.y0
+                dist = math.hypot(dx, dy)
+                mx = (self.x0 + self.x1) / 2.0
+                my = (self.y0 + self.y1) / 2.0
+                if dist >= 4.0:
+                    nx, ny = -dy / dist, dx / dist
+                    bend = min(140.0, dist * 0.24)
+                    cx, cy = mx + nx * bend, my + ny * bend
+                else:
+                    cx, cy = mx, my
+                steps = 16
+                prev_x, prev_y = float(self.x0), float(self.y0)
+                for i in range(1, steps + 1):
+                    t = i / steps
+                    u = 1.0 - t
+                    qx = u * u * self.x0 + 2 * u * t * cx + t * t * self.x1
+                    qy = u * u * self.y0 + 2 * u * t * cy + t * t * self.y1
+                    if _point_to_segment_dist(px, py, prev_x, prev_y, qx, qy) <= tol:
+                        return True
+                    prev_x, prev_y = qx, qy
+                return False
+            return _point_to_segment_dist(px, py, self.x0, self.y0, self.x1, self.y1) <= tol
         b = self.bounds()
         return (
             b.x - tolerance <= px <= b.right + tolerance
@@ -864,7 +888,7 @@ class AnnotationDocument:
         return True
 
     def apply_style_preset(self, preset: dict) -> None:
-        """Apply both image enhancement and frame settings in a single Undo step."""
+        """Apply image enhancement, photo grading, and frame settings in a single Undo step."""
         self.clear_preview_overrides()
         nxt = self._clone_state()
         nxt.auto_enhance = bool(preset.get("auto_enhance", False))
@@ -872,6 +896,15 @@ class AnnotationDocument:
         nxt.contrast = float(preset.get("contrast", 1.0))
         nxt.saturation = float(preset.get("saturation", 1.0))
         nxt.sharpness = float(preset.get("sharpness", 1.0))
+        nxt.temperature = float(preset.get("temperature", 0.0))
+        nxt.tint = float(preset.get("tint", 0.0))
+        nxt.highlights = float(preset.get("highlights", 0.0))
+        nxt.shadows = float(preset.get("shadows", 0.0))
+        nxt.vignette = float(preset.get("vignette", 0.0))
+        nxt.color_pop_enabled = bool(preset.get("color_pop_enabled", False))
+        nxt.color_pop_color = str(preset.get("color_pop_color", nxt.color_pop_color))
+        nxt.color_pop_tolerance = float(preset.get("color_pop_tolerance", 38.0))
+        nxt.free_angle = float(preset.get("free_angle", 0.0))
         nxt.frame_enabled = bool(preset.get("frame_enabled", False))
         nxt.frame_backdrop = str(preset.get("frame_backdrop", "gradient"))
         nxt.frame_preset = str(preset.get("frame_preset", "Lavender"))
@@ -880,7 +913,8 @@ class AnnotationDocument:
         nxt.frame_shadow = int(preset.get("frame_shadow", 24))
         nxt.frame_border = bool(preset.get("frame_border", True))
         nxt.frame_aspect = str(preset.get("frame_aspect", "auto"))
-        self._push_state(nxt)
+        lbl = str(preset.get("label", "")).strip()
+        self._push_state(nxt, f"スタイル適用 ({lbl})" if lbl else "スタイル適用")
 
     def export_style_preset(self, label: str) -> dict:
         s = self.state
@@ -891,6 +925,15 @@ class AnnotationDocument:
             "contrast": s.contrast,
             "saturation": s.saturation,
             "sharpness": s.sharpness,
+            "temperature": s.temperature,
+            "tint": s.tint,
+            "highlights": s.highlights,
+            "shadows": s.shadows,
+            "vignette": s.vignette,
+            "color_pop_enabled": s.color_pop_enabled,
+            "color_pop_color": s.color_pop_color,
+            "color_pop_tolerance": s.color_pop_tolerance,
+            "free_angle": s.free_angle,
             "frame_enabled": s.frame_enabled,
             "frame_backdrop": s.frame_backdrop,
             "frame_preset": s.frame_preset,

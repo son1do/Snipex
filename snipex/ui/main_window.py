@@ -132,6 +132,9 @@ class LauncherWindow(QMainWindow):
 
         self._replay_manager = ReplayBufferManager()
         self._replay_save_runner = BackgroundTaskRunner(self)
+        self._replay_health_timer = QTimer(self)
+        self._replay_health_timer.setInterval(3000)
+        self._replay_health_timer.timeout.connect(self._check_replay_health)
 
         self._ocr_runner = BackgroundTaskRunner(self)
         self._themed_buttons: list[tuple[QPushButton, str, int, str | None]] = []
@@ -641,6 +644,7 @@ class LauncherWindow(QMainWindow):
             self._scroll_runner.worker.stop_event.set()
         if isinstance(self._rec_runner.worker, _RecordWorker):
             self._rec_runner.worker.stop_event.set()
+        self._replay_health_timer.stop()
         self._replay_manager.stop()
         self._replay_save_runner.cleanup()
         self._scroll_runner.cleanup()
@@ -680,6 +684,13 @@ class LauncherWindow(QMainWindow):
 
     def open_settings(self, parent_widget: QWidget | None = None) -> None:
         owner = parent_widget if isinstance(parent_widget, QWidget) else self
+        old_replay_cfg = (
+            self.config.get("replay_duration_sec"),
+            self.config.get("replay_fps"),
+            self.config.get("replay_audio_enabled"),
+            self.config.get("replay_audio_device"),
+            self.config.get("replay_ffmpeg_path"),
+        )
         dlg = SettingsDialog(self.config, owner)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             toast_parent = owner if shiboken6.isValid(owner) else self
@@ -689,6 +700,15 @@ class LauncherWindow(QMainWindow):
             for ed in list(self._editors):
                 if shiboken6.isValid(ed):
                     ed.reload_presets()
+            new_replay_cfg = (
+                self.config.get("replay_duration_sec"),
+                self.config.get("replay_fps"),
+                self.config.get("replay_audio_enabled"),
+                self.config.get("replay_audio_device"),
+                self.config.get("replay_ffmpeg_path"),
+            )
+            if self._replay_manager.is_running and new_replay_cfg != old_replay_cfg:
+                self._restart_replay_buffer()
             if "競合" not in self.status_lbl.text():
                 self.status_lbl.setText("設定を保存しました。")
                 GlassToast(toast_parent, "設定を保存しました")
@@ -1070,18 +1090,69 @@ class LauncherWindow(QMainWindow):
         elif clicked == btn_settings:
             self.open_settings()
 
+    def _restart_replay_buffer(self) -> None:
+        self._replay_health_timer.stop()
+        self._replay_manager.stop()
+        ok, msg = self._replay_manager.start(
+            duration_sec=int(self.config.get("replay_duration_sec", 300)),
+            fps=int(self.config.get("replay_fps", 30)),
+            audio_enabled=bool(self.config.get("replay_audio_enabled", True)),
+            audio_device=str(self.config.get("replay_audio_device", "auto")),
+            ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
+        )
+        if ok:
+            self._replay_health_timer.start()
+            self._set_tray_badge("#22c55e")
+            self.status_lbl.setText(f"リプレイ設定を反映して再起動: {msg}")
+        else:
+            self._set_replay_ui_stopped("リプレイ再起動失敗（停止しました）")
+
+    def _set_replay_ui_stopped(self, status_msg: str) -> None:
+        self._replay_health_timer.stop()
+        if hasattr(self, "btn_replay_toggle"):
+            self.btn_replay_toggle.blockSignals(True)
+            self.btn_replay_toggle.setChecked(False)
+            self.btn_replay_toggle.setText("リプレイ待機: OFF")
+            self.btn_replay_toggle.blockSignals(False)
+        if hasattr(self, "btn_replay_save"):
+            self.btn_replay_save.setEnabled(False)
+        if hasattr(self, "act_replay_toggle"):
+            self.act_replay_toggle.setText("インスタントリプレイ待機を開始")
+        if hasattr(self, "act_replay_save"):
+            self.act_replay_save.setEnabled(False)
+        self._set_tray_badge(None)
+        self.status_lbl.setText(status_msg)
+
+    def _check_replay_health(self) -> None:
+        """Detect unexpected ffmpeg exit (e.g. after sleep/display change) and auto-recover (#33)."""
+        if self._replay_manager.is_running:
+            return
+        self._replay_health_timer.stop()
+        ok, msg = self._replay_manager.start(
+            duration_sec=int(self.config.get("replay_duration_sec", 300)),
+            fps=int(self.config.get("replay_fps", 30)),
+            audio_enabled=bool(self.config.get("replay_audio_enabled", True)),
+            audio_device=str(self.config.get("replay_audio_device", "auto")),
+            ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
+        )
+        if ok:
+            self._replay_health_timer.start()
+            self._set_tray_badge("#22c55e")
+            self.status_lbl.setText("リプレイ待機を自動復旧しました")
+        else:
+            self._set_replay_ui_stopped("リプレイ待機が予期せず停止しました")
+            self.tray.showMessage(
+                APP_NAME,
+                "インスタントリプレイ待機が停止しました。必要に応じて再度 ON にしてください。",
+                QSystemTrayIcon.MessageIcon.Warning,
+                3000,
+            )
+
     def toggle_replay_buffer(self) -> None:
         want_on = self.btn_replay_toggle.isChecked()
         if not want_on:
             self._replay_manager.stop()
-            self.btn_replay_toggle.setText("リプレイ待機: OFF")
-            self.btn_replay_save.setEnabled(False)
-            if hasattr(self, "act_replay_toggle"):
-                self.act_replay_toggle.setText("インスタントリプレイ待機を開始")
-            if hasattr(self, "act_replay_save"):
-                self.act_replay_save.setEnabled(False)
-            self._set_tray_badge(None)
-            self.status_lbl.setText("インスタントリプレイ待機を停止しました")
+            self._set_replay_ui_stopped("インスタントリプレイ待機を停止しました")
             GlassToast(self, "インスタントリプレイ待機を停止しました")
             return
 
@@ -1110,6 +1181,7 @@ class LauncherWindow(QMainWindow):
         if hasattr(self, "act_replay_save"):
             self.act_replay_save.setEnabled(True)
         self._set_tray_badge("#22c55e")
+        self._replay_health_timer.start()
         self.status_lbl.setText(msg)
         GlassToast(self, msg, duration_ms=3200)
 

@@ -66,7 +66,12 @@ def encode_image(img: Image.Image, fmt: str = "png", quality: int = 88) -> tuple
     buf = io.BytesIO()
     f = fmt.lower().lstrip(".")
     if f in ("jpg", "jpeg"):
-        img.convert("RGB").save(buf, format="JPEG", quality=quality, optimize=True)
+        if img.mode == "RGBA":
+            bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+            rgb = Image.alpha_composite(bg, img).convert("RGB")
+        else:
+            rgb = img.convert("RGB")
+        rgb.save(buf, format="JPEG", quality=quality, optimize=True)
         return buf.getvalue(), "jpg"
     if f == "webp":
         target = img.convert("RGBA") if img.mode == "RGBA" else img.convert("RGB")

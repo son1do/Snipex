@@ -269,6 +269,7 @@ def draw_freehand_pil(
     if len(points) < 2:
         return img
     if translucent:
+        has_alpha = img.mode == "RGBA"
         base = img.convert("RGBA")
         overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
         draw = ImageDraw.Draw(overlay)
@@ -277,7 +278,8 @@ def draw_freehand_pil(
         r = w // 2
         for px, py in (points[0], points[-1]):
             draw.ellipse((px - r, py - r, px + r, py + r), fill=(*color, 95))
-        return Image.alpha_composite(base, overlay).convert("RGB")
+        merged = Image.alpha_composite(base, overlay)
+        return merged if has_alpha else merged.convert("RGB")
     out = img.copy()
     draw = ImageDraw.Draw(out)
     draw.line(points, fill=color, width=max(1, width), joint="curve")
@@ -297,6 +299,7 @@ def draw_callout_pil(
     bold: bool = True,
     tail_dir: str = "bl",
 ) -> Image.Image:
+    has_alpha = img.mode == "RGBA"
     base = img.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
@@ -337,7 +340,8 @@ def draw_callout_pil(
         font = load_pil_font(font_size, bold=bold)
         draw.multiline_text((bx0 + 10, body_t + 8), text.strip(), fill=(248, 250, 252, 255), font=font, spacing=3)
 
-    return Image.alpha_composite(base, overlay).convert("RGB")
+    merged = Image.alpha_composite(base, overlay)
+    return merged if has_alpha else merged.convert("RGB")
 
 
 def draw_mosaic_brush_pil(
@@ -376,6 +380,7 @@ def draw_watermark_pil(img: Image.Image, text: str) -> Image.Image:
     clean = (text or "").strip()
     if not clean:
         return img
+    has_alpha = img.mode == "RGBA"
     base = img.convert("RGBA")
     overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
@@ -389,7 +394,8 @@ def draw_watermark_pil(img: Image.Image, text: str) -> Image.Image:
     y = max(margin, base.height - th - margin)
     draw.text((x + 1, y + 1), clean, font=font, fill=(0, 0, 0, 120))
     draw.text((x, y), clean, font=font, fill=(255, 255, 255, 165))
-    return Image.alpha_composite(base, overlay).convert("RGB")
+    merged = Image.alpha_composite(base, overlay)
+    return merged if has_alpha else merged.convert("RGB")
 
 
 def detect_solid_margin_crop(img: Image.Image, tolerance: int = 12) -> Rect | None:
