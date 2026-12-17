@@ -147,6 +147,9 @@ def test_settings_dialog_navigation_smoke(tmp_path: Path):
         dlg.nav_list.setCurrentRow(i)
         app.processEvents()
         assert dlg.pages.currentIndex() == i
+    dlg.gemini_key_edit.setText("")
+    dlg._test_gemini_key()
+    assert dlg.gemini_key_status.text() != ""
     dlg.close()
 
 
