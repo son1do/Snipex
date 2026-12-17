@@ -186,3 +186,73 @@ def test_downscale_edit_upscale_and_api_key_test(monkeypatch):
     assert upscaled.size == (200, 100)
     assert seen_bodies[-1]["generation_config"]["image_config"]["task"] == "upscale"
     assert all(b.get("type") == "image" for b in seen_bodies[-1]["input"])
+
+
+def test_mask_edit_decompose_layers_and_ocr_translate(monkeypatch):
+    import snipex.ai_bg_remove as mod
+    from snipex.ai_bg_remove import (
+        decompose_layers_nano_banana3,
+        edit_with_mask_nano_banana3,
+        translate_text_gemini,
+    )
+
+    seen_bodies: list[dict] = []
+
+    def fake_urlopen(req, timeout=0):
+        body = json.loads(req.data.decode("utf-8"))
+        seen_bodies.append(body)
+        if body.get("model") == "gemini-4-hydrogen":
+            return _FakeHTTPResponse(
+                {
+                    "steps": [
+                        {"type": "model_output", "content": [{"type": "text", "text": "こんにちは世界"}]}
+                    ]
+                }
+            )
+        bg = Image.new("RGB", (120, 80), (40, 50, 60))
+        fg = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
+        ImageDraw.Draw(fg).rectangle((30, 20, 90, 60), fill=(255, 80, 40, 255))
+        if body.get("response_format", {}).get("background") == "auto":
+            return _FakeHTTPResponse(
+                {
+                    "steps": [
+                        {
+                            "type": "model_output",
+                            "content": [
+                                {"type": "image", "mime_type": "image/png", "data": _encode_png_b64(bg)},
+                                {"type": "image", "mime_type": "image/png", "data": _encode_png_b64(fg)},
+                            ],
+                        }
+                    ]
+                }
+            )
+        return _FakeHTTPResponse(
+            {
+                "steps": [
+                    {
+                        "type": "model_output",
+                        "content": [{"type": "image", "mime_type": "image/png", "data": _encode_png_b64(bg)}],
+                    }
+                ]
+            }
+        )
+
+    monkeypatch.setattr(mod.urllib.request, "urlopen", fake_urlopen)
+
+    # Hard-mask edit (#10)
+    mask = Image.new("L", (120, 80), 0)
+    ImageDraw.Draw(mask).rectangle((40, 20, 80, 60), fill=255)
+    out = edit_with_mask_nano_banana3(Image.new("RGB", (120, 80), (10, 20, 30)), mask, "test-key", prompt="")
+    assert out.size == (120, 80)
+    anns = [b.get("annotations", [{}])[0].get("reference_type") for b in seen_bodies[-1]["input"] if b.get("type") == "image"]
+    assert anns == ["base_image", "mask"]
+
+    # Layer decomposition (#15)
+    layers = decompose_layers_nano_banana3(Image.new("RGB", (120, 80), (10, 20, 30)), "test-key")
+    assert len(layers) == 2
+    assert layers[0].mode == "RGB"
+    assert layers[1].mode == "RGBA" and layers[1].getpixel((5, 5))[3] == 0
+
+    # OCR translation (#26)
+    tr = translate_text_gemini("Hello world", "test-key", target_lang="ja")
+    assert tr == "こんにちは世界"

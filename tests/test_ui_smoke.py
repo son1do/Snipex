@@ -382,3 +382,36 @@ def test_history_preserves_rgba_alpha_on_disk(tmp_path: Path):
     win._hotkey_filter.unregister_all()
     win.deleteLater()
     app.processEvents()
+
+
+def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
+    from snipex.annotations import AnnotationItem
+    from snipex.config import ConfigManager
+    from snipex.ui.editor import EditorWindow
+
+    app = _ensure_qapp()
+    cfg = ConfigManager(config_path=tmp_path / "cfg.json")
+    cfg.set("confirm_unsaved_close", False, auto_save=False)
+
+    ed = EditorWindow(Image.new("RGB", (240, 160), (20, 30, 40)), cfg, app_name="GuideLayer")
+    ed.show()
+    app.processEvents()
+
+    # Overlay guides cycle & render cleanly (#24)
+    for expected in ("thirds", "grid", "safe169", "none"):
+        ed._cycle_overlay_guide()
+        assert ed.canvas._overlay_guide_mode == expected
+        assert not ed.canvas.grab().isNull()
+
+    # Layer list populates when items exist (#25)
+    ed.doc.add_item(AnnotationItem(kind="rect", x0=10, y0=10, x1=60, y1=50))
+    ed._refresh_canvas()
+    assert ed._layer_list_lay.count() == 1
+
+    # AI mask mode builds white-on-black L mask (#10)
+    ed.select_tool("ai_mask")
+    assert ed.ai_mask_bar.isVisible() is True
+    ed.canvas._ai_mask_strokes.append(([(40, 40), (100, 80)], 20))
+    mask = ed.canvas.build_ai_mask_image((240, 160))
+    assert mask.mode == "L" and mask.getpixel((70, 60)) == 255 and mask.getpixel((0, 0)) == 0
+    ed.close()

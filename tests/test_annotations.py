@@ -577,3 +577,54 @@ def test_bg_fill_and_custom_png_logo_watermark():
     after = doc.render().convert("RGB")
     diff = np.abs(np.asarray(after, dtype=np.int16) - np.asarray(before, dtype=np.int16)).sum()
     assert diff > 0
+
+
+def test_annotation_opacity_shadow_and_layer_controls():
+    import numpy as np
+
+    base = Image.new("RGB", (180, 120), (240, 240, 240))
+    doc = AnnotationDocument(base)
+    idx0 = doc.add_item(AnnotationItem(kind="rect", x0=20, y0=20, x1=90, y1=80, color="#FF3B30", width=4, opacity=0.5, shadow=True))
+    idx1 = doc.add_item(AnnotationItem(kind="ellipse", x0=50, y0=30, x1=140, y1=100, color="#0A84FF", width=4))
+    rendered = doc.render()
+    assert np.abs(np.asarray(rendered, dtype=np.int16) - np.asarray(base, dtype=np.int16)).sum() > 0
+
+    # Layer lock blocks hit_test & move (#25)
+    assert doc.hit_test(130, 60) == idx1
+    assert doc.toggle_item_lock(idx1) is True
+    assert doc.hit_test(130, 60) is None
+    doc.move_item(idx1, 10, 10)
+    assert doc.items[idx1].x0 == 50
+
+    # Layer visibility hides item from render
+    assert doc.toggle_item_visibility(idx0) is True
+    assert doc.items[idx0].visible is False
+
+    # Layer reorder swaps order
+    new_idx = doc.move_item_order(0, 1)
+    assert new_idx == 1
+    assert doc.items[1].kind == "rect"
+
+
+def test_sticker_outline_and_rgb_levels_adjustment():
+    import numpy as np
+
+    rgba = Image.new("RGBA", (120, 120), (0, 0, 0, 0))
+    ImageDraw.Draw(rgba).rectangle((40, 40, 80, 80), fill=(20, 120, 220, 255))
+    doc = AnnotationDocument(rgba)
+
+    # Sticker outline expands opaque border around cutout (#11)
+    assert doc.set_sticker_outline(True, width=8) is True
+    outlined = doc.render()
+    assert outlined.mode == "RGBA"
+    # Pixel 4px outside the original square (36, 60) becomes opaque white outline
+    assert outlined.getpixel((36, 60))[3] > 180
+    assert doc.undo() is True
+    assert doc.render().getpixel((36, 60))[3] == 0
+
+    # RGB levels adjustment (#16)
+    mid = Image.new("RGB", (60, 60), (128, 128, 128))
+    doc2 = AnnotationDocument(mid)
+    assert doc2.set_levels(black=20, gamma=1.5, white=235) is True
+    brightened = doc2.render()
+    assert brightened.getpixel((30, 30))[0] > 128
