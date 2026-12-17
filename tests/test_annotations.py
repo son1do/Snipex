@@ -354,3 +354,101 @@ def test_reset_style_restores_both_enhance_and_frame():
     assert restored.size == img.size
     assert np.array_equal(np.array(restored), np.array(img))
     assert doc.reset_style() is False
+
+
+def test_photo_grading_free_rotate_color_pop_and_reset():
+    # Two-tone red/blue image to verify color pop keeps red and desaturates blue
+    img = Image.new("RGB", (200, 120), (30, 80, 220))
+    ImageDraw.Draw(img).rectangle((20, 20, 90, 90), fill=(240, 40, 40))
+    doc = AnnotationDocument(img)
+
+    assert doc.set_photo_grading(
+        temperature=0.4,
+        tint=-0.2,
+        highlights=-0.3,
+        shadows=0.4,
+        vignette=0.6,
+        color_pop_enabled=True,
+        color_pop_color="#F02828",
+        color_pop_tolerance=35.0,
+        free_angle=12.0,
+    )
+    out = doc.render()
+    assert out.size == img.size
+    assert not np.array_equal(np.array(out), np.array(img))
+
+    assert doc.reset_style() is True
+    assert np.array_equal(np.array(doc.render()), np.array(img))
+
+
+def test_color_key_transparency_and_shape_cutouts():
+    img = Image.new("RGB", (180, 120), (255, 255, 255))
+    ImageDraw.Draw(img).rectangle((50, 30, 130, 90), fill=(40, 100, 200))
+    doc = AnnotationDocument(img)
+
+    doc.add_color_key((255, 255, 255), tolerance=25)
+    keyed = doc.render()
+    assert keyed.mode == "RGBA"
+    assert keyed.getpixel((5, 5))[3] == 0
+    assert keyed.getpixel((90, 60))[3] == 255
+
+    assert doc.set_shape_cutout("circle") is True
+    circ = doc.render()
+    assert circ.mode == "RGBA"
+    assert circ.size == (120, 120)
+    assert circ.getpixel((0, 0))[3] == 0
+    assert circ.getpixel((60, 60))[3] == 255
+
+    assert doc.set_shape_cutout("rounded", radius=24) is True
+    rnd = doc.render()
+    assert rnd.mode == "RGBA"
+    assert rnd.size == (180, 120)
+    assert rnd.getpixel((0, 0))[3] == 0
+
+
+def test_focus_blur_curved_double_dashed_arrows_and_image_stamp():
+    import io
+
+    img = Image.new("RGB", (240, 180), (40, 50, 70))
+    ImageDraw.Draw(img).rectangle((10, 10, 230, 170), outline=(220, 220, 220), width=4)
+    doc = AnnotationDocument(img)
+
+    doc.add_item(AnnotationItem(kind="focus_blur", x0=60, y0=40, x1=180, y1=140, intensity=10))
+    doc.add_item(
+        AnnotationItem(kind="arrow", x0=20, y0=20, x1=180, y1=120, arrow_style="curve", line_style="dashed", width=4)
+    )
+    doc.add_item(
+        AnnotationItem(kind="arrow", x0=20, y0=150, x1=200, y1=150, arrow_style="double", line_style="solid", width=3)
+    )
+    doc.add_item(AnnotationItem(kind="rect", x0=30, y0=30, x1=100, y1=80, line_style="dashed", width=3))
+    doc.add_item(AnnotationItem(kind="ellipse", x0=110, y0=30, x1=210, y1=90, line_style="dashed", width=3))
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (40, 40), (255, 200, 0, 255)).save(buf, format="PNG")
+    doc.add_item(AnnotationItem(kind="image_stamp", x0=90, y0=60, x1=130, y1=100, stamp_bytes=buf.getvalue()))
+
+    out = doc.render()
+    assert out.size == img.size
+    # Stamp center should reflect bright yellow
+    r, g, b = out.getpixel((110, 80))
+    assert r > 200 and g > 150 and b < 80
+
+
+def test_history_timeline_labels_and_jump():
+    img = Image.new("RGB", (120, 80), (20, 30, 40))
+    doc = AnnotationDocument(img)
+    doc.add_item(AnnotationItem(kind="rect", x0=10, y0=10, x1=50, y1=50))
+    doc.set_photo_grading(vignette=0.5)
+    doc.set_shape_cutout("circle")
+
+    labels = doc.history_labels
+    assert len(labels) == 4
+    assert labels[0] == "初期状態"
+    assert doc.history_index == 3
+
+    assert doc.jump_to_history(1) is True
+    assert doc.history_index == 1
+    assert len(doc.items) == 1
+    assert doc.state.vignette == 0.0
+    assert doc.jump_to_history(3) is True
+    assert doc.state.cutout_shape == "circle"

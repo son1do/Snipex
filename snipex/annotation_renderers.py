@@ -81,10 +81,11 @@ def _draw_dashed_polyline(
         pos = 0.0
         while pos < seg_len:
             phase = acc % cycle
-            if phase < dash_len:
+            if phase < dash_len - 1e-6:
                 step = min(dash_len - phase, seg_len - pos)
+                step = max(step, min(0.5, seg_len - pos))
                 t0 = pos / seg_len
-                t1 = (pos + step) / seg_len
+                t1 = min(1.0, (pos + step) / seg_len)
                 draw.line(
                     [(x0 + (x1 - x0) * t0, y0 + (y1 - y0) * t0), (x0 + (x1 - x0) * t1, y0 + (y1 - y0) * t1)],
                     fill=color,
@@ -92,6 +93,9 @@ def _draw_dashed_polyline(
                 )
             else:
                 step = min(cycle - phase, seg_len - pos)
+                step = max(step, min(0.5, seg_len - pos))
+            if step <= 1e-6:
+                break
             pos += step
             acc += step
 

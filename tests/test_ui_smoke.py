@@ -52,7 +52,12 @@ def test_editor_window_offscreen_smoke_and_inspector_fit(tmp_path: Path):
     ed.cancel_interactive_crop()
     ed.frame_chk.setChecked(True)
     ed.btn_auto_enhance.click()
+    ed.pick_color_at((20, 20))
+    ed.apply_color_key_at((10, 10))
+    ed._apply_shape_cutout("circle")
     assert ed.doc.history_index > 0
+    ed._jump_history(0)
+    assert ed.doc.history_index == 0
     ed.undo()
     ed.redo()
     ed.close()
