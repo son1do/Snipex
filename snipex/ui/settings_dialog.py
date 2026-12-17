@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 from ..ai_bg_remove import resolve_gemini_api_key, test_gemini_api_key
 from ..config import ConfigManager
 from ..export_manager import generate_filename
-from ..replay_buffer import find_ffmpeg
+from ..replay_buffer import find_ffmpeg, format_replay_duration, list_replay_monitors
 from ..secret_store import protect_secret, unprotect_secret
 from .icons import svg_icon
 from .theme import UI_TONE_LABELS, apply_app_tone, enable_clear_window
@@ -237,19 +237,31 @@ class SettingsDialog(QDialog):
 
         grp_replay = QGroupBox("インスタントリプレイ (ShadowPlay風・外部FFmpeg)")
         form_rep = QFormLayout(grp_replay)
-        self.replay_dur_combo = QComboBox()
-        for rlbl, rsec in (
-            ("1 分 (60秒)", 60),
-            ("3 分 (180秒)", 180),
-            ("5 分 (300秒・標準)", 300),
-            ("10 分 (600秒)", 600),
-            ("20 分 (1200秒)", 1200),
-            ("30 分 (1800秒)", 1800),
-        ):
-            self.replay_dur_combo.addItem(rlbl, rsec)
-        rd_idx = self.replay_dur_combo.findData(int(self.config.get("replay_duration_sec", 300)))
-        if rd_idx >= 0:
-            self.replay_dur_combo.setCurrentIndex(rd_idx)
+
+        self.replay_monitor_combo = QComboBox()
+        for info in list_replay_monitors():
+            self.replay_monitor_combo.addItem(str(info["label"]), str(info["id"]))
+        saved_mon = str(self.config.get("replay_monitor", "all") or "all")
+        rm_idx = self.replay_monitor_combo.findData(saved_mon)
+        if rm_idx >= 0:
+            self.replay_monitor_combo.setCurrentIndex(rm_idx)
+
+        dur_row = QHBoxLayout()
+        dur_row.setSpacing(8)
+        self.replay_dur_spin = QSpinBox()
+        self.replay_dur_spin.setRange(30, 1800)
+        self.replay_dur_spin.setSingleStep(30)
+        self.replay_dur_spin.setSuffix(" 秒")
+        init_dur = max(30, min(1800, int(self.config.get("replay_duration_sec", 300))))
+        self.replay_dur_spin.setValue(init_dur)
+        self.replay_dur_hint = QLabel(f"({format_replay_duration(init_dur)})")
+        self.replay_dur_hint.setObjectName("mutedLabel")
+        self.replay_dur_spin.valueChanged.connect(
+            lambda v: self.replay_dur_hint.setText(f"({format_replay_duration(v)})")
+        )
+        dur_row.addWidget(self.replay_dur_spin)
+        dur_row.addWidget(self.replay_dur_hint)
+        dur_row.addStretch()
 
         self.replay_fps_combo = QComboBox()
         for rfps in (15, 24, 30, 60):
@@ -279,7 +291,8 @@ class SettingsDialog(QDialog):
         self.replay_ff_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self._set_ffmpeg_status_label(detected_ff)
 
-        form_rep.addRow("遡り保存時間:", self.replay_dur_combo)
+        form_rep.addRow("録画対象モニター:", self.replay_monitor_combo)
+        form_rep.addRow("遡り保存時間:", dur_row)
         form_rep.addRow("フレームレート:", self.replay_fps_combo)
         form_rep.addRow("", self.chk_replay_audio)
         form_rep.addRow("音声デバイス:", self.replay_audio_dev_edit)
@@ -518,7 +531,8 @@ class SettingsDialog(QDialog):
         self.config.set("record_duration_sec", self.rec_dur_spin.value(), auto_save=False)
         self.config.set("record_fps", self.rec_fps_spin.value(), auto_save=False)
         self.config.set("record_format", self.rec_fmt_combo.currentData(), auto_save=False)
-        self.config.set("replay_duration_sec", int(self.replay_dur_combo.currentData() or 300), auto_save=False)
+        self.config.set("replay_monitor", str(self.replay_monitor_combo.currentData() or "all"), auto_save=False)
+        self.config.set("replay_duration_sec", int(self.replay_dur_spin.value()), auto_save=False)
         self.config.set("replay_fps", int(self.replay_fps_combo.currentData() or 30), auto_save=False)
         self.config.set("replay_audio_enabled", self.chk_replay_audio.isChecked(), auto_save=False)
         self.config.set("replay_audio_device", self.replay_audio_dev_edit.text().strip() or "auto", auto_save=False)

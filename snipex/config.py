@@ -36,7 +36,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "record_duration_sec": 8,
     "record_fps": 10,
     "record_format": "webp",  # "webp" | "gif" | "mp4"
-    "replay_duration_sec": 300,  # 5 minutes default (60..1800)
+    "replay_monitor": "all",  # "all" | "monitor:1" | "monitor:2" ...
+    "replay_duration_sec": 300,  # 5 minutes default (30..1800)
     "replay_fps": 30,
     "replay_audio_enabled": True,
     "replay_audio_device": "auto",

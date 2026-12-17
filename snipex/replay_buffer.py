@@ -16,6 +16,17 @@ from .export_manager import resolve_unique_output_path
 SEGMENT_SECONDS = 10
 _CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
+
+def format_replay_duration(sec: int) -> str:
+    """Format replay duration seconds concisely in Japanese (e.g. '30秒', '1分', '1分30秒', '5分')."""
+    s = max(1, int(sec))
+    mins, rem = divmod(s, 60)
+    if mins == 0:
+        return f"{rem}秒"
+    if rem == 0:
+        return f"{mins}分"
+    return f"{mins}分{rem}秒"
+
 _LOOPBACK_AUDIO_KEYWORDS = (
     "virtual-audio-capturer",
     "stereo mix",
@@ -152,6 +163,43 @@ def _encoder_args(encoder: str, fps: int) -> list[str]:
     return ["-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency", "-crf", "25", "-g", gop]
 
 
+def list_replay_monitors() -> list[dict]:
+    """List available display targets ('all' + each individual monitor with physical geometry)."""
+    targets: list[dict] = [{"id": "all", "label": "全モニター", "rect": None}]
+    try:
+        import mss
+
+        with mss.MSS() as sct:
+            for idx, mon in enumerate(sct.monitors[1:], start=1):
+                left = int(mon["left"])
+                top = int(mon["top"])
+                width = int(mon["width"])
+                height = int(mon["height"])
+                is_primary = left == 0 and top == 0
+                suffix = " · メイン" if is_primary else ""
+                targets.append(
+                    {
+                        "id": f"monitor:{idx}",
+                        "label": f"モニター {idx} ({width}×{height}{suffix})",
+                        "rect": (left, top, width, height),
+                    }
+                )
+    except Exception:
+        pass
+    return targets
+
+
+def resolve_monitor_rect(monitor_id: str | None) -> tuple[tuple[int, int, int, int] | None, str]:
+    """Resolve a monitor_id ('all' | 'monitor:N') to (physical_rect_or_None, display_label)."""
+    mid = (monitor_id or "all").strip().lower()
+    if mid in ("", "all"):
+        return None, "全モニター"
+    for info in list_replay_monitors():
+        if info["id"] == mid:
+            return info["rect"], str(info["label"])
+    return None, "全モニター"
+
+
 def build_segment_command(
     ffmpeg_path: str,
     segment_dir: Path,
@@ -160,6 +208,7 @@ def build_segment_command(
     encoder: str = "libx264",
     audio_args: list[str] | None = None,
     segment_seconds: int = SEGMENT_SECONDS,
+    capture_rect: tuple[int, int, int, int] | None = None,
 ) -> list[str]:
     """Build the ffmpeg command for circular ring-buffer segment recording."""
     fps = max(10, min(60, int(fps)))
@@ -179,9 +228,11 @@ def build_segment_command(
         str(fps),
         "-draw_mouse",
         "1",
-        "-i",
-        "desktop",
     ]
+    if capture_rect is not None:
+        ox, oy, cw, ch = capture_rect
+        cmd.extend(["-offset_x", str(int(ox)), "-offset_y", str(int(oy)), "-video_size", f"{int(cw)}x{int(ch)}"])
+    cmd.extend(["-i", "desktop"])
     if audio_args:
         cmd.extend(audio_args)
 
@@ -291,6 +342,7 @@ class ReplayBufferManager:
         self._started_at: float = 0.0
         self.active_encoder: str = ""
         self.active_audio_label: str = "オフ"
+        self.active_monitor_label: str = "全モニター"
 
     @property
     def is_running(self) -> bool:
@@ -331,6 +383,7 @@ class ReplayBufferManager:
         audio_enabled: bool = True,
         audio_device: str = "auto",
         ffmpeg_path: str = "",
+        monitor_id: str = "all",
     ) -> tuple[bool, str]:
         with self._lock:
             if self._proc is not None and self._proc.poll() is None:
@@ -340,6 +393,7 @@ class ReplayBufferManager:
             if not ff:
                 return False, "FFMPEG_NOT_FOUND"
 
+            capture_rect, monitor_label = resolve_monitor_rect(monitor_id)
             encoder = detect_best_h264_encoder(ff)
             wasapi_dev: LoopbackDeviceInfo | None = None
             if audio_enabled and audio_device.strip().lower() in ("", "auto"):
@@ -377,6 +431,7 @@ class ReplayBufferManager:
                     fps=fps,
                     encoder=enc,
                     audio_args=audio_args,
+                    capture_rect=capture_rect,
                 )
                 # Redirect stderr to a file instead of a PIPE so long-running ffmpeg never deadlocks on pipe fill
                 lf = open(log_path, "wb")
@@ -441,7 +496,11 @@ class ReplayBufferManager:
             self._started_at = time.monotonic()
             self.active_encoder = encoder
             self.active_audio_label = audio_label
-            return True, f"リプレイ待機開始 ({duration_sec // 60}分 / {fps}fps / {encoder} / 音声: {audio_label})"
+            self.active_monitor_label = monitor_label
+            return (
+                True,
+                f"リプレイ待機開始 ({monitor_label} / {format_replay_duration(duration_sec)} / {fps}fps / {encoder} / 音声: {audio_label})",
+            )
 
     def stop(self) -> None:
         with self._lock:

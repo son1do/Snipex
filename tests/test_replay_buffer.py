@@ -9,6 +9,8 @@ from snipex.replay_buffer import (
     build_segment_command,
     detect_audio_input_args,
     detect_best_h264_encoder,
+    format_replay_duration,
+    resolve_monitor_rect,
     select_recent_segments,
 )
 
@@ -177,3 +179,46 @@ def test_cleanup_stale_replay_dirs_and_disk_usage(tmp_path: Path):
     mgr = ReplayBufferManager()
     mgr._segment_dir = active_dir
     assert mgr.disk_usage_bytes == 8000
+
+
+def test_build_segment_command_with_monitor_capture_rect(tmp_path: Path):
+    cmd = build_segment_command(
+        "ffmpeg.exe",
+        tmp_path,
+        duration_sec=90,
+        fps=30,
+        encoder="libx264",
+        audio_args=[],
+        capture_rect=(-1920, 0, 1920, 1080),
+    )
+    i_idx = cmd.index("-i")
+    ox_idx = cmd.index("-offset_x")
+    oy_idx = cmd.index("-offset_y")
+    sz_idx = cmd.index("-video_size")
+    assert ox_idx < i_idx and oy_idx < i_idx and sz_idx < i_idx
+    assert cmd[ox_idx + 1] == "-1920"
+    assert cmd[oy_idx + 1] == "0"
+    assert cmd[sz_idx + 1] == "1920x1080"
+
+
+def test_resolve_monitor_rect_and_format_duration(monkeypatch):
+    import snipex.replay_buffer as rb
+
+    monkeypatch.setattr(
+        rb,
+        "list_replay_monitors",
+        lambda: [
+            {"id": "all", "label": "全モニター", "rect": None},
+            {"id": "monitor:1", "label": "モニター 1 (1920×1080 · メイン)", "rect": (0, 0, 1920, 1080)},
+            {"id": "monitor:2", "label": "モニター 2 (2560×1440)", "rect": (1920, 0, 2560, 1440)},
+        ],
+    )
+    assert resolve_monitor_rect("all") == (None, "全モニター")
+    assert resolve_monitor_rect("monitor:2") == ((1920, 0, 2560, 1440), "モニター 2 (2560×1440)")
+    assert resolve_monitor_rect("monitor:99") == (None, "全モニター")
+
+    assert format_replay_duration(30) == "30秒"
+    assert format_replay_duration(60) == "1分"
+    assert format_replay_duration(90) == "1分30秒"
+    assert format_replay_duration(300) == "5分"
+    assert format_replay_duration(1800) == "30分"

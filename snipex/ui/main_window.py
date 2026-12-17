@@ -46,7 +46,7 @@ from ..capture_engine import capture_region, capture_virtual_screen, detect_targ
 from ..config import ConfigManager
 from ..history_store import CaptureHistoryStore, decode_history_webp
 from ..qr_decoder import decode_qr_codes
-from ..replay_buffer import ReplayBufferManager
+from ..replay_buffer import ReplayBufferManager, format_replay_duration, list_replay_monitors
 from ..uia_snap import collect_ui_elements
 from ..win32_utils import Rect, create_global_hotkey_filter, get_foreground_window_info
 from .capture_guides import _CaptureFrameGuide, _CountdownBanner, _ShutterFlashOverlay
@@ -305,7 +305,8 @@ class LauncherWindow(QMainWindow):
         btn_rec.clicked.connect(lambda: self.trigger_capture("record"))
         grid.addWidget(btn_rec, 3, 0, 1, 2)
 
-        replay_mins = max(1, int(self.config.get("replay_duration_sec", 300)) // 60)
+        replay_dur_sec = max(30, int(self.config.get("replay_duration_sec", 300)))
+        replay_dur_lbl = format_replay_duration(replay_dur_sec)
         self.btn_replay_toggle = QPushButton("リプレイ待機: OFF")
         self.btn_replay_toggle.setCheckable(True)
         self.btn_replay_toggle.setIcon(svg_icon("record", "#22c55e", 17))
@@ -315,7 +316,7 @@ class LauncherWindow(QMainWindow):
         self.btn_replay_toggle.clicked.connect(self.toggle_replay_buffer)
         grid.addWidget(self.btn_replay_toggle, 4, 0)
 
-        self.btn_replay_save = QPushButton(f"直近{replay_mins}分を保存\n(Ctrl+Shift+F10)")
+        self.btn_replay_save = QPushButton(f"直近{replay_dur_lbl}を保存\n(Ctrl+Shift+F10)")
         self.btn_replay_save.setIcon(svg_icon("save", None, 17))
         self.btn_replay_save.setIconSize(QSize(17, 17))
         self.btn_replay_save.setMinimumHeight(46)
@@ -325,6 +326,34 @@ class LauncherWindow(QMainWindow):
         grid.addWidget(self.btn_replay_save, 4, 1)
 
         root.addLayout(grid)
+
+        # Quick replay target monitor & duration controls
+        replay_opt_row = QHBoxLayout()
+        replay_opt_row.setSpacing(6)
+        lbl_mon = QLabel("録画画面:")
+        lbl_mon.setObjectName("mutedLabel")
+        replay_opt_row.addWidget(lbl_mon)
+
+        self.replay_monitor_combo = QComboBox()
+        self.replay_monitor_combo.setMinimumWidth(0)
+        self.replay_monitor_combo.setSizeAdjustPolicy(
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
+        )
+        self.replay_monitor_combo.setToolTip("リプレイ待機で録画するモニターを選択（稼働中に変更すると自動で再起動します）")
+        self.replay_monitor_combo.currentIndexChanged.connect(self._on_replay_quick_changed)
+        replay_opt_row.addWidget(self.replay_monitor_combo, 1)
+
+        lbl_dur = QLabel("待機時間:")
+        lbl_dur.setObjectName("mutedLabel")
+        replay_opt_row.addWidget(lbl_dur)
+
+        self.replay_dur_combo = QComboBox()
+        self.replay_dur_combo.setMinimumWidth(92)
+        self.replay_dur_combo.setToolTip("直近何秒・何分を遡って保存するかを選択（細かい秒数は設定画面でも指定可）")
+        self.replay_dur_combo.currentIndexChanged.connect(self._on_replay_quick_changed)
+        replay_opt_row.addWidget(self.replay_dur_combo)
+        self._sync_replay_quick_controls()
+        root.addLayout(replay_opt_row)
 
         self.status_lbl = QLabel("待機中 — 画像ファイルのD&Dや Ctrl+V でもエディタを開けます")
         self.status_lbl.setObjectName("mutedLabel")
@@ -420,9 +449,9 @@ class LauncherWindow(QMainWindow):
         self.history_drawer.setVisible(show)
         self._refresh_history_ui()
         if show:
-            self.resize(max(self.width(), 510), max(self.height(), 600))
+            self.resize(max(self.width(), 530), max(self.height(), 636))
         else:
-            self.resize(max(self.width(), 510), 420)
+            self.resize(max(self.width(), 530), 470)
 
     @property
     def _history_store(self) -> CaptureHistoryStore:
@@ -485,15 +514,15 @@ class LauncherWindow(QMainWindow):
             self.resize(410, 94)
         else:
             self.stack.setCurrentIndex(0)
-            self.setMinimumSize(530, 420)
+            self.setMinimumSize(530, 456)
             geoms = self.config.get("window_geometries", {})
             saved = geoms.get("launcher") if isinstance(geoms, dict) else None
             if restore_pos and isinstance(saved, dict) and all(k in saved for k in ("x", "y", "w", "h")):
-                cand = QRect(int(saved["x"]), int(saved["y"]), max(530, int(saved["w"])), max(420, int(saved["h"])))
+                cand = QRect(int(saved["x"]), int(saved["y"]), max(530, int(saved["w"])), max(456, int(saved["h"])))
                 if any(s.availableGeometry().intersects(cand) for s in QApplication.screens()):
                     self.setGeometry(cand)
                     return
-            self.resize(540, 436)
+            self.resize(540, 470)
 
     def _save_launcher_geometry(self) -> None:
         if self.btn_dock_mode.isChecked():
@@ -727,6 +756,7 @@ class LauncherWindow(QMainWindow):
     def open_settings(self, parent_widget: QWidget | None = None) -> None:
         owner = parent_widget if isinstance(parent_widget, QWidget) else self
         old_replay_cfg = (
+            self.config.get("replay_monitor"),
             self.config.get("replay_duration_sec"),
             self.config.get("replay_fps"),
             self.config.get("replay_audio_enabled"),
@@ -737,12 +767,14 @@ class LauncherWindow(QMainWindow):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             toast_parent = owner if shiboken6.isValid(owner) else self
             self._register_hotkeys_with_feedback(show_toast=True, toast_parent=toast_parent)
+            self._sync_replay_quick_controls()
             self._refresh_replay_labels()
             self.refresh_theme_icons()
             for ed in list(self._editors):
                 if shiboken6.isValid(ed):
                     ed.reload_presets()
             new_replay_cfg = (
+                self.config.get("replay_monitor"),
                 self.config.get("replay_duration_sec"),
                 self.config.get("replay_fps"),
                 self.config.get("replay_audio_enabled"),
@@ -1099,13 +1131,51 @@ class LauncherWindow(QMainWindow):
             dlg.activateWindow()
             dlg.exec()
 
+    def _sync_replay_quick_controls(self) -> None:
+        if hasattr(self, "replay_monitor_combo"):
+            self.replay_monitor_combo.blockSignals(True)
+            self.replay_monitor_combo.clear()
+            for info in list_replay_monitors():
+                self.replay_monitor_combo.addItem(str(info["label"]), str(info["id"]))
+            saved_mon = str(self.config.get("replay_monitor", "all") or "all")
+            idx = self.replay_monitor_combo.findData(saved_mon)
+            self.replay_monitor_combo.setCurrentIndex(idx if idx >= 0 else 0)
+            self.replay_monitor_combo.blockSignals(False)
+
+        if hasattr(self, "replay_dur_combo"):
+            self.replay_dur_combo.blockSignals(True)
+            self.replay_dur_combo.clear()
+            presets = [30, 60, 120, 180, 300, 600, 900, 1200, 1800]
+            saved_dur = max(30, min(1800, int(self.config.get("replay_duration_sec", 300))))
+            if saved_dur not in presets:
+                presets.append(saved_dur)
+                presets.sort()
+            for sec in presets:
+                self.replay_dur_combo.addItem(format_replay_duration(sec), sec)
+            didx = self.replay_dur_combo.findData(saved_dur)
+            self.replay_dur_combo.setCurrentIndex(didx if didx >= 0 else 0)
+            self.replay_dur_combo.blockSignals(False)
+
+    def _on_replay_quick_changed(self) -> None:
+        mon = str(self.replay_monitor_combo.currentData() or "all") if hasattr(self, "replay_monitor_combo") else "all"
+        dur = int(self.replay_dur_combo.currentData() or 300) if hasattr(self, "replay_dur_combo") else 300
+        old_mon = str(self.config.get("replay_monitor", "all") or "all")
+        old_dur = int(self.config.get("replay_duration_sec", 300))
+        if mon == old_mon and dur == old_dur:
+            return
+        self.config.set("replay_monitor", mon, auto_save=False)
+        self.config.set("replay_duration_sec", dur, auto_save=True)
+        self._refresh_replay_labels()
+        if self._replay_manager.is_running:
+            self._restart_replay_buffer()
+
     def _refresh_replay_labels(self) -> None:
-        mins = max(1, int(self.config.get("replay_duration_sec", 300)) // 60)
+        dur_lbl = format_replay_duration(max(30, int(self.config.get("replay_duration_sec", 300))))
         hk = str((self.config.get("hotkeys", {}) or {}).get("save_replay", "Ctrl+Shift+F10"))
         if hasattr(self, "btn_replay_save"):
-            self.btn_replay_save.setText(f"直近{mins}分を保存\n({hk})")
+            self.btn_replay_save.setText(f"直近{dur_lbl}を保存\n({hk})")
         if hasattr(self, "act_replay_save"):
-            self.act_replay_save.setText(f"直近{mins}分リプレイを保存 ({hk})")
+            self.act_replay_save.setText(f"直近{dur_lbl}リプレイを保存 ({hk})")
 
     def _toggle_replay_from_tray(self) -> None:
         if hasattr(self, "btn_replay_toggle"):
@@ -1142,6 +1212,7 @@ class LauncherWindow(QMainWindow):
             audio_enabled=bool(self.config.get("replay_audio_enabled", True)),
             audio_device=str(self.config.get("replay_audio_device", "auto")),
             ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
+            monitor_id=str(self.config.get("replay_monitor", "all") or "all"),
         )
         if ok:
             self._replay_health_timer.start()
@@ -1187,12 +1258,13 @@ class LauncherWindow(QMainWindow):
             self.btn_replay_toggle.setIcon(svg_icon("record", dot_col, 17))
             self.btn_replay_toggle.setToolTip(
                 f"リプレイ待機中 ({el_str} / {tot_str})\n"
+                f"録画画面: {self._replay_manager.active_monitor_label}\n"
                 f"一時領域使用量: {disk_mb:.1f} MB\n"
                 f"エンコーダ: {self._replay_manager.active_encoder or 'auto'} / 音声: {self._replay_manager.active_audio_label}"
             )
         if hasattr(self, "status_lbl"):
             self.status_lbl.setText(
-                f"リプレイ待機中: {el_str} / {tot_str} · 一時領域 {disk_mb:.1f} MB ({self._replay_manager.active_audio_label})"
+                f"リプレイ待機中: {el_str}/{tot_str} · {self._replay_manager.active_monitor_label} · {disk_mb:.1f} MB"
             )
 
     def _check_replay_health(self) -> None:
@@ -1206,6 +1278,7 @@ class LauncherWindow(QMainWindow):
             audio_enabled=bool(self.config.get("replay_audio_enabled", True)),
             audio_device=str(self.config.get("replay_audio_device", "auto")),
             ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
+            monitor_id=str(self.config.get("replay_monitor", "all") or "all"),
         )
         if ok:
             self._replay_health_timer.start()
@@ -1234,6 +1307,7 @@ class LauncherWindow(QMainWindow):
             audio_enabled=bool(self.config.get("replay_audio_enabled", True)),
             audio_device=str(self.config.get("replay_audio_device", "auto")),
             ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
+            monitor_id=str(self.config.get("replay_monitor", "all") or "all"),
         )
         if not ok:
             self.btn_replay_toggle.blockSignals(True)
@@ -1245,8 +1319,8 @@ class LauncherWindow(QMainWindow):
                 QMessageBox.warning(self, "リプレイ開始エラー", msg)
             return
 
-        mins = max(1, int(self.config.get("replay_duration_sec", 300)) // 60)
-        self.btn_replay_toggle.setText(f"リプレイ待機: ON ({mins}分)")
+        dur_lbl = format_replay_duration(max(30, int(self.config.get("replay_duration_sec", 300))))
+        self.btn_replay_toggle.setText(f"リプレイ待機: ON ({dur_lbl})")
         self.btn_replay_save.setEnabled(True)
         if hasattr(self, "act_replay_toggle"):
             self.act_replay_toggle.setText("インスタントリプレイ待機を停止")
