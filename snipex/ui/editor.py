@@ -563,22 +563,7 @@ class EditorWindow(QMainWindow):
         b_in.clicked.connect(lambda: self.canvas.set_zoom(self.canvas.zoom * 1.15))
         self._themed_icon_buttons.append((b_in, "zoom_in"))
 
-        b_fit = QPushButton("Fit")
-        b_fit.setFixedHeight(24)
-        b_fit.setToolTip("ウィンドウに収める")
-        b_fit.clicked.connect(self.canvas.fit_to_viewport)
-
-        b_fit_w = QPushButton("W")
-        b_fit_w.setFixedSize(26, 24)
-        b_fit_w.setToolTip("横幅に合わせる（縦長スクロール画像向け）")
-        b_fit_w.clicked.connect(self.canvas.fit_width_to_viewport)
-
-        b_bg = QPushButton("背景")
-        b_bg.setFixedHeight(24)
-        b_bg.setToolTip("背景パターン切替（ドット / 市松 / ダーク単色）")
-        b_bg.clicked.connect(self._cycle_canvas_backdrop)
-
-        for w in (b_out, self.zoom_pct_btn, b_in, b_fit, b_fit_w, b_bg):
+        for w in (b_out, self.zoom_pct_btn, b_in):
             lay.addWidget(w)
 
         pill.adjustSize()
