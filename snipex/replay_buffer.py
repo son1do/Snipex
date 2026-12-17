@@ -551,6 +551,7 @@ class ReplayBufferManager:
         pattern: str = "{date}_{time}_{app}",
         subfolder_mode: str = "none",
         app_name: str = "Replay",
+        override_duration_sec: int | None = None,
     ) -> Path:
         """Losslessly concatenate recent ring-buffer segments into a single MP4 file."""
         with self._lock:
@@ -559,6 +560,9 @@ class ReplayBufferManager:
             seg_dir = self._segment_dir
             ff = self._ffmpeg_path
             duration_sec = self._duration_sec
+
+        if override_duration_sec is not None and int(override_duration_sec) > 0:
+            duration_sec = min(duration_sec, max(10, int(override_duration_sec)))
 
         segments = select_recent_segments(seg_dir, duration_sec)
         if not segments:

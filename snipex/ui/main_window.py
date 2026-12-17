@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStackedWidget,
     QSystemTrayIcon,
@@ -162,6 +163,12 @@ class LauncherWindow(QMainWindow):
         self._restore_mode_and_geometry()
         self._setup_tray()
         self._setup_hotkeys()
+        self._screens_connected = False
+        app_inst = QApplication.instance()
+        if app_inst is not None:
+            app_inst.screenAdded.connect(self._on_screens_changed)
+            app_inst.screenRemoved.connect(self._on_screens_changed)
+            self._screens_connected = True
         QShortcut(QKeySequence("Ctrl+V"), self, self.open_from_clipboard)
         QShortcut(QKeySequence("Ctrl+O"), self, self.open_image_file)
         enable_clear_window(self, mode="acrylic")
@@ -316,16 +323,42 @@ class LauncherWindow(QMainWindow):
         self.btn_replay_toggle.clicked.connect(self.toggle_replay_buffer)
         grid.addWidget(self.btn_replay_toggle, 4, 0)
 
+        save_row_w = QWidget()
+        save_row = QHBoxLayout(save_row_w)
+        save_row.setContentsMargins(0, 0, 0, 0)
+        save_row.setSpacing(4)
+
         self.btn_replay_save = QPushButton(f"直近{replay_dur_lbl}を保存\n(Ctrl+Shift+F10)")
         self.btn_replay_save.setIcon(svg_icon("save", None, 17))
         self.btn_replay_save.setIconSize(QSize(17, 17))
         self.btn_replay_save.setMinimumHeight(46)
         self.btn_replay_save.setEnabled(False)
-        self.btn_replay_save.clicked.connect(self.save_instant_replay)
+        self.btn_replay_save.clicked.connect(lambda: self.save_instant_replay())
         self._themed_buttons.append((self.btn_replay_save, "save", 17, None))
-        grid.addWidget(self.btn_replay_save, 4, 1)
+        save_row.addWidget(self.btn_replay_save, 1)
+
+        self.btn_replay_save_quick = QPushButton("▾")
+        self.btn_replay_save_quick.setFixedSize(26, 46)
+        self.btn_replay_save_quick.setEnabled(False)
+        self.btn_replay_save_quick.setToolTip("直近 30秒 / 1分 / 2分 だけ切り出して即保存")
+        self.btn_replay_save_quick.clicked.connect(self._open_replay_quick_save_menu)
+        save_row.addWidget(self.btn_replay_save_quick)
+        grid.addWidget(save_row_w, 4, 1)
 
         root.addLayout(grid)
+
+        # Live replay buffer progress meter (visible only while replay buffer is active #20)
+        self.replay_progress_bar = QProgressBar()
+        self.replay_progress_bar.setRange(0, 100)
+        self.replay_progress_bar.setValue(0)
+        self.replay_progress_bar.setTextVisible(False)
+        self.replay_progress_bar.setFixedHeight(5)
+        self.replay_progress_bar.setStyleSheet(
+            "QProgressBar { background-color: rgba(148, 163, 184, 38); border: none; border-radius: 2px; }"
+            "QProgressBar::chunk { background-color: #22c55e; border-radius: 2px; }"
+        )
+        self.replay_progress_bar.setVisible(False)
+        root.addWidget(self.replay_progress_bar)
 
         # Quick replay target monitor & duration controls
         replay_opt_row = QHBoxLayout()
@@ -639,12 +672,27 @@ class LauncherWindow(QMainWindow):
         QApplication.instance().installNativeEventFilter(self._hotkey_filter)
         self._register_hotkeys_with_feedback(show_toast=False)
 
+    def _on_screens_changed(self, _screen=None) -> None:
+        if not shiboken6.isValid(self):
+            return
+        self._sync_replay_quick_controls()
+
     def _teardown_hotkeys(self) -> None:
+        app = QApplication.instance()
+        if app is not None and getattr(self, "_screens_connected", False):
+            self._screens_connected = False
+            try:
+                app.screenAdded.disconnect(self._on_screens_changed)
+            except Exception:
+                pass
+            try:
+                app.screenRemoved.disconnect(self._on_screens_changed)
+            except Exception:
+                pass
         hk = getattr(self, "_hotkey_filter", None)
         if hk is None:
             return
         hk.unregister_all()
-        app = QApplication.instance()
         if app is not None:
             app.removeNativeEventFilter(hk)
         self._hotkey_filter = None
@@ -1188,6 +1236,15 @@ class LauncherWindow(QMainWindow):
             self.act_replay_save.setText(f"直近{dur_lbl}リプレイを保存 ({hk})")
 
     def _toggle_replay_from_tray(self) -> None:
+        if hasattr(self, "replay_progress_bar"):
+            pct = min(100, int(round(el * 100.0 / tot)))
+            self.replay_progress_bar.setValue(pct)
+            chunk_col = "#22c55e" if self._replay_pulse_on else "#16a34a"
+            self.replay_progress_bar.setStyleSheet(
+                "QProgressBar { background-color: rgba(148, 163, 184, 38); border: none; border-radius: 2px; }"
+                f"QProgressBar::chunk {{ background-color: {chunk_col}; border-radius: 2px; }}"
+            )
+            self.replay_progress_bar.setVisible(True)
         if hasattr(self, "btn_replay_toggle"):
             self.btn_replay_toggle.setChecked(not self._replay_manager.is_running)
         self.toggle_replay_buffer()
@@ -1236,6 +1293,15 @@ class LauncherWindow(QMainWindow):
     def _set_replay_ui_stopped(self, status_msg: str) -> None:
         self._replay_health_timer.stop()
         self._replay_ui_timer.stop()
+        if hasattr(self, "replay_progress_bar"):
+            pct = min(100, int(round(el * 100.0 / tot)))
+            self.replay_progress_bar.setValue(pct)
+            chunk_col = "#22c55e" if self._replay_pulse_on else "#16a34a"
+            self.replay_progress_bar.setStyleSheet(
+                "QProgressBar { background-color: rgba(148, 163, 184, 38); border: none; border-radius: 2px; }"
+                f"QProgressBar::chunk {{ background-color: {chunk_col}; border-radius: 2px; }}"
+            )
+            self.replay_progress_bar.setVisible(True)
         if hasattr(self, "btn_replay_toggle"):
             self.btn_replay_toggle.blockSignals(True)
             self.btn_replay_toggle.setChecked(False)
@@ -1245,6 +1311,11 @@ class LauncherWindow(QMainWindow):
             self.btn_replay_toggle.blockSignals(False)
         if hasattr(self, "btn_replay_save"):
             self.btn_replay_save.setEnabled(False)
+        if hasattr(self, "btn_replay_save_quick"):
+            self.btn_replay_save_quick.setEnabled(False)
+        if hasattr(self, "replay_progress_bar"):
+            self.replay_progress_bar.setValue(0)
+            self.replay_progress_bar.setVisible(False)
         if hasattr(self, "act_replay_toggle"):
             self.act_replay_toggle.setText("インスタントリプレイ待機を開始")
         if hasattr(self, "act_replay_save"):
@@ -1263,6 +1334,15 @@ class LauncherWindow(QMainWindow):
         disk_mb = self._replay_manager.disk_usage_bytes / (1024 * 1024)
         self._replay_pulse_on = not self._replay_pulse_on
         dot_col = "#22c55e" if self._replay_pulse_on else "#15803d"
+        if hasattr(self, "replay_progress_bar"):
+            pct = min(100, int(round(el * 100.0 / tot)))
+            self.replay_progress_bar.setValue(pct)
+            chunk_col = "#22c55e" if self._replay_pulse_on else "#16a34a"
+            self.replay_progress_bar.setStyleSheet(
+                "QProgressBar { background-color: rgba(148, 163, 184, 38); border: none; border-radius: 2px; }"
+                f"QProgressBar::chunk {{ background-color: {chunk_col}; border-radius: 2px; }}"
+            )
+            self.replay_progress_bar.setVisible(True)
         if hasattr(self, "btn_replay_toggle"):
             self.btn_replay_toggle.setText(f"リプレイ待機: ON ({el_str} / {tot_str})")
             self.btn_replay_toggle.setIcon(svg_icon("record", dot_col, 17))
@@ -1332,6 +1412,11 @@ class LauncherWindow(QMainWindow):
         dur_lbl = format_replay_duration(max(30, int(self.config.get("replay_duration_sec", 300))))
         self.btn_replay_toggle.setText(f"リプレイ待機: ON ({dur_lbl})")
         self.btn_replay_save.setEnabled(True)
+        if hasattr(self, "btn_replay_save_quick"):
+            self.btn_replay_save_quick.setEnabled(True)
+        if hasattr(self, "replay_progress_bar"):
+            self.replay_progress_bar.setValue(0)
+            self.replay_progress_bar.setVisible(True)
         if hasattr(self, "act_replay_toggle"):
             self.act_replay_toggle.setText("インスタントリプレイ待機を停止")
         if hasattr(self, "act_replay_save"):
@@ -1343,14 +1428,39 @@ class LauncherWindow(QMainWindow):
         self.status_lbl.setText(msg)
         GlassToast(self, msg, duration_ms=3200)
 
-    def save_instant_replay(self) -> None:
+    def _open_replay_quick_save_menu(self) -> None:
+        if not self._replay_manager.is_running:
+            return
+        tot = max(30, self._replay_manager.target_duration_sec)
+        menu = QMenu(self)
+        added_any = False
+        for sec in (30, 60, 120, 180, 300):
+            if sec < tot:
+                act = menu.addAction(f"直近 {format_replay_duration(sec)} だけ切り出し保存")
+                act.triggered.connect(lambda _c=False, s=sec: self.save_instant_replay(override_duration_sec=s))
+                added_any = True
+        if added_any:
+            menu.addSeparator()
+        act_full = menu.addAction(f"全 {format_replay_duration(tot)} を保存")
+        act_full.triggered.connect(lambda: self.save_instant_replay())
+        anchor = getattr(self, "btn_replay_save_quick", self.btn_replay_save)
+        menu.exec(anchor.mapToGlobal(QPoint(0, anchor.height() + 2)))
+
+    def save_instant_replay(self, override_duration_sec: int | None = None) -> None:
         if not self._replay_manager.is_running:
             GlassToast(self, "先に「リプレイ待機」を ON にしてください")
             return
         if self._replay_save_runner.is_running:
             return
         self.btn_replay_save.setEnabled(False)
-        self.status_lbl.setText("直近リプレイを無劣化結合して保存中...")
+        if hasattr(self, "btn_replay_save_quick"):
+            self.btn_replay_save_quick.setEnabled(False)
+        dur_msg = (
+            f"直近{format_replay_duration(override_duration_sec)}"
+            if override_duration_sec
+            else "直近リプレイ"
+        )
+        self.status_lbl.setText(f"{dur_msg}を無劣化結合して保存中...")
         fg_title, fg_proc = get_foreground_window_info()
         raw_app = (fg_proc or fg_title or "").strip()
         if raw_app.lower().endswith(".exe"):
@@ -1362,6 +1472,7 @@ class LauncherWindow(QMainWindow):
             pattern=str(self.config.get("filename_pattern", "{date}_{time}_{app}")),
             subfolder_mode=str(self.config.get("subfolder_mode", "none")),
             app_name=app_tag,
+            override_duration_sec=override_duration_sec,
         )
         BackgroundTaskRunner.connect_queued(worker.finished, self._on_replay_saved)
         self._replay_save_runner.start(worker)
@@ -1370,6 +1481,8 @@ class LauncherWindow(QMainWindow):
         self._replay_save_runner.cleanup()
         if hasattr(self, "btn_replay_save"):
             self.btn_replay_save.setEnabled(self._replay_manager.is_running)
+        if hasattr(self, "btn_replay_save_quick"):
+            self.btn_replay_save_quick.setEnabled(self._replay_manager.is_running)
         if err:
             self.status_lbl.setText("リプレイ保存エラー")
             QMessageBox.warning(self, "リプレイ保存エラー", err)

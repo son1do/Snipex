@@ -164,6 +164,7 @@ class _ReplaySaveWorker(QObject):
         pattern: str,
         subfolder_mode: str = "none",
         app_name: str = "Replay",
+        override_duration_sec: int | None = None,
     ) -> None:
         super().__init__()
         self._manager = manager
@@ -171,6 +172,7 @@ class _ReplaySaveWorker(QObject):
         self._pattern = pattern
         self._subfolder_mode = subfolder_mode
         self._app_name = app_name
+        self._override_duration_sec = override_duration_sec
 
     def run(self) -> None:
         try:
@@ -179,6 +181,7 @@ class _ReplaySaveWorker(QObject):
                 pattern=self._pattern,
                 subfolder_mode=self._subfolder_mode,
                 app_name=self._app_name,
+                override_duration_sec=self._override_duration_sec,
             )
             self.finished.emit(str(out_path), "")
         except Exception as exc:

@@ -222,3 +222,35 @@ def test_resolve_monitor_rect_and_format_duration(monkeypatch):
     assert format_replay_duration(90) == "1分30秒"
     assert format_replay_duration(300) == "5分"
     assert format_replay_duration(1800) == "30分"
+
+
+def test_replay_manager_save_replay_override_duration(tmp_path: Path, monkeypatch):
+    import snipex.replay_buffer as rb
+
+    seg_dir = tmp_path / "segs"
+    seg_dir.mkdir()
+    for idx in range(6):
+        p = seg_dir / f"seg_{idx:04d}.ts"
+        p.write_bytes(b"\x00" * 4096)
+        os.utime(p, (1_700_000_000.0 + idx * 10, 1_700_000_000.0 + idx * 10))
+
+    mgr = ReplayBufferManager()
+    mgr._proc = SimpleNamespace(poll=lambda: None)
+    mgr._segment_dir = seg_dir
+    mgr._ffmpeg_path = "ffmpeg.exe"
+    mgr._duration_sec = 300
+
+    picked_counts: list[int] = []
+
+    def fake_run(cmd, **_kw):
+        # Inspect concat list file to see how many segments were selected
+        list_idx = cmd.index("-i") + 1
+        lines = [ln for ln in Path(cmd[list_idx]).read_text(encoding="utf-8").splitlines() if ln.strip()]
+        picked_counts.append(len(lines))
+        Path(cmd[-1]).write_bytes(b"FAKE_MP4")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(rb.subprocess, "run", fake_run)
+    mgr.save_replay(tmp_path / "out", pattern="{app}", app_name="Clip30", override_duration_sec=20)
+    # 20s / 10s + 1 = 3 segments instead of all 6
+    assert picked_counts == [3]
