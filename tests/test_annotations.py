@@ -682,3 +682,41 @@ def test_free_angle_rotation_full_range_crop_and_fit_modes():
     # Reset clears both angle and mode
     assert doc.reset_style() is True
     assert doc.state.free_angle == 0.0 and doc.state.free_angle_mode == "crop"
+
+
+def test_hsl_mixer_auto_wb_denoise_and_clipping_overlay():
+    import numpy as np
+    from snipex.image_effects import build_clipping_overlay_image, compute_wb_from_gray_point
+
+    # Image with distinct red and blue halves
+    img = Image.new("RGB", (120, 80), (220, 40, 40))
+    ImageDraw.Draw(img).rectangle((60, 0, 120, 80), fill=(40, 80, 220))
+    doc = AnnotationDocument(img)
+
+    # Adjust only 'blue' band lightness/saturation -> blue half changes, red half stays nearly identical
+    assert doc.set_hsl_band("blue", hue=0.3, sat=-0.5, light=0.25) is True
+    out = doc.render()
+    assert out.getpixel((90, 40)) != img.getpixel((90, 40))
+    red_diff = sum(abs(a - b) for a, b in zip(out.getpixel((20, 40)), img.getpixel((20, 40))))
+    assert red_diff < 12
+
+    # Auto WB from bluish gray point yields positive temperature
+    temp, tint = compute_wb_from_gray_point((110, 125, 165))
+    assert temp > 0.2 and -1.0 <= tint <= 1.0
+
+    # Denoise reduces synthetic noise variance
+    rng = np.random.default_rng(0)
+    noisy = np.clip(128 + rng.integers(-25, 26, size=(80, 80, 3)), 0, 255).astype(np.uint8)
+    doc_n = AnnotationDocument(Image.fromarray(noisy, mode="RGB"))
+    assert doc_n.set_photo_grading(denoise=0.7) is True
+    clean = np.asarray(doc_n.render(), dtype=np.float32)
+    assert float(clean.std()) < float(noisy.astype(np.float32).std())
+
+    # Clipping overlay marks blown white (red) and crushed black (blue)
+    clip_src = Image.new("RGB", (60, 20), (120, 120, 120))
+    ImageDraw.Draw(clip_src).rectangle((0, 0, 19, 19), fill=(255, 255, 255))
+    ImageDraw.Draw(clip_src).rectangle((40, 0, 59, 19), fill=(0, 0, 0))
+    ov = build_clipping_overlay_image(clip_src)
+    assert ov.getpixel((5, 5))[0] > 200 and ov.getpixel((5, 5))[3] > 100
+    assert ov.getpixel((50, 5))[2] > 200 and ov.getpixel((50, 5))[3] > 100
+    assert ov.getpixel((30, 5))[3] == 0

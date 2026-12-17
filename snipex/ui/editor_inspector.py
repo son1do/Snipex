@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..image_effects import GRADIENT_PRESETS
+from ..image_effects import GRADIENT_PRESETS, HSL_BANDS
 from .icons import svg_icon
 from .widgets import attach_slider_value_bubble
 
@@ -461,6 +461,26 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     editor.histogram_widget.setToolTip("RGB 輝度ヒストグラム（白飛び・黒潰れ確認）")
     c_photo.addWidget(editor.histogram_widget)
 
+    hist_opt_row = QHBoxLayout()
+    hist_opt_row.setSpacing(4)
+    editor.btn_wb_pick = QPushButton("自動WB (灰点)")
+    editor.btn_wb_pick.setObjectName("compactBtn")
+    editor.btn_wb_pick.setCheckable(True)
+    editor.btn_wb_pick.setMinimumWidth(0)
+    editor.btn_wb_pick.setToolTip("画像内の白〜グレーの部分をクリックしてホワイトバランスを自動補正")
+    editor.btn_wb_pick.clicked.connect(lambda: editor.select_tool("wb_pick"))
+
+    editor.btn_clipping_warn = QPushButton("露出警告")
+    editor.btn_clipping_warn.setObjectName("compactBtn")
+    editor.btn_clipping_warn.setCheckable(True)
+    editor.btn_clipping_warn.setMinimumWidth(0)
+    editor.btn_clipping_warn.setToolTip("白飛びを赤・黒潰れを青でキャンバス上にハイライト表示")
+    editor.btn_clipping_warn.toggled.connect(editor._toggle_clipping_warning)
+
+    hist_opt_row.addWidget(editor.btn_wb_pick, 1)
+    hist_opt_row.addWidget(editor.btn_clipping_warn, 1)
+    c_photo.addLayout(hist_opt_row)
+
     # RGB Levels (Black / Gamma / White) (#16)
     editor.lvl_black_lbl, editor.lvl_black_slider = _make_slider_row(
         c_photo, "黒点: 0", 0, 120, 0,
@@ -528,6 +548,11 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         lambda v: editor._on_photo_slider_preview("bloom", v),
         lambda: editor._commit_photo_slider("bloom"), unit="%",
     )
+    editor.photo_denoise_lbl, editor.photo_denoise_slider = _make_slider_row(
+        c_photo, "ノイズ除去: 0%", 0, 100, 0,
+        lambda v: editor._on_photo_slider_preview("denoise", v),
+        lambda: editor._commit_photo_slider("denoise"), unit="%",
+    )
     editor.photo_vig_lbl, editor.photo_vig_slider = _make_slider_row(
         c_photo, "ビネット: 0%", 0, 100, 0,
         lambda v: editor._on_photo_slider_preview("vignette", v),
@@ -569,6 +594,50 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         lambda v: editor._on_photo_slider_preview("color_pop_tolerance", v),
         lambda: editor._commit_photo_slider("color_pop_tolerance"),
     )
+
+    # 8-band HSL Color Mixer card (#1)
+    c_hsl = _card(tab_photo, "HSL カラー別調整（8色）", key="hsl_mixer")
+    hsl_btn_row = QHBoxLayout()
+    hsl_btn_row.setSpacing(3)
+    editor._hsl_band_buttons = {}
+    editor._active_hsl_band = "red"
+    for bkey, blbl, _deg, bhex in HSL_BANDS:
+        hb = QPushButton("")
+        hb.setCheckable(True)
+        hb.setFixedSize(22, 20)
+        hb.setToolTip(f"{blbl} ({bkey}) の色相・彩度・輝度を調整")
+        hb.setStyleSheet(
+            f"QPushButton {{ background-color: {bhex}; border: 1.5px solid rgba(255,255,255,70); border-radius: 6px; padding: 0; }}"
+            f"QPushButton:checked {{ border: 2.5px solid #ffffff; }}"
+        )
+        hb.clicked.connect(lambda _c=False, k=bkey: editor._select_hsl_band(k))
+        hsl_btn_row.addWidget(hb)
+        editor._hsl_band_buttons[bkey] = hb
+    hsl_btn_row.addStretch()
+    btn_hsl_rst = QPushButton("戻す")
+    btn_hsl_rst.setObjectName("compactBtn")
+    btn_hsl_rst.setFixedSize(40, 20)
+    btn_hsl_rst.setToolTip("選択中の色域の HSL 調整を 0 にリセット")
+    btn_hsl_rst.clicked.connect(editor._reset_active_hsl_band)
+    hsl_btn_row.addWidget(btn_hsl_rst)
+    c_hsl.addLayout(hsl_btn_row)
+
+    editor.hsl_h_lbl, editor.hsl_h_slider = _make_slider_row(
+        c_hsl, "色相: 0", -100, 100, 0,
+        lambda _v: editor._on_hsl_slider_preview(),
+        editor._commit_hsl_slider,
+    )
+    editor.hsl_s_lbl, editor.hsl_s_slider = _make_slider_row(
+        c_hsl, "彩度: 0", -100, 100, 0,
+        lambda _v: editor._on_hsl_slider_preview(),
+        editor._commit_hsl_slider,
+    )
+    editor.hsl_l_lbl, editor.hsl_l_slider = _make_slider_row(
+        c_hsl, "輝度: 0", -100, 100, 0,
+        lambda _v: editor._on_hsl_slider_preview(),
+        editor._commit_hsl_slider,
+    )
+    editor._hsl_band_buttons["red"].setChecked(True)
     tab_photo.addStretch()
 
     # =========================================================================

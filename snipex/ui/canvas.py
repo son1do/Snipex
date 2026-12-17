@@ -97,6 +97,7 @@ class _ImageCanvas(QWidget):
         self._dragging_split = False
         # Non-destructive overlay guides: "none" | "thirds" | "grid" | "safe169" (#24)
         self._overlay_guide_mode = "none"
+        self._clipping_pixmap: QPixmap | None = None
         # AI hard-mask brush strokes in base image coordinates (#10)
         self._ai_mask_strokes: list[tuple[list[tuple[int, int]], int]] = []
         self.setMouseTracking(True)
@@ -124,6 +125,10 @@ class _ImageCanvas(QWidget):
 
     def set_overlay_guide(self, mode: str) -> None:
         self._overlay_guide_mode = mode if mode in ("none", "thirds", "grid", "safe169") else "none"
+        self.update()
+
+    def set_clipping_overlay(self, pixmap: QPixmap | None) -> None:
+        self._clipping_pixmap = pixmap
         self.update()
 
     def set_ai_shimmer(self, active: bool) -> None:
@@ -342,6 +347,8 @@ class _ImageCanvas(QWidget):
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.drawPixmap(self.rect(), self.pixmap)
+        if self._clipping_pixmap is not None and not self._clipping_pixmap.isNull():
+            painter.drawPixmap(self.rect(), self._clipping_pixmap)
 
         # Selected annotation outline, handles, and live ghost preview during move/resize
         sel_idx = self.editor.selected_item_idx
@@ -504,7 +511,7 @@ class _ImageCanvas(QWidget):
         # Floating cursor color ring + HEX badge in eyedropper / color-pop / color-key modes (#23)
         if (
             self._hover_pos is not None
-            and self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key")
+            and self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick")
             and not self.pixmap.isNull()
         ):
             rx, ry = self._to_rendered_pt(self._hover_pos)
@@ -744,6 +751,11 @@ class _ImageCanvas(QWidget):
             self.editor.apply_color_key_at((bx, by))
             return
 
+        if self.editor.active_tool == "wb_pick":
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self.editor.pick_wb_gray_at((bx, by))
+            return
+
         if self.editor.active_tool == "text":
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             self.editor.apply_text_at((bx, by))
@@ -768,7 +780,7 @@ class _ImageCanvas(QWidget):
             self.update()
             event.accept()
             return
-        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key") and not self._panning:
+        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick") and not self._panning:
             self.update()
         if self._panning and self._pan_last_global is not None:
             delta = event.globalPosition() - self._pan_last_global
@@ -1016,7 +1028,7 @@ class _ImageCanvas(QWidget):
 
     def leaveEvent(self, event) -> None:
         self._hover_pos = None
-        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key"):
+        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick"):
             self.update()
         super().leaveEvent(event)
 

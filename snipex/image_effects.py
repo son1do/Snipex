@@ -562,3 +562,121 @@ def apply_levels_adjustment(
         out = out.convert("RGBA")
         out.putalpha(alpha_band)
     return out
+
+
+HSL_BANDS: tuple[tuple[str, str, float, str], ...] = (
+    ("red", "赤", 0.0, "#ef4444"),
+    ("orange", "橙", 30.0, "#f97316"),
+    ("yellow", "黄", 60.0, "#eab308"),
+    ("green", "緑", 120.0, "#22c55e"),
+    ("cyan", "シアン", 180.0, "#06b6d4"),
+    ("blue", "青", 240.0, "#3b82f6"),
+    ("purple", "紫", 278.0, "#a855f7"),
+    ("magenta", "桃", 322.0, "#ec4899"),
+)
+
+
+def apply_hsl_adjustments(
+    img: Image.Image,
+    hsl_map: dict[str, tuple[float, float, float]] | None,
+) -> Image.Image:
+    """Adjust Hue (-1..1), Saturation (-1..1), and Lightness (-1..1) per 8 color bands (#1)."""
+    if not hsl_map:
+        return img
+    active = [
+        (center_deg, float(h_d), float(s_d), float(l_d))
+        for key, _lbl, center_deg, _hex in HSL_BANDS
+        for (h_d, s_d, l_d) in [hsl_map.get(key, (0.0, 0.0, 0.0))]
+        if abs(h_d) > 0.005 or abs(s_d) > 0.005 or abs(l_d) > 0.005
+    ]
+    if not active:
+        return img
+
+    import cv2
+
+    has_alpha = img.mode == "RGBA"
+    alpha_band = img.getchannel("A") if has_alpha else None
+    rgb = np.asarray(img.convert("RGB"), dtype=np.float32) / 255.0
+    hls = cv2.cvtColor(rgb, cv2.COLOR_RGB2HLS)
+    h_ch = hls[..., 0]
+    l_ch = hls[..., 1]
+    s_ch = hls[..., 2]
+
+    dh_total = np.zeros_like(h_ch)
+    ds_total = np.zeros_like(s_ch)
+    dl_total = np.zeros_like(l_ch)
+    chroma_mask = np.clip((s_ch - 0.04) / 0.14, 0.0, 1.0)
+
+    for center_deg, h_d, s_d, l_d in active:
+        diff = np.abs(((h_ch - center_deg + 180.0) % 360.0) - 180.0)
+        w = np.clip(1.0 - diff / 34.0, 0.0, 1.0)
+        w = (0.5 - 0.5 * np.cos(w * np.pi)) * chroma_mask
+        if abs(h_d) > 0.005:
+            dh_total += w * (max(-1.0, min(1.0, h_d)) * 32.0)
+        if abs(s_d) > 0.005:
+            ds_total += w * (max(-1.0, min(1.0, s_d)) * 0.75)
+        if abs(l_d) > 0.005:
+            dl_total += w * (max(-1.0, min(1.0, l_d)) * 0.35)
+
+    hls[..., 0] = (h_ch + dh_total) % 360.0
+    hls[..., 2] = np.clip(s_ch + ds_total * np.where(ds_total > 0, 1.0 - s_ch * 0.35, s_ch), 0.0, 1.0)
+    hls[..., 1] = np.clip(l_ch + dl_total * (1.0 - np.abs(2.0 * l_ch - 1.0) * 0.6), 0.0, 1.0)
+
+    out_rgb = np.clip(cv2.cvtColor(hls, cv2.COLOR_HLS2RGB), 0.0, 1.0)
+    out = Image.fromarray((out_rgb * 255.0).astype(np.uint8), mode="RGB")
+    if has_alpha and alpha_band is not None:
+        out = out.convert("RGBA")
+        out.putalpha(alpha_band)
+    return out
+
+
+def compute_wb_from_gray_point(rgb: tuple[int, int, int]) -> tuple[float, float]:
+    """Compute (temperature, tint) in [-1.0, 1.0] to neutralize a clicked gray/white point (#4)."""
+    r, g, b = float(rgb[0]) / 255.0, float(rgb[1]) / 255.0, float(rgb[2]) / 255.0
+    temp = (b - r) / 0.36
+    tint = (g - 0.5 * (r + b)) / 0.20
+    return (
+        round(max(-1.0, min(1.0, temp)), 2),
+        round(max(-1.0, min(1.0, tint)), 2),
+    )
+
+
+def apply_denoise(img: Image.Image, strength: float = 0.0) -> Image.Image:
+    """Edge-preserving luminance and color noise reduction using OpenCV (#6)."""
+    st = max(0.0, min(1.0, float(strength)))
+    if st <= 0.005:
+        return img
+
+    import cv2
+
+    has_alpha = img.mode == "RGBA"
+    alpha_band = img.getchannel("A") if has_alpha else None
+    rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    d = 5 if st < 0.5 else 7
+    sigma_color = 18.0 + st * 68.0
+    sigma_space = 12.0 + st * 28.0
+    denoised = cv2.bilateralFilter(bgr, d=d, sigmaColor=sigma_color, sigmaSpace=sigma_space)
+    if st > 0.45:
+        ycrcb = cv2.cvtColor(denoised, cv2.COLOR_BGR2YCrCb)
+        k = 5 if st < 0.75 else 7
+        ycrcb[..., 1] = cv2.GaussianBlur(ycrcb[..., 1], (k, k), 0)
+        ycrcb[..., 2] = cv2.GaussianBlur(ycrcb[..., 2], (k, k), 0)
+        denoised = cv2.cvtColor(ycrcb, cv2.COLOR_YCrCb2BGR)
+    out = Image.fromarray(cv2.cvtColor(denoised, cv2.COLOR_BGR2RGB), mode="RGB")
+    if has_alpha and alpha_band is not None:
+        out = out.convert("RGBA")
+        out.putalpha(alpha_band)
+    return out
+
+
+def build_clipping_overlay_image(img: Image.Image) -> Image.Image:
+    """Build RGBA overlay highlighting blown highlights (red) and crushed blacks (blue) (#24)."""
+    arr = np.asarray(img.convert("RGB"), dtype=np.uint8)
+    h, w = arr.shape[:2]
+    overlay = np.zeros((h, w, 4), dtype=np.uint8)
+    hi_mask = (arr[..., 0] >= 253) & (arr[..., 1] >= 253) & (arr[..., 2] >= 253)
+    lo_mask = (arr[..., 0] <= 2) & (arr[..., 1] <= 2) & (arr[..., 2] <= 2)
+    overlay[hi_mask] = (239, 68, 68, 175)
+    overlay[lo_mask] = (59, 130, 246, 175)
+    return Image.fromarray(overlay, mode="RGBA")

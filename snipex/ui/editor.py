@@ -50,7 +50,12 @@ from ..annotations import AnnotationDocument, AnnotationItem, load_image_for_edi
 from ..config import ConfigManager
 from ..constants import TOOL_LABELS
 from ..export_manager import compress_and_resize
-from ..image_effects import GRADIENT_PRESETS, extract_dominant_colors
+from ..image_effects import (
+    GRADIENT_PRESETS,
+    build_clipping_overlay_image,
+    compute_wb_from_gray_point,
+    extract_dominant_colors,
+)
 from ..ocr_engine import OcrResult
 from ..privacy_redact import detect_face_boxes, detect_sensitive_boxes
 from ..qr_decoder import decode_qr_codes
@@ -159,6 +164,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.crop_guide_mode = "thirds"
         self._last_saved_path: Path | None = None
         self._comparing_original = False
+        self._clipping_warn_enabled = False
 
         self._ocr_runner = BackgroundTaskRunner(self)
         self._ai_bg_runner = BackgroundTaskRunner(self)
@@ -192,6 +198,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self._build_ui()
         if hasattr(self, "histogram_widget"):
             self.histogram_widget.update_image(self._rendered_image)
+        self._update_clipping_overlay()
         self._drop_overlay = DropZoneOverlay(self, "ここに画像ファイルをドロップして開く")
         self._resize_helper = FramelessResizeHelper(self, edge_thickness=5, corner_size=12)
         self._bind_shortcuts()
@@ -252,6 +259,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self._schedule_size_estimate()
         if hasattr(self, "histogram_widget"):
             self.histogram_widget.update_image(self._rendered_image)
+        self._update_clipping_overlay()
         if hasattr(self, "_palette_timer"):
             self._palette_timer.start()
 
@@ -356,6 +364,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 (self.photo_cla_slider, self.photo_cla_lbl, int(round(s.clarity * 100)), "明瞭度", ""),
                 (self.photo_deh_slider, self.photo_deh_lbl, int(round(s.dehaze * 100)), "かすみ除去", ""),
                 (self.photo_blm_slider, self.photo_blm_lbl, int(round(s.bloom * 100)), "ブルーム", "%"),
+                (self.photo_denoise_slider, self.photo_denoise_lbl, int(round(s.denoise * 100)), "ノイズ除去", "%"),
                 (self.color_pop_tol_slider, self.color_pop_tol_lbl, int(round(s.color_pop_tolerance)), "許容幅", ""),
             ):
                 sl.blockSignals(True)
@@ -375,6 +384,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 midx = self.photo_ang_mode_combo.findData(s.free_angle_mode)
                 self.photo_ang_mode_combo.setCurrentIndex(midx if midx >= 0 else 0)
                 self.photo_ang_mode_combo.blockSignals(False)
+            self._sync_hsl_sliders()
             self.color_pop_chk.blockSignals(True)
             self.color_pop_chk.setChecked(s.color_pop_enabled)
             self.color_pop_chk.blockSignals(False)
@@ -402,6 +412,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 or abs(s.clarity) >= 1e-3
                 or abs(s.dehaze) >= 1e-3
                 or s.bloom >= 1e-3
+                or s.denoise >= 1e-3
+                or bool(s.hsl_adjustments)
                 or s.color_pop_enabled
                 or abs(s.free_angle) >= 0.05
             )
@@ -1143,6 +1155,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def _update_histogram_live(self) -> None:
         if hasattr(self, "histogram_widget"):
             self.histogram_widget.update_image(self._rendered_image)
+        self._update_clipping_overlay()
 
     def _refresh_canvas_preview(self) -> None:
         self._rendered_image = self.doc.render()
@@ -1191,6 +1204,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             "clarity": (self.photo_cla_lbl, self.photo_cla_slider, "明瞭度", "", 0.01),
             "dehaze": (self.photo_deh_lbl, self.photo_deh_slider, "かすみ除去", "", 0.01),
             "bloom": (self.photo_blm_lbl, self.photo_blm_slider, "ブルーム", "%", 0.01),
+            "denoise": (self.photo_denoise_lbl, self.photo_denoise_slider, "ノイズ除去", "%", 0.01),
             "free_angle": (self.photo_ang_lbl, self.photo_ang_slider, "傾き", "°", 1.0),
             "color_pop_tolerance": (self.color_pop_tol_lbl, self.color_pop_tol_slider, "許容幅", "", 1.0),
         }
@@ -1215,6 +1229,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             "clarity": (self.photo_cla_slider, 0.01),
             "dehaze": (self.photo_deh_slider, 0.01),
             "bloom": (self.photo_blm_slider, 0.01),
+            "denoise": (self.photo_denoise_slider, 0.01),
             "color_pop_tolerance": (self.color_pop_tol_slider, 1.0),
         }
         sl, scale = sl_map[field_name]
@@ -1261,6 +1276,95 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         mode = str(self.photo_ang_mode_combo.currentData() or "crop")
         if self.doc.set_photo_grading(free_angle_mode=mode):
             self._refresh_canvas()
+
+    def _toggle_clipping_warning(self, checked: bool) -> None:
+        self._clipping_warn_enabled = bool(checked)
+        self._update_clipping_overlay()
+
+    def _update_clipping_overlay(self) -> None:
+        if not hasattr(self, "canvas"):
+            return
+        if not self._clipping_warn_enabled:
+            self.canvas.set_clipping_overlay(None)
+            return
+        ov = build_clipping_overlay_image(self._rendered_image)
+        self.canvas.set_clipping_overlay(pil_to_qpixmap(ov))
+
+    def pick_wb_gray_at(self, pos: tuple[int, int]) -> None:
+        src = self.doc.active_base_image.convert("RGB")
+        x0 = max(0, pos[0] - 2)
+        y0 = max(0, pos[1] - 2)
+        x1 = min(src.width, pos[0] + 3)
+        y1 = min(src.height, pos[1] + 3)
+        patch = src.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
+        import numpy as np
+
+        mean_rgb = np.asarray(patch, dtype=np.float32).reshape(-1, 3).mean(axis=0)
+        rgb = (int(round(mean_rgb[0])), int(round(mean_rgb[1])), int(round(mean_rgb[2])))
+        temp, tint = compute_wb_from_gray_point(rgb)
+        if self.doc.set_photo_grading(temperature=temp, tint=tint):
+            self._refresh_canvas()
+        self.select_tool("select")
+        self._toast(f"自動WBを適用しました (色温度 {int(round(temp * 100)):+d} / ティント {int(round(tint * 100)):+d})")
+
+    def _sync_hsl_sliders(self) -> None:
+        if not hasattr(self, "hsl_h_slider"):
+            return
+        band = getattr(self, "_active_hsl_band", "red")
+        h, s, l = self.doc.state.hsl_adjustments.get(band, (0.0, 0.0, 0.0))
+        for sl, lbl, val, prefix in (
+            (self.hsl_h_slider, self.hsl_h_lbl, int(round(h * 100)), "色相"),
+            (self.hsl_s_slider, self.hsl_s_lbl, int(round(s * 100)), "彩度"),
+            (self.hsl_l_slider, self.hsl_l_lbl, int(round(l * 100)), "輝度"),
+        ):
+            sl.blockSignals(True)
+            sl.setValue(val)
+            sl.blockSignals(False)
+            lbl.setText(f"{prefix}: {val}")
+
+    def _select_hsl_band(self, band: str) -> None:
+        self._active_hsl_band = band
+        for k, btn in getattr(self, "_hsl_band_buttons", {}).items():
+            btn.blockSignals(True)
+            btn.setChecked(k == band)
+            btn.blockSignals(False)
+        self._sync_hsl_sliders()
+
+    def _on_hsl_slider_preview(self) -> None:
+        band = getattr(self, "_active_hsl_band", "red")
+        hv = self.hsl_h_slider.value()
+        sv = self.hsl_s_slider.value()
+        lv = self.hsl_l_slider.value()
+        self.hsl_h_lbl.setText(f"色相: {hv}")
+        self.hsl_s_lbl.setText(f"彩度: {sv}")
+        self.hsl_l_lbl.setText(f"輝度: {lv}")
+        if self.hsl_h_slider.isSliderDown() or self.hsl_s_slider.isSliderDown() or self.hsl_l_slider.isSliderDown():
+            preview_map = dict(self.doc.state.hsl_adjustments)
+            preview_map[band] = (hv * 0.01, sv * 0.01, lv * 0.01)
+            self.doc.set_preview_overrides(hsl_adjustments=preview_map)
+            self._refresh_canvas_preview()
+            self._update_clipping_overlay()
+        else:
+            self._commit_hsl_slider()
+
+    def _commit_hsl_slider(self) -> None:
+        band = getattr(self, "_active_hsl_band", "red")
+        if self.doc.set_hsl_band(
+            band,
+            self.hsl_h_slider.value() * 0.01,
+            self.hsl_s_slider.value() * 0.01,
+            self.hsl_l_slider.value() * 0.01,
+        ):
+            self._refresh_canvas()
+        else:
+            self.doc.clear_preview_overrides()
+
+    def _reset_active_hsl_band(self) -> None:
+        band = getattr(self, "_active_hsl_band", "red")
+        if self.doc.set_hsl_band(band, 0.0, 0.0, 0.0):
+            self._refresh_canvas()
+        else:
+            self._sync_hsl_sliders()
 
     def _on_color_pop_toggled(self, checked: bool) -> None:
         if self.doc.set_photo_grading(color_pop_enabled=checked, color_pop_color=self.color_pop_color):
@@ -2045,6 +2149,10 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             self.btn_color_pop_pick.blockSignals(True)
             self.btn_color_pop_pick.setChecked(tool_id == "color_pop_pick")
             self.btn_color_pop_pick.blockSignals(False)
+        if hasattr(self, "btn_wb_pick"):
+            self.btn_wb_pick.blockSignals(True)
+            self.btn_wb_pick.setChecked(tool_id == "wb_pick")
+            self.btn_wb_pick.blockSignals(False)
         if hasattr(self, "btn_ai_mask"):
             self.btn_ai_mask.blockSignals(True)
             self.btn_ai_mask.setChecked(tool_id == "ai_mask")

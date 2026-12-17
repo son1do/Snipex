@@ -28,7 +28,9 @@ from .annotation_renderers import (
 from .image_effects import (
     apply_beautify_frame,
     apply_color_key_transparency,
+    apply_denoise,
     apply_free_rotate,
+    apply_hsl_adjustments,
     apply_image_enhance,
     apply_levels_adjustment,
     apply_photo_adjustments,
@@ -226,6 +228,8 @@ class _DocState:
     clarity: float = 0.0  # -1.0 .. 1.0
     dehaze: float = 0.0  # -1.0 .. 1.0
     bloom: float = 0.0  # 0.0 .. 1.0
+    denoise: float = 0.0  # 0.0 .. 1.0 (#6)
+    hsl_adjustments: dict[str, tuple[float, float, float]] = field(default_factory=dict)  # band -> (h,s,l) (#1)
     vignette: float = 0.0  # 0.0 .. 1.0
     grain: float = 0.0  # 0.0 .. 1.0
     fade: float = 0.0  # 0.0 .. 1.0
@@ -447,6 +451,13 @@ class AnnotationDocument:
             round(float(self._effective("dehaze")), 3),
             round(float(self._effective("bloom")), 3),
             str(self._effective("free_angle_mode")),
+            round(float(self._effective("denoise")), 3),
+            tuple(
+                sorted(
+                    (k, round(float(v[0]), 2), round(float(v[1]), 2), round(float(v[2]), 2))
+                    for k, v in (self._effective("hsl_adjustments") or {}).items()
+                )
+            ),
         )
         if self._enh_cache is not None and self._enh_cache[0] == enh_key:
             return self._enh_cache[1]
@@ -454,6 +465,8 @@ class AnnotationDocument:
         out = self.active_base_image
         if abs(enh_key[16]) >= 0.05:
             out = apply_free_rotate(out, enh_key[16], mode=enh_key[24])
+        if enh_key[25] > 0.005:
+            out = apply_denoise(out, strength=enh_key[25])
         out = apply_levels_adjustment(
             out,
             black_point=enh_key[17],
@@ -485,6 +498,9 @@ class AnnotationDocument:
             color_pop_hex=enh_key[14],
             color_pop_tolerance=enh_key[15],
         )
+        if enh_key[26]:
+            hsl_dict = {k: (h, s, l) for k, h, s, l in enh_key[26]}
+            out = apply_hsl_adjustments(out, hsl_dict)
         self._enh_cache = (enh_key, out)
         return out
 
@@ -1037,6 +1053,7 @@ class AnnotationDocument:
         clarity: float | None = None,
         dehaze: float | None = None,
         bloom: float | None = None,
+        denoise: float | None = None,
         vignette: float | None = None,
         grain: float | None = None,
         fade: float | None = None,
@@ -1104,6 +1121,11 @@ class AnnotationDocument:
             if abs(nxt.bloom - v) >= 1e-3:
                 nxt.bloom = v
                 changed = True
+        if denoise is not None:
+            v = round(max(0.0, min(1.0, float(denoise))), 2)
+            if abs(nxt.denoise - v) >= 1e-3:
+                nxt.denoise = v
+                changed = True
         if color_pop_enabled is not None and nxt.color_pop_enabled != bool(color_pop_enabled):
             nxt.color_pop_enabled = bool(color_pop_enabled)
             changed = True
@@ -1128,6 +1150,22 @@ class AnnotationDocument:
         if changed:
             self._push_state(nxt, "写真トーン・傾き補正")
         return changed
+
+    def set_hsl_band(self, band: str, hue: float, sat: float, light: float) -> bool:
+        self.clear_preview_overrides()
+        nxt = self._clone_state()
+        h = round(max(-1.0, min(1.0, float(hue))), 2)
+        s = round(max(-1.0, min(1.0, float(sat))), 2)
+        l = round(max(-1.0, min(1.0, float(light))), 2)
+        cur = nxt.hsl_adjustments.get(band, (0.0, 0.0, 0.0))
+        if abs(cur[0] - h) < 1e-3 and abs(cur[1] - s) < 1e-3 and abs(cur[2] - l) < 1e-3:
+            return False
+        if abs(h) < 1e-3 and abs(s) < 1e-3 and abs(l) < 1e-3:
+            nxt.hsl_adjustments.pop(band, None)
+        else:
+            nxt.hsl_adjustments[band] = (h, s, l)
+        self._push_state(nxt, f"HSL調整 ({band})")
+        return True
 
     def add_color_key(self, rgb: tuple[int, int, int], tolerance: int = 32) -> None:
         nxt = self._clone_state()
@@ -1167,6 +1205,8 @@ class AnnotationDocument:
             and s.clarity == 0.0
             and s.dehaze == 0.0
             and s.bloom == 0.0
+            and s.denoise == 0.0
+            and not s.hsl_adjustments
             and s.color_pop_enabled is False
             and s.free_angle == 0.0
             and s.free_angle_mode == "crop"
@@ -1199,6 +1239,8 @@ class AnnotationDocument:
         nxt.clarity = 0.0
         nxt.dehaze = 0.0
         nxt.bloom = 0.0
+        nxt.denoise = 0.0
+        nxt.hsl_adjustments = {}
         nxt.color_pop_enabled = False
         nxt.free_angle = 0.0
         nxt.free_angle_mode = "crop"
@@ -1235,6 +1277,13 @@ class AnnotationDocument:
         nxt.clarity = float(preset.get("clarity", 0.0))
         nxt.dehaze = float(preset.get("dehaze", 0.0))
         nxt.bloom = float(preset.get("bloom", 0.0))
+        nxt.denoise = float(preset.get("denoise", 0.0))
+        raw_hsl = preset.get("hsl_adjustments") or {}
+        nxt.hsl_adjustments = {
+            str(k): (float(v[0]), float(v[1]), float(v[2]))
+            for k, v in raw_hsl.items()
+            if isinstance(v, (list, tuple)) and len(v) == 3
+        }
         nxt.color_pop_enabled = bool(preset.get("color_pop_enabled", False))
         nxt.color_pop_color = str(preset.get("color_pop_color", nxt.color_pop_color))
         nxt.color_pop_tolerance = float(preset.get("color_pop_tolerance", 38.0))
@@ -1271,6 +1320,8 @@ class AnnotationDocument:
             "clarity": s.clarity,
             "dehaze": s.dehaze,
             "bloom": s.bloom,
+            "denoise": s.denoise,
+            "hsl_adjustments": {k: list(v) for k, v in s.hsl_adjustments.items()},
             "color_pop_enabled": s.color_pop_enabled,
             "color_pop_color": s.color_pop_color,
             "color_pop_tolerance": s.color_pop_tolerance,

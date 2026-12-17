@@ -47,6 +47,10 @@ TOOL_LABELS: dict[str, str] = {
     "eyedropper": "スポイト",
     "color_key": "背景透過",
     "color_pop_pick": "カラーポップ抽出",
+    "wb_pick": "自動WB(灰点)",
+    "clone": "クローンスタンプ",
+    "retouch_brush": "部分レタッチ",
+    "perspective": "台形/パース補正",
     "spotlight": "スポット",
     "crop": "切り抜き",
 }
