@@ -259,6 +259,7 @@ class ReplayBufferManager:
         self._ffmpeg_path: str | None = None
         self._duration_sec: int = 300
         self._fps: int = 30
+        self._started_at: float = 0.0
         self.active_encoder: str = ""
         self.active_audio_label: str = "オフ"
 
@@ -266,6 +267,17 @@ class ReplayBufferManager:
     def is_running(self) -> bool:
         with self._lock:
             return self._proc is not None and self._proc.poll() is None
+
+    @property
+    def elapsed_seconds(self) -> int:
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None or self._started_at <= 0.0:
+                return 0
+            return min(self._duration_sec, max(0, int(time.monotonic() - self._started_at)))
+
+    @property
+    def target_duration_sec(self) -> int:
+        return self._duration_sec
 
     def start(
         self,
@@ -381,6 +393,7 @@ class ReplayBufferManager:
             self._ffmpeg_path = ff
             self._duration_sec = int(duration_sec)
             self._fps = int(fps)
+            self._started_at = time.monotonic()
             self.active_encoder = encoder
             self.active_audio_label = audio_label
             return True, f"リプレイ待機開始 ({duration_sec // 60}分 / {fps}fps / {encoder} / 音声: {audio_label})"
@@ -395,6 +408,7 @@ class ReplayBufferManager:
             self._audio_feeder = None
             self._log_file = None
             self._segment_dir = None
+            self._started_at = 0.0
 
         if feeder is not None:
             feeder.stop()

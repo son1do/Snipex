@@ -160,12 +160,14 @@ class _ReplaySaveWorker(QObject):
         save_dir: str,
         pattern: str,
         subfolder_mode: str = "none",
+        app_name: str = "Replay",
     ) -> None:
         super().__init__()
         self._manager = manager
         self._save_dir = save_dir
         self._pattern = pattern
         self._subfolder_mode = subfolder_mode
+        self._app_name = app_name
 
     def run(self) -> None:
         try:
@@ -173,7 +175,7 @@ class _ReplaySaveWorker(QObject):
                 save_dir=self._save_dir,
                 pattern=self._pattern,
                 subfolder_mode=self._subfolder_mode,
-                app_name="Replay",
+                app_name=self._app_name,
             )
             self.finished.emit(str(out_path), "")
         except Exception as exc:

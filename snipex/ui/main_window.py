@@ -47,7 +47,7 @@ from ..config import ConfigManager
 from ..qr_decoder import decode_qr_codes
 from ..replay_buffer import ReplayBufferManager
 from ..uia_snap import collect_ui_elements
-from ..win32_utils import Rect, create_global_hotkey_filter
+from ..win32_utils import Rect, create_global_hotkey_filter, get_foreground_window_info
 from .capture_guides import _CaptureFrameGuide, _CountdownBanner, _ShutterFlashOverlay
 from .clipboard_utils import (
     copy_file_to_clipboard,
@@ -135,6 +135,10 @@ class LauncherWindow(QMainWindow):
         self._replay_health_timer = QTimer(self)
         self._replay_health_timer.setInterval(3000)
         self._replay_health_timer.timeout.connect(self._check_replay_health)
+        self._replay_ui_timer = QTimer(self)
+        self._replay_ui_timer.setInterval(1000)
+        self._replay_ui_timer.timeout.connect(self._tick_replay_ui)
+        self._replay_pulse_on = True
 
         self._ocr_runner = BackgroundTaskRunner(self)
         self._themed_buttons: list[tuple[QPushButton, str, int, str | None]] = []
@@ -645,6 +649,7 @@ class LauncherWindow(QMainWindow):
         if isinstance(self._rec_runner.worker, _RecordWorker):
             self._rec_runner.worker.stop_event.set()
         self._replay_health_timer.stop()
+        self._replay_ui_timer.stop()
         self._replay_manager.stop()
         self._replay_save_runner.cleanup()
         self._scroll_runner.cleanup()
@@ -1092,6 +1097,7 @@ class LauncherWindow(QMainWindow):
 
     def _restart_replay_buffer(self) -> None:
         self._replay_health_timer.stop()
+        self._replay_ui_timer.stop()
         self._replay_manager.stop()
         ok, msg = self._replay_manager.start(
             duration_sec=int(self.config.get("replay_duration_sec", 300)),
@@ -1102,6 +1108,8 @@ class LauncherWindow(QMainWindow):
         )
         if ok:
             self._replay_health_timer.start()
+            self._replay_ui_timer.start()
+            self._tick_replay_ui()
             self._set_tray_badge("#22c55e")
             self.status_lbl.setText(f"リプレイ設定を反映して再起動: {msg}")
         else:
@@ -1109,10 +1117,12 @@ class LauncherWindow(QMainWindow):
 
     def _set_replay_ui_stopped(self, status_msg: str) -> None:
         self._replay_health_timer.stop()
+        self._replay_ui_timer.stop()
         if hasattr(self, "btn_replay_toggle"):
             self.btn_replay_toggle.blockSignals(True)
             self.btn_replay_toggle.setChecked(False)
             self.btn_replay_toggle.setText("リプレイ待機: OFF")
+            self.btn_replay_toggle.setIcon(svg_icon("record", "#22c55e", 17))
             self.btn_replay_toggle.blockSignals(False)
         if hasattr(self, "btn_replay_save"):
             self.btn_replay_save.setEnabled(False)
@@ -1122,6 +1132,20 @@ class LauncherWindow(QMainWindow):
             self.act_replay_save.setEnabled(False)
         self._set_tray_badge(None)
         self.status_lbl.setText(status_msg)
+
+    def _tick_replay_ui(self) -> None:
+        """Update elapsed buffer duration (#3) and gently pulse green dot (#24) while active."""
+        if not self._replay_manager.is_running:
+            return
+        el = self._replay_manager.elapsed_seconds
+        tot = max(1, self._replay_manager.target_duration_sec)
+        el_str = f"{el // 60:02d}:{el % 60:02d}"
+        tot_str = f"{tot // 60:02d}:{tot % 60:02d}"
+        self._replay_pulse_on = not self._replay_pulse_on
+        dot_col = "#22c55e" if self._replay_pulse_on else "#15803d"
+        if hasattr(self, "btn_replay_toggle"):
+            self.btn_replay_toggle.setText(f"リプレイ待機: ON ({el_str} / {tot_str})")
+            self.btn_replay_toggle.setIcon(svg_icon("record", dot_col, 17))
 
     def _check_replay_health(self) -> None:
         """Detect unexpected ffmpeg exit (e.g. after sleep/display change) and auto-recover (#33)."""
@@ -1182,6 +1206,8 @@ class LauncherWindow(QMainWindow):
             self.act_replay_save.setEnabled(True)
         self._set_tray_badge("#22c55e")
         self._replay_health_timer.start()
+        self._replay_ui_timer.start()
+        self._tick_replay_ui()
         self.status_lbl.setText(msg)
         GlassToast(self, msg, duration_ms=3200)
 
@@ -1193,11 +1219,17 @@ class LauncherWindow(QMainWindow):
             return
         self.btn_replay_save.setEnabled(False)
         self.status_lbl.setText("直近リプレイを無劣化結合して保存中...")
+        fg_title, fg_proc = get_foreground_window_info()
+        raw_app = (fg_proc or fg_title or "").strip()
+        if raw_app.lower().endswith(".exe"):
+            raw_app = raw_app[:-4]
+        app_tag = f"{raw_app}_Replay" if raw_app and raw_app.lower() != "snipex" else "Replay"
         worker = _ReplaySaveWorker(
             manager=self._replay_manager,
             save_dir=str(self.config.get("save_dir")),
             pattern=str(self.config.get("filename_pattern", "{date}_{time}_{app}")),
             subfolder_mode=str(self.config.get("subfolder_mode", "none")),
+            app_name=app_tag,
         )
         BackgroundTaskRunner.connect_queued(worker.finished, self._on_replay_saved)
         self._replay_save_runner.start(worker)
