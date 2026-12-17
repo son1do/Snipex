@@ -368,6 +368,15 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         editor.brush_mode_combo.addItem(blbl, bval)
     editor.brush_mode_combo.currentIndexChanged.connect(editor._on_brush_mode_changed)
     c_privacy.addWidget(editor.brush_mode_combo)
+
+    # Layer List Card (#25)
+    c_layers = _card(tab_annot, "レイヤー一覧（表示・ロック・順序）")
+    editor._layer_list_lay = QVBoxLayout()
+    editor._layer_list_lay.setContentsMargins(0, 0, 0, 0)
+    editor._layer_list_lay.setSpacing(3)
+    c_layers.addLayout(editor._layer_list_lay)
+    editor._refresh_layer_list()
+
     tab_annot.addStretch()
 
     # -- Left Tab 2: Photo & Color Grading --

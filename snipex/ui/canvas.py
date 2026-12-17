@@ -95,8 +95,14 @@ class _ImageCanvas(QWidget):
         self._split_orig_pixmap: QPixmap | None = None
         self._split_ratio = 0.5
         self._dragging_split = False
+        # Non-destructive overlay guides: "none" | "thirds" | "grid" | "safe169" (#24)
+        self._overlay_guide_mode = "none"
         self.setMouseTracking(True)
         self._update_size()
+
+    def set_overlay_guide(self, mode: str) -> None:
+        self._overlay_guide_mode = mode if mode in ("none", "thirds", "grid", "safe169") else "none"
+        self.update()
 
     def set_ai_shimmer(self, active: bool) -> None:
         self._ai_shimmer_active = bool(active)
@@ -508,6 +514,37 @@ class _ImageCanvas(QWidget):
             painter.drawEllipse(QRectF(bx_c + 6.0, by_c + 5.0, 14.0, 14.0))
             painter.setPen(QColor("#f8fafc"))
             painter.drawText(QRectF(bx_c + 24.0, by_c, 60.0, 24.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, hx)
+
+        # Non-destructive overlay guides (thirds / grid / 16:9 safe zone) (#24)
+        if self._overlay_guide_mode != "none":
+            w, h = self.width(), self.height()
+            if self._overlay_guide_mode == "thirds":
+                painter.setPen(QPen(QColor(255, 255, 255, 115), 1.0, Qt.PenStyle.DashLine))
+                for k in (1, 2):
+                    painter.drawLine(int(w * k / 3), 0, int(w * k / 3), h)
+                    painter.drawLine(0, int(h * k / 3), w, int(h * k / 3))
+            elif self._overlay_guide_mode == "grid":
+                painter.setPen(QPen(QColor(255, 255, 255, 75), 1.0, Qt.PenStyle.DotLine))
+                for k in range(1, 8):
+                    painter.drawLine(int(w * k / 8), 0, int(w * k / 8), h)
+                    painter.drawLine(0, int(h * k / 8), w, int(h * k / 8))
+            elif self._overlay_guide_mode == "safe169":
+                target_h = int(round(w * 9.0 / 16.0))
+                if target_h <= h:
+                    rx, ry, rw, rh = 0, (h - target_h) // 2, w, target_h
+                else:
+                    target_w = int(round(h * 16.0 / 9.0))
+                    rx, ry, rw, rh = (w - target_w) // 2, 0, target_w, h
+                painter.setPen(QPen(QColor(56, 189, 248, 200), 1.5, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawRect(rx, ry, max(1, rw - 1), max(1, rh - 1))
+                # Inner 90% title safe zone
+                sx = rx + int(rw * 0.05)
+                sy = ry + int(rh * 0.05)
+                sw = int(rw * 0.90)
+                sh = int(rh * 0.90)
+                painter.setPen(QPen(QColor(250, 204, 21, 175), 1.1, Qt.PenStyle.DotLine))
+                painter.drawRect(sx, sy, max(1, sw - 1), max(1, sh - 1))
 
         # Smart alignment guides while dragging an annotation (#21)
         if self._align_guides and self.moving_item_idx is not None:

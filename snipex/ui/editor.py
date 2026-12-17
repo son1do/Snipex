@@ -415,6 +415,9 @@ class EditorWindow(QMainWindow):
                 if sec is not None:
                     sec.set_modified_badge(active)
 
+        if hasattr(self, "_layer_list_lay"):
+            self._refresh_layer_list()
+
         has_sel = self.selected_item_idx is not None and 0 <= self.selected_item_idx < len(self.doc.items)
         self.btn_delete_sel.setEnabled(has_sel)
         self.btn_dup.setEnabled(has_sel)
@@ -631,6 +634,13 @@ class EditorWindow(QMainWindow):
         self.btn_split_compare.setToolTip("ビフォー／アフターをドラッグ境界線で並べて比較 (#22)")
         self.btn_split_compare.toggled.connect(self._toggle_split_compare)
         act_lay.addWidget(self.btn_split_compare)
+
+        self.btn_guide_overlay = QPushButton("ガイド")
+        self.btn_guide_overlay.setFixedHeight(26)
+        self.btn_guide_overlay.setCheckable(True)
+        self.btn_guide_overlay.setToolTip("グリッド・三分割・16:9セーフゾーンのオーバーレイ表示切替 (#24)")
+        self.btn_guide_overlay.clicked.connect(self._cycle_overlay_guide)
+        act_lay.addWidget(self.btn_guide_overlay)
 
         tb_lay.addStretch()
 
@@ -874,6 +884,102 @@ class EditorWindow(QMainWindow):
 
     def _toggle_inspector(self) -> None:
         self._toggle_right_inspector()
+
+    def _cycle_overlay_guide(self) -> None:
+        order = ("none", "thirds", "grid", "safe169")
+        cur = getattr(self.canvas, "_overlay_guide_mode", "none")
+        nxt = order[(order.index(cur) + 1) % len(order)] if cur in order else "thirds"
+        self.canvas.set_overlay_guide(nxt)
+        self.btn_guide_overlay.blockSignals(True)
+        self.btn_guide_overlay.setChecked(nxt != "none")
+        self.btn_guide_overlay.blockSignals(False)
+        names = {"none": "オフ", "thirds": "三分割線", "grid": "グリッド (8×8)", "safe169": "16:9 セーフゾーン"}
+        self._toast(f"ガイド表示: {names[nxt]}")
+
+    def _refresh_layer_list(self) -> None:
+        if not hasattr(self, "_layer_list_lay"):
+            return
+        lay = self._layer_list_lay
+        while lay.count() > 0:
+            it = lay.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        if not self.doc.items:
+            empty = QLabel("注釈レイヤーはまだありません")
+            empty.setObjectName("mutedLabel")
+            lay.addWidget(empty)
+            return
+        # Show top-most layer first
+        for idx in range(len(self.doc.items) - 1, -1, -1):
+            item = self.doc.items[idx]
+            row_w = QWidget()
+            row_w.setStyleSheet("background: transparent;")
+            rl = QHBoxLayout(row_w)
+            rl.setContentsMargins(0, 0, 0, 0)
+            rl.setSpacing(2)
+
+            kind_name = TOOL_LABELS.get(item.kind, item.kind)
+            label_txt = f"{kind_name}: {item.text[:8]}" if item.text.strip() else f"{idx + 1}. {kind_name}"
+            btn_sel = QPushButton(label_txt)
+            btn_sel.setObjectName("compactBtn")
+            btn_sel.setMinimumWidth(0)
+            btn_sel.setFixedHeight(22)
+            btn_sel.setCheckable(True)
+            btn_sel.setChecked(idx == self.selected_item_idx)
+            btn_sel.clicked.connect(lambda _c=False, i=idx: self._select_layer_row(i))
+
+            btn_vis = QPushButton("目" if item.visible else "隠")
+            btn_vis.setObjectName("compactBtn")
+            btn_vis.setFixedSize(24, 22)
+            btn_vis.setToolTip("表示 / 非表示切替")
+            btn_vis.clicked.connect(lambda _c=False, i=idx: self._toggle_layer_vis(i))
+
+            btn_lock = QPushButton("鍵" if item.locked else "解")
+            btn_lock.setObjectName("compactBtn")
+            btn_lock.setFixedSize(24, 22)
+            btn_lock.setToolTip("ロック / 解除切替")
+            btn_lock.clicked.connect(lambda _c=False, i=idx: self._toggle_layer_lock(i))
+
+            btn_up = QPushButton("▲")
+            btn_up.setObjectName("compactBtn")
+            btn_up.setFixedSize(22, 22)
+            btn_up.setEnabled(idx < len(self.doc.items) - 1)
+            btn_up.setToolTip("1つ前面へ移動")
+            btn_up.clicked.connect(lambda _c=False, i=idx: self._move_layer_order(i, 1))
+
+            btn_dn = QPushButton("▼")
+            btn_dn.setObjectName("compactBtn")
+            btn_dn.setFixedSize(22, 22)
+            btn_dn.setEnabled(idx > 0)
+            btn_dn.setToolTip("1つ背面へ移動")
+            btn_dn.clicked.connect(lambda _c=False, i=idx: self._move_layer_order(i, -1))
+
+            rl.addWidget(btn_sel, 1)
+            rl.addWidget(btn_vis)
+            rl.addWidget(btn_lock)
+            rl.addWidget(btn_up)
+            rl.addWidget(btn_dn)
+            lay.addWidget(row_w)
+
+    def _select_layer_row(self, idx: int) -> None:
+        if 0 <= idx < len(self.doc.items):
+            self.select_tool("select")
+            self.set_selected_item(idx)
+
+    def _toggle_layer_vis(self, idx: int) -> None:
+        if self.doc.toggle_item_visibility(idx):
+            self._refresh_canvas()
+
+    def _toggle_layer_lock(self, idx: int) -> None:
+        if self.doc.toggle_item_lock(idx):
+            self._refresh_canvas()
+
+    def _move_layer_order(self, idx: int, delta: int) -> None:
+        new_idx = self.doc.move_item_order(idx, delta)
+        if new_idx is not None:
+            self.selected_item_idx = new_idx
+            self._refresh_canvas()
 
     def _toggle_split_compare(self, checked: bool) -> None:
         if checked:
