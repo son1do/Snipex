@@ -680,6 +680,32 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     editor.btn_ai_bg_remove.clicked.connect(editor.run_ai_bg_remove)
     s_edit.addWidget(editor.btn_ai_bg_remove)
 
+    ai_sub_row = QHBoxLayout()
+    ai_sub_row.setSpacing(3)
+    editor.btn_ai_edit = QPushButton("AI編集")
+    editor.btn_ai_edit.setObjectName("compactBtn")
+    editor.btn_ai_edit.setMinimumWidth(0)
+    editor.btn_ai_edit.setToolTip("プロンプト指定で不要物消し・背景変更・質感編集 (Nano Banana 3)")
+    editor.btn_ai_edit.clicked.connect(editor.run_ai_edit)
+
+    editor.btn_ai_upscale = QPushButton("高解像")
+    editor.btn_ai_upscale.setObjectName("compactBtn")
+    editor.btn_ai_upscale.setMinimumWidth(0)
+    editor.btn_ai_upscale.setToolTip("Nano Banana 3 で 2K / 4K へ鮮明に高解像度化")
+    editor.btn_ai_upscale.clicked.connect(editor.run_ai_upscale)
+
+    btn_bg_fill = QPushButton("背景差替")
+    btn_bg_fill.setObjectName("compactBtn")
+    btn_bg_fill.setMinimumWidth(0)
+    btn_bg_fill.setToolTip("透過した画像の背後に単色・グラデーション背景をワンクリック合成")
+    btn_bg_fill.clicked.connect(editor.open_bg_fill_menu)
+    editor.btn_bg_fill = btn_bg_fill
+
+    ai_sub_row.addWidget(editor.btn_ai_edit, 1)
+    ai_sub_row.addWidget(editor.btn_ai_upscale, 1)
+    ai_sub_row.addWidget(btn_bg_fill, 1)
+    s_edit.addLayout(ai_sub_row)
+
     # Circle / Rounded PNG Cutout (#16)
     cutout_row = QHBoxLayout()
     cutout_row.setSpacing(4)

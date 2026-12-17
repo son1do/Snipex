@@ -28,6 +28,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..ai_bg_remove import resolve_gemini_api_key, test_gemini_api_key
 from ..config import ConfigManager
 from ..export_manager import generate_filename
 from ..replay_buffer import find_ffmpeg
@@ -300,8 +301,17 @@ class SettingsDialog(QDialog):
                 QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
             )
         )
+        btn_test_key = QPushButton("接続テスト")
+        btn_test_key.setFixedWidth(78)
+        btn_test_key.clicked.connect(self._test_gemini_key)
         ai_key_row.addWidget(self.gemini_key_edit, 1)
         ai_key_row.addWidget(btn_toggle_key)
+        ai_key_row.addWidget(btn_test_key)
+
+        self.gemini_key_status = QLabel("")
+        self.gemini_key_status.setObjectName("mutedLabel")
+        self.gemini_key_status.setWordWrap(True)
+        self.gemini_key_status.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
 
         self.gemini_size_combo = QComboBox()
         self.gemini_size_combo.addItem("1K (標準・高速)", "1K")
@@ -317,6 +327,7 @@ class SettingsDialog(QDialog):
 
         form_ai.addRow("Gemini API キー:", ai_key_row)
         form_ai.addRow("出力解像度:", self.gemini_size_combo)
+        form_ai.addRow("", self.gemini_key_status)
         form_ai.addRow("", ai_hint)
         vcap.addWidget(grp_ai)
 
@@ -449,6 +460,15 @@ class SettingsDialog(QDialog):
         if chosen:
             self.replay_ffmpeg_edit.setText(chosen)
             self._set_ffmpeg_status_label(chosen)
+
+    def _test_gemini_key(self) -> None:
+        key = resolve_gemini_api_key(self.gemini_key_edit.text().strip())
+        self.gemini_key_status.setText("接続テスト中...")
+        QApplication.processEvents()
+        ok, msg = test_gemini_api_key(key)
+        color = "#34d399" if ok else "#f87171"
+        self.gemini_key_status.setStyleSheet(f"color: {color}; font-size: 11px;")
+        self.gemini_key_status.setText(msg)
 
     def _update_preview(self) -> None:
         try:

@@ -224,6 +224,9 @@ class _DocState:
     color_keys: list[tuple[int, int, int, int]] = field(default_factory=list)
     cutout_shape: str = "none"  # "none" | "circle" | "rounded"
     cutout_radius: int = 40
+    bg_fill_mode: str = "none"  # "none" | "solid" | "gradient"
+    bg_fill_color: str = "#FFFFFF"
+    bg_fill_gradient: str = "Lavender"
     ai_base_bytes: bytes | None = None
     ai_base_id: str = ""
     ai_base_size: tuple[int, int] | None = None
@@ -328,6 +331,9 @@ class AnnotationDocument:
             tuple(self.state.color_keys),
             self.state.cutout_shape,
             int(self.state.cutout_radius),
+            self.state.bg_fill_mode,
+            self.state.bg_fill_color,
+            self.state.bg_fill_gradient,
         )
 
     @property
@@ -367,6 +373,17 @@ class AnnotationDocument:
             img = apply_color_key_transparency(img, (r, g, b), tolerance=tol)
         if self.state.cutout_shape in ("circle", "rounded"):
             img = apply_shape_cutout(img, shape=self.state.cutout_shape, radius=self.state.cutout_radius)
+
+        if img.mode == "RGBA" and self.state.bg_fill_mode in ("solid", "gradient"):
+            if self.state.bg_fill_mode == "solid":
+                r, g, b = hex_to_rgb(self.state.bg_fill_color)
+                bg = Image.new("RGBA", img.size, (r, g, b, 255))
+            else:
+                from .image_effects import GRADIENT_PRESETS, make_gradient_background
+
+                c1, c2 = GRADIENT_PRESETS.get(self.state.bg_fill_gradient, ((14, 165, 233), (139, 92, 246)))
+                bg = make_gradient_background(img.width, img.height, c1, c2).convert("RGBA")
+            img = Image.alpha_composite(bg, img).convert("RGB")
 
         self._base_cache = (key, img)
         return img
@@ -716,21 +733,51 @@ class AnnotationDocument:
             return False
         return self.crop(tight)
 
-    def apply_ai_background_removal(self, cutout_rgba: Image.Image) -> None:
-        """Non-destructively replace the active base with an AI-cutout RGBA image (Undoable)."""
+    def apply_ai_background_removal(self, cutout_rgba: Image.Image, label: str = "AI背景透過 (Nano Banana 3)") -> None:
+        """Non-destructively replace the active base with an AI-processed image (Undoable)."""
         self.clear_preview_overrides()
-        rgba = cutout_rgba.convert("RGBA")
+        if _has_alpha_channel(cutout_rgba):
+            rgba = cutout_rgba.convert("RGBA")
+            save_img = rgba if rgba.getchannel("A").getextrema()[0] < 255 else rgba.convert("RGB")
+        else:
+            save_img = cutout_rgba.convert("RGB")
         buf = io.BytesIO()
-        rgba.save(buf, format="PNG")
+        save_img.save(buf, format="PNG")
         nxt = self._clone_state()
         nxt.ai_base_bytes = buf.getvalue()
         nxt.ai_base_id = uuid.uuid4().hex[:8]
-        nxt.ai_base_size = rgba.size
+        nxt.ai_base_size = save_img.size
         nxt.crop_box = None
         nxt.transforms = []
         nxt.canvas_pad = 0
         nxt.color_keys = []
-        self._push_state(nxt, "AI背景透過 (Nano Banana 3)")
+        nxt.bg_fill_mode = "none"
+        self._push_state(nxt, label)
+
+    def set_bg_fill(
+        self,
+        mode: str,
+        *,
+        color: str | None = None,
+        gradient: str | None = None,
+    ) -> bool:
+        """Composite a solid or gradient backdrop behind an RGBA transparent image (#16)."""
+        valid_mode = mode if mode in ("none", "solid", "gradient") else "none"
+        new_color = (color or self.state.bg_fill_color).upper()
+        new_grad = gradient or self.state.bg_fill_gradient
+        if (
+            self.state.bg_fill_mode == valid_mode
+            and self.state.bg_fill_color == new_color
+            and self.state.bg_fill_gradient == new_grad
+        ):
+            return False
+        nxt = self._clone_state()
+        nxt.bg_fill_mode = valid_mode
+        nxt.bg_fill_color = new_color
+        nxt.bg_fill_gradient = new_grad
+        lbl = "背景差し替え解除" if valid_mode == "none" else f"背景差し替え ({valid_mode})"
+        self._push_state(nxt, lbl)
+        return True
 
     def set_frame(
         self,
