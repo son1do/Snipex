@@ -76,7 +76,7 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
-          pip install google-genai
+          pip install -U google-genai
 
       - name: Run Gemini CI Auto-Fix & full verification
         id: autofix
@@ -84,7 +84,7 @@ jobs:
         if: steps.check_secret.outputs.enabled == 'true' && steps.check_dup.outputs.skip == 'false'
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: ${{ vars.GEMINI_AUTOFIX_MODEL || 'gemini-2.5-flash' }}
+          GEMINI_MODEL: ${{ vars.GEMINI_AUTOFIX_MODEL || 'gemini-4-hydrogen' }}
           QT_QPA_PLATFORM: offscreen
         run: python scripts/ci_autofix.py
 

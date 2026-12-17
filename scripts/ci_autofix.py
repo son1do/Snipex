@@ -175,7 +175,11 @@ def request_gemini_fix(error_log: str, round_idx: int, previous_feedback: str) -
         raise RuntimeError("GEMINI_API_KEY is not set.")
 
     preferred = os.environ.get("GEMINI_MODEL", "").strip()
-    models = [m for m in [preferred, "gemini-2.5-flash", "gemini-2.5-pro"] if m]
+    models = list(
+        dict.fromkeys(
+            m for m in (preferred, "gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite") if m
+        )
+    )
 
     context_block = collect_context_files(error_log)
     prompt = (
@@ -196,8 +200,8 @@ def request_gemini_fix(error_log: str, round_idx: int, previous_feedback: str) -
     last_exc: Exception | None = None
     for model in models:
         try:
-            resp = client.models.generate_content(model=model, contents=prompt)
-            return extract_json_payload(resp.text or "")
+            interaction = client.interactions.create(model=model, input=prompt, store=False)
+            return extract_json_payload(interaction.output_text or "")
         except Exception as exc:
             last_exc = exc
             print(f"::warning::Gemini model {model} failed: {exc}")
