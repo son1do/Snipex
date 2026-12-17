@@ -181,10 +181,10 @@ QLabel#statusChip {{
     background-color: {p["chip_bg"]};
     color: {p["text"]};
     border: 1px solid {p["border_soft"]};
-    border-radius: 8px;
-    padding: 1px 8px;
+    border-radius: 9px;
+    padding: 0 9px;
     font-size: 11px;
-    margin: 2px 3px 2px 0;
+    margin: 0;
 }}
 QScrollArea#inspectorScroll {{
     background-color: {p["card_bg"]};
@@ -399,13 +399,13 @@ QToolBar {{
     spacing: 5px;
     padding: 5px 8px;
 }}
-QStatusBar {{
+QStatusBar, QFrame#editorStatusBar {{
     background-color: {p["status_bg"]};
     color: {p["muted"]};
     border-top: 1px solid {p["border_soft"]};
     border-bottom-left-radius: 14px;
     border-bottom-right-radius: 14px;
-    min-height: 30px;
+    min-height: 34px;
 }}
 QStatusBar::item {{
     border: none;

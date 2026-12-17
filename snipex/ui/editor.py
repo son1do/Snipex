@@ -79,6 +79,41 @@ from .worker_utils import BackgroundTaskRunner
 _load_pil_font = load_pil_font
 
 
+class _EditorStatusBar(QFrame):
+    """Custom frameless status bar avoiding native QStatusBar vertical separators and clipping."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setObjectName("editorStatusBar")
+        self.setFixedHeight(34)
+        self._lay = QHBoxLayout(self)
+        self._lay.setContentsMargins(10, 4, 10, 4)
+        self._lay.setSpacing(6)
+        self._msg_lbl = QLabel("")
+        self._msg_lbl.setObjectName("mutedLabel")
+        self._msg_lbl.setMinimumWidth(0)
+        self._lay.addWidget(self._msg_lbl, 1, Qt.AlignmentFlag.AlignVCenter)
+        self._clear_timer = QTimer(self)
+        self._clear_timer.setSingleShot(True)
+        self._clear_timer.timeout.connect(self.clearMessage)
+
+    def addPermanentWidget(self, widget: QWidget) -> None:
+        self._lay.addWidget(widget, 0, Qt.AlignmentFlag.AlignVCenter)
+
+    def showMessage(self, text: str, timeout: int = 0) -> None:
+        self._msg_lbl.setText(text)
+        self._clear_timer.stop()
+        if timeout > 0:
+            self._clear_timer.start(int(timeout))
+
+    def clearMessage(self) -> None:
+        self._clear_timer.stop()
+        self._msg_lbl.setText("")
+
+    def currentMessage(self) -> str:
+        return self._msg_lbl.text()
+
+
 class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def __init__(
         self,
@@ -724,10 +759,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         body_h.addWidget(self.inspector)
         root_v.addLayout(body_h, 1)
 
-        self._status_bar = QStatusBar()
-        self._status_bar.setSizeGripEnabled(False)
-        self._status_bar.setFixedHeight(32)
-        self._status_bar.setContentsMargins(6, 2, 10, 4)
+        self._status_bar = _EditorStatusBar(central)
         self._chip_mode = QLabel("")
         self._chip_size = QLabel("")
         self._chip_zoom = QLabel("")
@@ -735,14 +767,17 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self._chip_annot = QLabel("")
         self._chip_hist = QPushButton("")
         self._chip_hist.setObjectName("statusChip")
-        self._chip_hist.setFixedHeight(22)
+        self._chip_hist.setFixedHeight(24)
         self._chip_hist.setCursor(Qt.CursorShape.PointingHandCursor)
         self._chip_hist.setToolTip("クリックして編集履歴タイムラインを表示・ジャンプ")
-        self._chip_hist.setStyleSheet("QPushButton { padding: 1px 8px; font-size: 11px; border-radius: 8px; margin: 2px 0; }")
+        self._chip_hist.setStyleSheet(
+            "QPushButton { padding: 0 9px; font-size: 11px; border-radius: 9px; margin: 0; }"
+        )
         self._chip_hist.clicked.connect(self._show_history_timeline)
         for chip in (self._chip_mode, self._chip_size, self._chip_zoom, self._chip_tool, self._chip_annot):
             chip.setObjectName("statusChip")
-            chip.setFixedHeight(22)
+            chip.setAlignment(Qt.AlignmentFlag.AlignCenter)
+            chip.setFixedHeight(24)
             self._status_bar.addPermanentWidget(chip)
         self._status_bar.addPermanentWidget(self._chip_hist)
         root_v.addWidget(self._status_bar)
@@ -752,7 +787,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         QTimer.singleShot(0, self._reposition_zoom_pill)
         QTimer.singleShot(250, self._update_estimated_size)
 
-    def statusBar(self) -> QStatusBar:
+    def statusBar(self) -> _EditorStatusBar:
         return self._status_bar
 
     def _build_zoom_pill(self, parent: QWidget) -> QFrame:
