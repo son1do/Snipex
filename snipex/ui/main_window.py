@@ -307,12 +307,29 @@ class LauncherWindow(QMainWindow):
         self._themed_buttons.append((btn_qr, "qr", 19, None))
         grid.addWidget(btn_qr, 2, 1)
 
-        btn_rec = QPushButton("短尺画面録画 (MP4 / WebP / GIF · 3秒カウントダウン)")
+        rec_row_w = QWidget()
+        rec_row = QHBoxLayout(rec_row_w)
+        rec_row.setContentsMargins(0, 0, 0, 0)
+        rec_row.setSpacing(6)
+
+        btn_rec = QPushButton("短尺画面録画 (3秒カウントダウン)")
         btn_rec.setIcon(svg_icon("record", "#ef4444", 19))
         btn_rec.setIconSize(icon_sz)
         btn_rec.setMinimumHeight(42)
         btn_rec.clicked.connect(lambda: self.trigger_capture("record"))
-        grid.addWidget(btn_rec, 3, 0, 1, 2)
+        rec_row.addWidget(btn_rec, 1)
+
+        self.record_fmt_combo = QComboBox()
+        self.record_fmt_combo.setFixedHeight(42)
+        self.record_fmt_combo.setMinimumWidth(116)
+        self.record_fmt_combo.setToolTip("短尺録画の保存形式を選択（MP4はシステム音声も同時録音）")
+        for flbl, fval in (("MP4 (音声付)", "mp4"), ("WebP (軽量)", "webp"), ("GIF (汎用)", "gif")):
+            self.record_fmt_combo.addItem(flbl, fval)
+        self._sync_record_format_combo()
+        self.record_fmt_combo.currentIndexChanged.connect(self._on_record_fmt_changed)
+        rec_row.addWidget(self.record_fmt_combo)
+
+        grid.addWidget(rec_row_w, 3, 0, 1, 2)
 
         replay_dur_sec = max(30, int(self.config.get("replay_duration_sec", 300)))
         replay_dur_lbl = format_replay_duration(replay_dur_sec)
@@ -838,6 +855,7 @@ class LauncherWindow(QMainWindow):
         if dlg.exec() == QDialog.DialogCode.Accepted:
             toast_parent = owner if shiboken6.isValid(owner) else self
             self._register_hotkeys_with_feedback(show_toast=True, toast_parent=toast_parent)
+            self._sync_record_format_combo()
             self._sync_replay_quick_controls()
             self._refresh_replay_labels()
             self.refresh_theme_icons()
@@ -1151,6 +1169,7 @@ class LauncherWindow(QMainWindow):
         self._rec_guide.show_over_region()
         self._set_tray_badge("#ef4444")
 
+        rec_fmt = str(self.config.get("record_format", "webp") or "webp").lower()
         worker = _RecordWorker(
             region=region,
             app_name=app_name,
@@ -1158,14 +1177,14 @@ class LauncherWindow(QMainWindow):
             pattern=str(self.config.get("filename_pattern", "{date}_{time}_{app}")),
             max_duration_sec=float(self.config.get("record_duration_sec", 8)),
             fps=int(self.config.get("record_fps", 10)),
-            fmt=str(self.config.get("record_format", "webp")),
+            fmt=rec_fmt,
             subfolder_mode=str(self.config.get("subfolder_mode", "none")),
             ffmpeg_path=str(self.config.get("replay_ffmpeg_path", "")),
         )
 
         self._rec_dialog = _ScrollProgressDialog(
             worker.stop_event.set,
-            title="短尺録画中 (MP4/WebP/GIF)",
+            title=f"短尺録画中 ({rec_fmt.upper()})",
             stop_label="録画を停止して保存",
         )
         scr = QApplication.primaryScreen().availableGeometry()
@@ -1207,6 +1226,22 @@ class LauncherWindow(QMainWindow):
             dlg.raise_()
             dlg.activateWindow()
             dlg.exec()
+
+    def _sync_record_format_combo(self) -> None:
+        if not hasattr(self, "record_fmt_combo"):
+            return
+        self.record_fmt_combo.blockSignals(True)
+        cur_fmt = str(self.config.get("record_format", "webp") or "webp").lower()
+        idx = self.record_fmt_combo.findData(cur_fmt)
+        self.record_fmt_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.record_fmt_combo.blockSignals(False)
+
+    def _on_record_fmt_changed(self) -> None:
+        if not hasattr(self, "record_fmt_combo"):
+            return
+        fmt = str(self.record_fmt_combo.currentData() or "webp").lower()
+        if fmt != str(self.config.get("record_format", "webp")).lower():
+            self.config.set("record_format", fmt, auto_save=True)
 
     def _sync_replay_quick_controls(self) -> None:
         if hasattr(self, "replay_monitor_combo"):

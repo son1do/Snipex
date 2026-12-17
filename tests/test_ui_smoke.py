@@ -160,6 +160,10 @@ def test_launcher_history_and_shared_dialog_smoke(tmp_path: Path):
     win.show()
     app.processEvents()
     assert win.tray.isVisible() is False
+    mp4_idx = win.record_fmt_combo.findData("mp4")
+    assert mp4_idx >= 0
+    win.record_fmt_combo.setCurrentIndex(mp4_idx)
+    assert cfg.get("record_format") == "mp4"
 
     win._record_history(Image.new("RGB", (120, 80), (10, 20, 30)), "AlphaApp")
     win._record_history(Image.new("RGB", (120, 80), (40, 50, 60)), "BetaApp")
