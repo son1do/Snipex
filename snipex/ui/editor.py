@@ -281,6 +281,32 @@ class EditorWindow(QMainWindow):
             self.color_pop_color = s.color_pop_color
             self._refresh_color_pop_btn()
 
+        # Update section modified indicator dots (#25)
+        if hasattr(self, "_inspector_sections"):
+            enh_mod = (
+                s.auto_enhance
+                or abs(s.brightness - 1.0) >= 1e-3
+                or abs(s.contrast - 1.0) >= 1e-3
+                or abs(s.saturation - 1.0) >= 1e-3
+                or abs(s.sharpness - 1.0) >= 1e-3
+            )
+            photo_mod = (
+                abs(s.temperature) >= 1e-3
+                or abs(s.tint) >= 1e-3
+                or abs(s.highlights) >= 1e-3
+                or abs(s.shadows) >= 1e-3
+                or s.vignette >= 1e-3
+                or s.grain >= 1e-3
+                or s.fade >= 1e-3
+                or s.color_pop_enabled
+                or abs(s.free_angle) >= 0.05
+            )
+            frame_mod = s.frame_enabled or s.watermark_enabled
+            for key, active in (("enhance", enh_mod), ("photo_grade", photo_mod), ("frame", frame_mod)):
+                sec = self._inspector_sections.get(key)
+                if sec is not None:
+                    sec.set_modified_badge(active)
+
         has_sel = self.selected_item_idx is not None and 0 <= self.selected_item_idx < len(self.doc.items)
         self.btn_delete_sel.setEnabled(has_sel)
         self.btn_dup.setEnabled(has_sel)
@@ -396,6 +422,7 @@ class EditorWindow(QMainWindow):
 
         self._tool_buttons: dict[str, QPushButton] = {}
         self._tool_labels: dict[str, str] = {}
+        self._tool_icons: dict[str, str] = {}
         self._compact_toolbar = False
         tools = [
             ("select", "select", "選択", "選択・移動・リサイズ"),
@@ -428,6 +455,7 @@ class EditorWindow(QMainWindow):
             tb_lay.addWidget(btn)
             self._tool_buttons[tid] = btn
             self._tool_labels[tid] = label
+            self._tool_icons[tid] = icon_name
             self._themed_icon_buttons.append((btn, icon_name))
 
         tb_lay.addWidget(_sep())
@@ -682,7 +710,17 @@ class EditorWindow(QMainWindow):
         self.style_preset_combo.clear()
         presets = self.config.get("editor_style_presets", {}) or {}
         for key, info in presets.items():
-            self.style_preset_combo.addItem(str(info.get("label", key)), key)
+            # Visual chip icon indicating preset character (#27)
+            pm = QPixmap(12, 12)
+            if info.get("frame_enabled"):
+                pm.fill(QColor("#818cf8"))
+            elif float(info.get("saturation", 1.0)) <= 0.05:
+                pm.fill(QColor("#94a3b8"))
+            elif float(info.get("grain", 0.0)) > 0.05 or float(info.get("fade", 0.0)) > 0.05:
+                pm.fill(QColor("#f59e0b"))
+            else:
+                pm.fill(QColor("#38bdf8"))
+            self.style_preset_combo.addItem(QIcon(pm), str(info.get("label", key)), key)
         idx = self.style_preset_combo.findData(cur)
         if idx >= 0:
             self.style_preset_combo.setCurrentIndex(idx)
@@ -1469,7 +1507,11 @@ class EditorWindow(QMainWindow):
     def select_tool(self, tool_id: str) -> None:
         self.active_tool = tool_id
         for tid, btn in self._tool_buttons.items():
-            btn.setChecked(tid == tool_id)
+            is_sel = tid == tool_id
+            btn.setChecked(is_sel)
+            icon_name = self._tool_icons.get(tid)
+            if icon_name:
+                btn.setIcon(svg_icon(icon_name, "#60a5fa" if is_sel else None, 14))
         if hasattr(self, "btn_color_key"):
             self.btn_color_key.blockSignals(True)
             self.btn_color_key.setChecked(tool_id == "color_key")
@@ -1820,10 +1862,25 @@ class EditorWindow(QMainWindow):
             QApplication.clipboard().setText(all_text)
             QMessageBox.information(self, "QRコード検出（コピー済み）", f"読み取り内容:\n{all_text}")
 
+    def _flash_status_chip(self) -> None:
+        """Briefly highlight the size status chip on copy/save completion (#28)."""
+        if not hasattr(self, "_chip_size"):
+            return
+        self._chip_size.setStyleSheet(
+            "background-color: rgba(56, 189, 248, 90); border: 1px solid rgba(125, 211, 252, 220); border-radius: 6px; padding: 1px 6px;"
+        )
+
+        def _clear() -> None:
+            if shiboken6.isValid(self._chip_size):
+                self._chip_size.setStyleSheet("")
+
+        QTimer.singleShot(900, self, _clear)
+
     def copy_raw_image(self) -> None:
         QApplication.clipboard().setPixmap(pil_to_qpixmap(self.current_image))
         self._dirty_since_export = False
         self._update_dirty_indicator()
+        self._flash_status_chip()
         self._toast("原寸画像をクリップボードにコピーしました")
 
     def copy_with_preset(self) -> None:
@@ -1847,6 +1904,7 @@ class EditorWindow(QMainWindow):
 
         self._dirty_since_export = False
         self._update_dirty_indicator()
+        self._flash_status_chip()
         kb = len(data) / 1024.0
         size_str = f"{kb:.1f} KB" if kb < 1024 else f"{kb / 1024.0:.2f} MB"
         self._toast(f"圧縮コピー完了: {resized.width}×{resized.height} ({ext.upper()}, {size_str})")
@@ -1872,6 +1930,7 @@ class EditorWindow(QMainWindow):
         self._last_saved_path = out_path
         self._dirty_since_export = False
         self._update_dirty_indicator()
+        self._flash_status_chip()
         kb = len(data) / 1024.0
         self._toast(f"保存完了: {out_path.name} ({kb:.1f} KB)", action_text="開く", on_action=self.open_save_folder)
 
@@ -1895,4 +1954,5 @@ class EditorWindow(QMainWindow):
         self._last_saved_path = p
         self._dirty_since_export = False
         self._update_dirty_indicator()
+        self._flash_status_chip()
         self._toast(f"保存完了: {p.name}", action_text="開く", on_action=self.open_save_folder)

@@ -104,6 +104,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     right_scroll, right_lay = _make_inspector_scroll(276)
 
     collapsed_set = set(editor.config.get("editor_collapsed_sections", []) or [])
+    editor._inspector_sections = {}
 
     def _sec(target_lay: QVBoxLayout, key: str, title: str) -> QVBoxLayout:
         box = CollapsibleSection(
@@ -112,6 +113,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
             collapsed=(key in collapsed_set),
             on_toggled=editor._on_section_toggled,
         )
+        editor._inspector_sections[key] = box
         target_lay.addWidget(box)
         return box.body_layout
 
@@ -361,6 +363,11 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         lambda v: editor._on_photo_slider_preview("temperature", v),
         lambda: editor._commit_photo_slider("temperature"),
     )
+    editor.photo_temp_slider.setStyleSheet(
+        "QSlider::groove:horizontal { height: 5px; border-radius: 3px; "
+        "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #38bdf8, stop:0.5 #94a3b8, stop:1 #fb923c); }"
+        "QSlider::sub-page:horizontal { background: transparent; }"
+    )
     editor.photo_tint_lbl, editor.photo_tint_slider = _make_slider_row(
         s_photo,
         "ティント: 0",
@@ -369,6 +376,11 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         0,
         lambda v: editor._on_photo_slider_preview("tint", v),
         lambda: editor._commit_photo_slider("tint"),
+    )
+    editor.photo_tint_slider.setStyleSheet(
+        "QSlider::groove:horizontal { height: 5px; border-radius: 3px; "
+        "background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 #4ade80, stop:0.5 #94a3b8, stop:1 #e879f9); }"
+        "QSlider::sub-page:horizontal { background: transparent; }"
     )
     editor.photo_hi_lbl, editor.photo_hi_slider = _make_slider_row(
         s_photo,

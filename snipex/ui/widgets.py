@@ -405,6 +405,7 @@ class CollapsibleSection(QWidget):
         self.section_key = section_key
         self._title = title
         self._collapsed = bool(collapsed)
+        self._modified = False
         self._on_toggled = on_toggled
 
         outer = QVBoxLayout(self)
@@ -430,8 +431,15 @@ class CollapsibleSection(QWidget):
 
     def _apply_state(self) -> None:
         arrow = "▸" if self._collapsed else "▾"
-        self.header_btn.setText(f"{arrow}  {self._title}")
+        dot = "  ●" if self._modified else ""
+        self.header_btn.setText(f"{arrow}  {self._title}{dot}")
         self.body.setVisible(not self._collapsed)
+
+    def set_modified_badge(self, active: bool) -> None:
+        flag = bool(active)
+        if self._modified != flag:
+            self._modified = flag
+            self._apply_state()
 
     def toggle(self) -> None:
         self._collapsed = not self._collapsed

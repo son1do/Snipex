@@ -82,6 +82,7 @@ class _ImageCanvas(QWidget):
         self._pan_last_global: QPointF | None = None
         self.space_held = False
 
+        self._hover_pos: QPoint | None = None
         self.setMouseTracking(True)
         self._update_size()
 
@@ -438,6 +439,36 @@ class _ImageCanvas(QWidget):
                 rect = QRect(self.drag_start, self.drag_end).normalized()
                 painter.drawRect(rect)
 
+        # Floating cursor color ring + HEX badge in eyedropper / color-pop / color-key modes (#23)
+        if (
+            self._hover_pos is not None
+            and self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key")
+            and self._pixmap is not None
+        ):
+            rx, ry = self._to_rendered_pt(self._hover_pos)
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            src = (
+                self.editor.doc.active_base_image
+                if self.editor.active_tool in ("color_pop_pick", "color_key")
+                else self.editor.doc.enhanced_base_image
+            ).convert("RGB")
+            sx = max(0, min(src.width - 1, bx))
+            sy = max(0, min(src.height - 1, by))
+            r, g, b = src.getpixel((sx, sy))
+            hx = f"#{r:02X}{g:02X}{b:02X}"
+            px_c, py_c = self._hover_pos.x(), self._hover_pos.y()
+            bx_c = min(max(8, px_c + 16), max(8, self.width() - 96))
+            by_c = max(8, py_c - 34)
+            pill = QRectF(float(bx_c), float(by_c), 88.0, 24.0)
+            painter.setPen(QPen(QColor(255, 255, 255, 190), 1.2))
+            painter.setBrush(QColor(12, 12, 16, 225))
+            painter.drawRoundedRect(pill, 7.0, 7.0)
+            painter.setPen(QPen(QColor(255, 255, 255, 220), 1.0))
+            painter.setBrush(QColor(r, g, b))
+            painter.drawEllipse(QRectF(bx_c + 6.0, by_c + 5.0, 14.0, 14.0))
+            painter.setPen(QColor("#f8fafc"))
+            painter.drawText(QRectF(bx_c + 24.0, by_c, 60.0, 24.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, hx)
+
         painter.end()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -545,6 +576,9 @@ class _ImageCanvas(QWidget):
         self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        self._hover_pos = event.position().toPoint()
+        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key") and not self._panning:
+            self.update()
         if self._panning and self._pan_last_global is not None:
             delta = event.globalPosition() - self._pan_last_global
             self._pan_last_global = event.globalPosition()
@@ -731,6 +765,12 @@ class _ImageCanvas(QWidget):
         self.drag_end = None
         self.update()
         self.editor.commit_drag_action(b0, b1)
+
+    def leaveEvent(self, event) -> None:
+        self._hover_pos = None
+        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key"):
+            self.update()
+        super().leaveEvent(event)
 
     def mouseDoubleClickEvent(self, event: QMouseEvent) -> None:
         if event.button() != Qt.MouseButton.LeftButton:

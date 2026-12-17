@@ -128,9 +128,15 @@ QWidget#glassCard {{
 }}
 QWidget#glassTitleBar {{
     background-color: {p["titlebar_bg"]};
+    border-top: 1px solid rgba(255, 255, 255, 22);
     border-bottom: 1px solid {p["border_soft"]};
     border-top-left-radius: 14px;
     border-top-right-radius: 14px;
+}}
+QScrollArea#inspectorScroll {{
+    background-color: {p["scroll_bg"]};
+    border-left: 1px solid {p["border_soft"]};
+    border-right: 1px solid {p["border_soft"]};
 }}
 QFrame#editorToolbar {{
     background-color: {p["card_bg"]};
