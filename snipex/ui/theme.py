@@ -227,6 +227,8 @@ QLabel#inspectorCardTitle {{
     color: {p["title_accent"]};
     font-size: 11.5px;
     font-weight: 700;
+    min-height: 18px;
+    padding: 1px 0;
     border: none;
     background: transparent;
 }}
@@ -335,9 +337,22 @@ QLineEdit:focus, QSpinBox:focus, QComboBox:focus, QTextEdit:focus, QPlainTextEdi
     border-color: {p["border_hover"]};
     background-color: {p["input_focus"]};
 }}
+QComboBox {{
+    padding-right: 24px;
+}}
 QComboBox::drop-down {{
+    subcontrol-origin: padding;
+    subcontrol-position: top right;
     border: none;
-    width: 24px;
+    border-left: 1px solid {p["border_soft"]};
+    width: 22px;
+}}
+QComboBox::down-arrow {{
+    width: 0px;
+    height: 0px;
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid {p["muted"]};
 }}
 QComboBox QAbstractItemView {{
     background-color: {p["popup_bg"]};

@@ -222,24 +222,26 @@ class LauncherWindow(QMainWindow):
         root.setContentsMargins(16, 12, 16, 14)
         root.setSpacing(10)
 
-        # Delay selector + clipboard open row
+        # Delay selector + open file + clipboard row
         top_row = QHBoxLayout()
-        top_row.addWidget(QLabel("遅延タイマー:"))
+        top_row.setSpacing(6)
+        top_row.addWidget(QLabel("遅延:"))
         self.delay_combo = QComboBox()
+        self.delay_combo.setMinimumWidth(104)
         self.delay_combo.addItem("なし (即時)", 0)
         self.delay_combo.addItem("3 秒後", 3)
         self.delay_combo.addItem("5 秒後", 5)
         self.delay_combo.addItem("10 秒後", 10)
         top_row.addWidget(self.delay_combo, 1)
 
-        btn_open = QPushButton("画像を開く...")
+        btn_open = QPushButton("画像を開く")
         btn_open.setIcon(svg_icon("folder", None, 15))
         btn_open.setToolTip("PC 内の画像ファイルを選択してエディタで開く (Ctrl+O)")
         btn_open.clicked.connect(self.open_image_file)
         self._themed_buttons.append((btn_open, "folder", 15, None))
         top_row.addWidget(btn_open)
 
-        btn_clip = QPushButton("クリップボードから編集")
+        btn_clip = QPushButton("クリップボード")
         btn_clip.setIcon(svg_icon("clipboard_in", None, 15))
         btn_clip.setToolTip("クリップボード内の画像を直接エディタで開く (Ctrl+V)")
         btn_clip.clicked.connect(self.open_from_clipboard)
@@ -267,7 +269,7 @@ class LauncherWindow(QMainWindow):
         self._themed_buttons.append((btn_repeat, "repeat", 19, None))
         grid.addWidget(btn_repeat, 0, 1)
 
-        btn_scroll = QPushButton("スクロールキャプチャ\n(縦長自動結合 / Ctrl+Shift+L)")
+        btn_scroll = QPushButton("スクロールキャプチャ\n(Ctrl+Shift+L)")
         btn_scroll.setIcon(svg_icon("scroll", "#ffffff", 19))
         btn_scroll.setIconSize(icon_sz)
         btn_scroll.setObjectName("accentBtn")
@@ -283,7 +285,7 @@ class LauncherWindow(QMainWindow):
         self._themed_buttons.append((btn_delay3, "timer", 19, None))
         grid.addWidget(btn_delay3, 1, 1)
 
-        btn_ocr = QPushButton("範囲を即OCR文字抽出\n(表組みCSV/MD / Ctrl+Shift+O)")
+        btn_ocr = QPushButton("即OCR文字抽出・表\n(Ctrl+Shift+O)")
         btn_ocr.setIcon(svg_icon("ocr", None, 19))
         btn_ocr.setIconSize(icon_sz)
         btn_ocr.setMinimumHeight(50)
@@ -291,7 +293,7 @@ class LauncherWindow(QMainWindow):
         self._themed_buttons.append((btn_ocr, "ocr", 19, None))
         grid.addWidget(btn_ocr, 2, 0)
 
-        btn_qr = QPushButton("QRコード即時デコード\n(URL開く・コピー / Ctrl+Shift+Q)")
+        btn_qr = QPushButton("QRコード即時読取\n(Ctrl+Shift+Q)")
         btn_qr.setIcon(svg_icon("qr", None, 19))
         btn_qr.setIconSize(icon_sz)
         btn_qr.setMinimumHeight(50)
@@ -316,10 +318,10 @@ class LauncherWindow(QMainWindow):
         self.btn_replay_toggle.clicked.connect(self.toggle_replay_buffer)
         grid.addWidget(self.btn_replay_toggle, 4, 0)
 
-        self.btn_replay_save = QPushButton(f"直近{replay_mins}分を保存 (Ctrl+Shift+F10)")
+        self.btn_replay_save = QPushButton(f"直近{replay_mins}分を保存\n(Ctrl+Shift+F10)")
         self.btn_replay_save.setIcon(svg_icon("save", None, 17))
         self.btn_replay_save.setIconSize(QSize(17, 17))
-        self.btn_replay_save.setMinimumHeight(40)
+        self.btn_replay_save.setMinimumHeight(46)
         self.btn_replay_save.setEnabled(False)
         self.btn_replay_save.clicked.connect(self.save_instant_replay)
         self._themed_buttons.append((self.btn_replay_save, "save", 17, None))
@@ -578,15 +580,15 @@ class LauncherWindow(QMainWindow):
             self.resize(410, 94)
         else:
             self.stack.setCurrentIndex(0)
-            self.setMinimumSize(500, 410)
+            self.setMinimumSize(530, 420)
             geoms = self.config.get("window_geometries", {})
             saved = geoms.get("launcher") if isinstance(geoms, dict) else None
             if restore_pos and isinstance(saved, dict) and all(k in saved for k in ("x", "y", "w", "h")):
-                cand = QRect(int(saved["x"]), int(saved["y"]), max(500, int(saved["w"])), max(410, int(saved["h"])))
+                cand = QRect(int(saved["x"]), int(saved["y"]), max(530, int(saved["w"])), max(420, int(saved["h"])))
                 if any(s.availableGeometry().intersects(cand) for s in QApplication.screens()):
                     self.setGeometry(cand)
                     return
-            self.resize(510, 420)
+            self.resize(540, 436)
 
     def _save_launcher_geometry(self) -> None:
         if self.btn_dock_mode.isChecked():
@@ -1196,7 +1198,7 @@ class LauncherWindow(QMainWindow):
         mins = max(1, int(self.config.get("replay_duration_sec", 300)) // 60)
         hk = str((self.config.get("hotkeys", {}) or {}).get("save_replay", "Ctrl+Shift+F10"))
         if hasattr(self, "btn_replay_save"):
-            self.btn_replay_save.setText(f"直近{mins}分を保存 ({hk})")
+            self.btn_replay_save.setText(f"直近{mins}分を保存\n({hk})")
         if hasattr(self, "act_replay_save"):
             self.act_replay_save.setText(f"直近{mins}分リプレイを保存 ({hk})")
 

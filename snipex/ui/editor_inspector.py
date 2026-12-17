@@ -560,7 +560,7 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     tab_tools = right_panel.add_tab("変形・OCR", "回転・反転・余白調整・OCR・機密マスク・QR")
 
     # -- Right Tab 1: AI & Background Transparency & Cutout --
-    c_ai = _card(tab_ai, "AI 画像加工 (Nano Banana 3)")
+    c_ai = _card(tab_ai, "Nano Banana 3 (AI)")
     editor.btn_ai_bg_remove = QPushButton("✨ AI背景透過")
     editor.btn_ai_bg_remove.setObjectName("accentBtn")
     editor.btn_ai_bg_remove.setMinimumWidth(0)

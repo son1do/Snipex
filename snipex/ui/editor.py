@@ -701,7 +701,7 @@ class EditorWindow(QMainWindow):
         tb_scroll.setFrameShape(QFrame.Shape.NoFrame)
         tb_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         tb_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        tb_scroll.setFixedHeight(42)
+        tb_scroll.setFixedHeight(44)
         tb_scroll.setMinimumWidth(0)
         tb_scroll.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         tb_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
