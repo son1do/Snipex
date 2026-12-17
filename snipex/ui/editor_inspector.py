@@ -589,6 +589,25 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     ai_sub_row.addWidget(editor.btn_ai_upscale, 1)
     c_ai.addLayout(ai_sub_row)
 
+    ai_sub_row2 = QHBoxLayout()
+    ai_sub_row2.setSpacing(4)
+    editor.btn_ai_mask = QPushButton("マスク消去")
+    editor.btn_ai_mask.setObjectName("compactBtn")
+    editor.btn_ai_mask.setCheckable(True)
+    editor.btn_ai_mask.setMinimumWidth(0)
+    editor.btn_ai_mask.setToolTip("ブラシで塗った部分だけ Nano Banana 3 で自然に消去・置換 (#10)")
+    editor.btn_ai_mask.clicked.connect(lambda: editor.select_tool("ai_mask"))
+
+    editor.btn_ai_layers = QPushButton("レイヤー分離")
+    editor.btn_ai_layers.setObjectName("compactBtn")
+    editor.btn_ai_layers.setMinimumWidth(0)
+    editor.btn_ai_layers.setToolTip("背景と前景オブジェクトを別レイヤーに自動分解 (Nano Banana 3 #15)")
+    editor.btn_ai_layers.clicked.connect(editor.run_ai_decompose_layers)
+
+    ai_sub_row2.addWidget(editor.btn_ai_mask, 1)
+    ai_sub_row2.addWidget(editor.btn_ai_layers, 1)
+    c_ai.addLayout(ai_sub_row2)
+
     c_alpha = _card(tab_ai, "手動透過・背景差し替え")
     alpha_row = QHBoxLayout()
     alpha_row.setSpacing(4)

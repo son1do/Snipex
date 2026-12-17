@@ -48,7 +48,9 @@ from PySide6.QtWidgets import (
 )
 
 from ..ai_bg_remove import (
+    decompose_layers_nano_banana3,
     edit_image_nano_banana3,
+    edit_with_mask_nano_banana3,
     remove_background_nano_banana3,
     resolve_gemini_api_key,
     upscale_image_nano_banana3,
@@ -96,6 +98,7 @@ class _AiBgRemoveWorker(QObject):
         *,
         task: str = "bg_remove",
         prompt: str = "",
+        mask_l: Image.Image | None = None,
     ) -> None:
         super().__init__()
         self._image = image.copy()
@@ -103,6 +106,7 @@ class _AiBgRemoveWorker(QObject):
         self._image_size = image_size
         self._task = task
         self._prompt = prompt
+        self._mask_l = mask_l.copy() if mask_l is not None else None
         self.cancel_event = threading.Event()
 
     def run(self) -> None:
@@ -118,6 +122,26 @@ class _AiBgRemoveWorker(QObject):
                     cancel_event=self.cancel_event,
                 )
                 lbl = "AI編集 (Nano Banana 3)"
+            elif self._task == "mask_edit" and self._mask_l is not None:
+                out = edit_with_mask_nano_banana3(
+                    self._image,
+                    self._mask_l,
+                    self._api_key,
+                    self._prompt,
+                    image_size=self._image_size,
+                    match_original_size=True,
+                    cancel_event=self.cancel_event,
+                )
+                lbl = "AIマスク消去/編集 (Nano Banana 3)"
+            elif self._task == "decompose":
+                out = decompose_layers_nano_banana3(
+                    self._image,
+                    self._api_key,
+                    image_size=self._image_size,
+                    match_original_size=True,
+                    cancel_event=self.cancel_event,
+                )
+                lbl = "AIレイヤー分離 (Nano Banana 3)"
             elif self._task == "upscale":
                 out = upscale_image_nano_banana3(
                     self._image,
@@ -753,6 +777,28 @@ class EditorWindow(QMainWindow):
         self.crop_bar.setVisible(False)
         host_lay.addWidget(self.crop_bar)
 
+        # AI hard-mask action bar (shown only while ai_mask tool is active #10)
+        self.ai_mask_bar = QFrame()
+        self.ai_mask_bar.setObjectName("cropConfirmBar")
+        mbar_lay = QHBoxLayout(self.ai_mask_bar)
+        mbar_lay.setContentsMargins(10, 6, 10, 6)
+        mbar_lay.setSpacing(6)
+        self.ai_mask_prompt_edit = QLineEdit()
+        self.ai_mask_prompt_edit.setPlaceholderText("空欄で不要物を自然に消去（置換したい内容を入力も可）")
+        btn_mask_clear = QPushButton("塗直し")
+        btn_mask_clear.clicked.connect(self.canvas.clear_ai_mask)
+        btn_mask_cancel = QPushButton("終了")
+        btn_mask_cancel.clicked.connect(self._exit_ai_mask_mode)
+        btn_mask_run = QPushButton("✨ AI実行")
+        btn_mask_run.setObjectName("primaryBtn")
+        btn_mask_run.clicked.connect(self.run_ai_mask_edit)
+        mbar_lay.addWidget(self.ai_mask_prompt_edit, 1)
+        mbar_lay.addWidget(btn_mask_clear)
+        mbar_lay.addWidget(btn_mask_cancel)
+        mbar_lay.addWidget(btn_mask_run)
+        self.ai_mask_bar.setVisible(False)
+        host_lay.addWidget(self.ai_mask_bar)
+
         self.zoom_pill = self._build_zoom_pill(self.canvas_host)
 
         self.left_inspector, self.inspector = build_editor_inspectors(self)
@@ -829,6 +875,8 @@ class EditorWindow(QMainWindow):
             bottom_pad = 18
             if hasattr(self, "crop_bar") and self.crop_bar.isVisible():
                 bottom_pad += max(42, self.crop_bar.height()) + 8
+            if hasattr(self, "ai_mask_bar") and self.ai_mask_bar.isVisible():
+                bottom_pad += max(42, self.ai_mask_bar.height()) + 8
             y = max(12, self.canvas_host.height() - self.zoom_pill.height() - bottom_pad)
             self.zoom_pill.move(x, y)
             self.zoom_pill.raise_()
@@ -1273,6 +1321,8 @@ class EditorWindow(QMainWindow):
             ("btn_ai_bg_remove", "✨ AI背景透過"),
             ("btn_ai_edit", "AI編集"),
             ("btn_ai_upscale", "高解像"),
+            ("btn_ai_mask", "マスク消去"),
+            ("btn_ai_layers", "レイヤー分離"),
         ):
             btn = getattr(self, attr, None)
             if btn is not None and shiboken6.isValid(btn):
@@ -1289,7 +1339,15 @@ class EditorWindow(QMainWindow):
             self.statusBar().clearMessage()
         self._update_status()
 
-    def _start_ai_task(self, task: str, *, image_size: str, prompt: str = "", status_text: str = "") -> None:
+    def _start_ai_task(
+        self,
+        task: str,
+        *,
+        image_size: str,
+        prompt: str = "",
+        mask_l: Image.Image | None = None,
+        status_text: str = "",
+    ) -> None:
         if self._ai_bg_runner.is_running:
             return
         api_key = self._require_gemini_api_key()
@@ -1302,9 +1360,39 @@ class EditorWindow(QMainWindow):
             image_size=image_size,
             task=task,
             prompt=prompt,
+            mask_l=mask_l,
         )
         BackgroundTaskRunner.connect_queued(worker.finished, self._on_ai_bg_finished)
         self._ai_bg_runner.start(worker)
+
+    def _exit_ai_mask_mode(self) -> None:
+        self.canvas.clear_ai_mask()
+        self.select_tool("select")
+
+    def run_ai_mask_edit(self) -> None:
+        if not self.canvas.has_ai_mask():
+            self._toast("まず画像上の消去・変更したい範囲をブラシで塗ってください")
+            return
+        mask_img = self.canvas.build_ai_mask_image(self.doc.active_base_image.size)
+        prompt = self.ai_mask_prompt_edit.text().strip() if hasattr(self, "ai_mask_prompt_edit") else ""
+        image_size = str(self.config.get("gemini_bg_image_size", "1K")).upper()
+        self.canvas.clear_ai_mask()
+        self.select_tool("select")
+        self._start_ai_task(
+            "mask_edit",
+            image_size=image_size,
+            prompt=prompt,
+            mask_l=mask_img,
+            status_text="Nano Banana 3 でマスク領域を処理中...",
+        )
+
+    def run_ai_decompose_layers(self) -> None:
+        image_size = str(self.config.get("gemini_bg_image_size", "1K")).upper()
+        self._start_ai_task(
+            "decompose",
+            image_size=image_size,
+            status_text="Nano Banana 3 で背景・前景レイヤーを分解中（数十秒かかります）...",
+        )
 
     def run_ai_bg_remove(self) -> None:
         image_size = str(self.config.get("gemini_bg_image_size", "1K")).upper()
@@ -1377,7 +1465,13 @@ class EditorWindow(QMainWindow):
             if "キャンセル" not in err_msg:
                 QMessageBox.warning(self, "AI 処理エラー", err_msg)
             return
-        if result_img is not None:
+        if isinstance(result_img, list):
+            for idx, layer_img in enumerate(result_img):
+                tag = "背景" if idx == 0 else f"前景{idx}"
+                self._spawn_child_editor(layer_img, f"{self.app_name}_{tag}")
+            sec_txt = f" ({elapsed_sec:.1f}秒)" if elapsed_sec > 0 else ""
+            self._toast(f"レイヤー分離完了: {len(result_img)} 枚のレイヤーを新規エディタで開きました{sec_txt}")
+        elif result_img is not None:
             self.doc.apply_ai_background_removal(result_img, label=label or "AI処理 (Nano Banana 3)")
             self._refresh_canvas()
             sec_txt = f" ({elapsed_sec:.1f}秒)" if elapsed_sec > 0 else ""
@@ -2090,6 +2184,14 @@ class EditorWindow(QMainWindow):
             self.btn_color_pop_pick.blockSignals(True)
             self.btn_color_pop_pick.setChecked(tool_id == "color_pop_pick")
             self.btn_color_pop_pick.blockSignals(False)
+        if hasattr(self, "btn_ai_mask"):
+            self.btn_ai_mask.blockSignals(True)
+            self.btn_ai_mask.setChecked(tool_id == "ai_mask")
+            self.btn_ai_mask.blockSignals(False)
+        if hasattr(self, "ai_mask_bar"):
+            self.ai_mask_bar.setVisible(tool_id == "ai_mask")
+            if tool_id != "ai_mask":
+                self.canvas.clear_ai_mask()
         if tool_id in ("eyedropper", "color_key", "color_pop_pick"):
             self.canvas.setCursor(Qt.CursorShape.CrossCursor)
         else:
@@ -2430,7 +2532,7 @@ class EditorWindow(QMainWindow):
                 self._toast("画像からテキストが検出されませんでした")
                 return
             QApplication.clipboard().setText(ocr_res.full_text)
-            dlg = OcrResultDialog(ocr_res, self)
+            dlg = OcrResultDialog(ocr_res, self, api_key=str(self.config.get("gemini_api_key", "")))
             dlg.exec()
 
     def run_auto_redact(self) -> None:

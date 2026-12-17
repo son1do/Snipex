@@ -1064,7 +1064,7 @@ class LauncherWindow(QMainWindow):
             QMessageBox.information(self, "OCR", "テキストが検出されませんでした。")
             return
         QApplication.clipboard().setText(res.full_text)
-        dlg = OcrResultDialog(res, self)
+        dlg = OcrResultDialog(res, self, api_key=str(self.config.get("gemini_api_key", "")))
         dlg.exec()
 
     def repeat_last_capture(self) -> None:

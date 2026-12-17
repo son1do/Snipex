@@ -97,8 +97,30 @@ class _ImageCanvas(QWidget):
         self._dragging_split = False
         # Non-destructive overlay guides: "none" | "thirds" | "grid" | "safe169" (#24)
         self._overlay_guide_mode = "none"
+        # AI hard-mask brush strokes in base image coordinates (#10)
+        self._ai_mask_strokes: list[tuple[list[tuple[int, int]], int]] = []
         self.setMouseTracking(True)
         self._update_size()
+
+    def clear_ai_mask(self) -> None:
+        self._ai_mask_strokes.clear()
+        self.update()
+
+    def has_ai_mask(self) -> bool:
+        return bool(self._ai_mask_strokes)
+
+    def build_ai_mask_image(self, size: tuple[int, int]):
+        from PIL import Image, ImageDraw
+
+        mask = Image.new("L", size, 0)
+        draw = ImageDraw.Draw(mask)
+        for pts, bw in self._ai_mask_strokes:
+            if len(pts) >= 2:
+                draw.line(pts, fill=255, width=bw, joint="curve")
+            rad = max(2, bw // 2)
+            for px, py in pts:
+                draw.ellipse((px - rad, py - rad, px + rad, py + rad), fill=255)
+        return mask
 
     def set_overlay_guide(self, mode: str) -> None:
         self._overlay_guide_mode = mode if mode in ("none", "thirds", "grid", "safe169") else "none"
@@ -515,6 +537,30 @@ class _ImageCanvas(QWidget):
             painter.setPen(QColor("#f8fafc"))
             painter.drawText(QRectF(bx_c + 24.0, by_c, 60.0, 24.0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, hx)
 
+        # AI hard-mask brush overlay (#10)
+        if self._ai_mask_strokes or (self.editor.active_tool == "ai_mask" and self._freehand_points):
+            strokes = list(self._ai_mask_strokes)
+            if self.editor.active_tool == "ai_mask" and self._freehand_points:
+                strokes.append((self._freehand_points, max(16, self.editor.stroke_width * 5)))
+            for pts, bw in strokes:
+                if not pts:
+                    continue
+                pen = QPen(
+                    QColor(236, 72, 153, 145),
+                    max(4.0, bw * self.zoom),
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+                painter.setPen(pen)
+                if len(pts) == 1:
+                    p0 = self._base_to_widget_pt(pts[0][0], pts[0][1])
+                    painter.drawPoint(p0)
+                else:
+                    wpts = [self._base_to_widget_pt(x, y) for (x, y) in pts]
+                    for i in range(len(wpts) - 1):
+                        painter.drawLine(wpts[i], wpts[i + 1])
+
         # Non-destructive overlay guides (thirds / grid / 16:9 safe zone) (#24)
         if self._overlay_guide_mode != "none":
             w, h = self.width(), self.height()
@@ -703,7 +749,7 @@ class _ImageCanvas(QWidget):
             self.editor.apply_text_at((bx, by))
             return
 
-        if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush"):
+        if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "ai_mask"):
             self.editor.set_selected_item(None)
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             self._freehand_points = [(bx, by)]
@@ -947,6 +993,11 @@ class _ImageCanvas(QWidget):
         if self._freehand_points:
             pts = list(self._freehand_points)
             self._freehand_points.clear()
+            if self.editor.active_tool == "ai_mask":
+                bw = max(16, self.editor.stroke_width * 5)
+                self._ai_mask_strokes.append((pts, bw))
+                self.update()
+                return
             self.update()
             self.editor.commit_freehand_action(pts)
             return
