@@ -47,6 +47,9 @@ def test_editor_window_offscreen_smoke_and_inspector_fit(tmp_path: Path):
     insp_w = ed.inspector.widget().minimumSizeHint().width()
     vp_w = ed.inspector.viewport().width()
     assert insp_w <= vp_w + 16
+    left_w = ed.left_inspector.widget().minimumSizeHint().width()
+    left_vp_w = ed.left_inspector.viewport().width()
+    assert left_w <= left_vp_w + 16
 
     ed.select_tool("crop")
     ed.cancel_interactive_crop()

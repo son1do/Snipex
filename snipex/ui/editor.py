@@ -59,7 +59,7 @@ from .clipboard_utils import (
     extract_dropped_image_paths,
     read_clipboard_pil_image,
 )
-from .editor_inspector import build_editor_inspector
+from .editor_inspector import build_editor_inspectors
 from .icons import svg_icon
 from .ocr_dialog import OcrResultDialog, _OcrWorker
 from .theme import enable_clear_window, pil_to_qpixmap
@@ -159,7 +159,7 @@ class EditorWindow(QMainWindow):
             if on_screen:
                 self.setGeometry(cand)
                 return
-        self.resize(min(1440, max(1080, image.width + 320)), min(900, max(680, image.height + 170)))
+        self.resize(min(1560, max(1240, image.width + 560)), min(920, max(700, image.height + 170)))
 
     def _save_window_geometry(self) -> None:
         if self.isMaximized():
@@ -536,10 +536,12 @@ class EditorWindow(QMainWindow):
         host_lay.addWidget(self.crop_bar)
 
         self.zoom_pill = self._build_zoom_pill(self.canvas_host)
-        body_h.addWidget(self.canvas_host, 1)
 
-        self.inspector = self._build_inspector_panel()
+        self.left_inspector, self.inspector = build_editor_inspectors(self)
+        self.left_inspector.setVisible(panel_open)
         self.inspector.setVisible(panel_open)
+        body_h.addWidget(self.left_inspector)
+        body_h.addWidget(self.canvas_host, 1)
         body_h.addWidget(self.inspector)
         root_v.addLayout(body_h, 1)
 
@@ -645,7 +647,10 @@ class EditorWindow(QMainWindow):
         return build_editor_inspector(self)
 
     def _toggle_inspector(self) -> None:
-        self.inspector.setVisible(self.btn_toggle_panel.isChecked())
+        visible = self.btn_toggle_panel.isChecked()
+        if hasattr(self, "left_inspector"):
+            self.left_inspector.setVisible(visible)
+        self.inspector.setVisible(visible)
         QTimer.singleShot(0, self._reposition_zoom_pill)
 
     def _set_compare_original(self, show_orig: bool) -> None:

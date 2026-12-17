@@ -26,35 +26,42 @@ if TYPE_CHECKING:
     from .editor import EditorWindow
 
 
-def build_editor_inspector(editor: EditorWindow) -> QWidget:
-    """Build the right-hand accordion inspector panel and bind controls onto `editor`."""
+def _make_inspector_scroll(width: int = 276) -> tuple[QScrollArea, QVBoxLayout]:
     scroll = QScrollArea()
     scroll.setObjectName("inspectorScroll")
     scroll.setWidgetResizable(True)
     scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
     scroll.setFrameShape(QFrame.Shape.NoFrame)
-    scroll.setFixedWidth(296)
+    scroll.setFixedWidth(width)
 
     panel = QWidget()
     panel.setStyleSheet("background: transparent;")
     lay = QVBoxLayout(panel)
-    lay.setContentsMargins(10, 8, 12, 10)
+    lay.setContentsMargins(8, 8, 10, 10)
     lay.setSpacing(6)
+    scroll.setWidget(panel)
+    return scroll, lay
+
+
+def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollArea]:
+    """Build left (style + photo grading) and right (frame + tools + export) inspector panels."""
+    left_scroll, left_lay = _make_inspector_scroll(276)
+    right_scroll, right_lay = _make_inspector_scroll(276)
 
     collapsed_set = set(editor.config.get("editor_collapsed_sections", []) or [])
 
-    def _sec(key: str, title: str) -> QVBoxLayout:
+    def _sec(target_lay: QVBoxLayout, key: str, title: str) -> QVBoxLayout:
         box = CollapsibleSection(
             key,
             title,
             collapsed=(key in collapsed_set),
             on_toggled=editor._on_section_toggled,
         )
-        lay.addWidget(box)
+        target_lay.addWidget(box)
         return box.body_layout
 
-    # 1. Style & live redaction intensity
-    s_style = _sec("style", "スタイル（選択中注釈にも即反映）")
+    # --- Left Panel: Style, Presets/Enhance, Photo Tone/Straighten ---
+    s_style = _sec(left_lay, "style", "スタイル（選択中注釈にも即反映）")
     style_row = QHBoxLayout()
     style_row.setSpacing(6)
     editor.color_btn = QPushButton("色")
@@ -177,7 +184,7 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
     s_style.addLayout(arrow_line_row)
 
     # 1.5 Non-destructive Image Quality Enhancement & Style Presets
-    s_enh = _sec("enhance", "加工スタイル・画質補正（非破壊）")
+    s_enh = _sec(left_lay, "enhance", "加工スタイル・画質補正（非破壊）")
     sp_row = QHBoxLayout()
     sp_row.setSpacing(4)
     editor.style_preset_combo = QComboBox()
@@ -286,7 +293,7 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
     )
 
     # 1.6 Photo Color Grading, Free Rotate & Color Pop (#1, #2, #3, #6, #13)
-    s_photo = _sec("photo_grade", "写真トーン・傾き補正（非破壊）")
+    s_photo = _sec(left_lay, "photo_grade", "写真トーン・傾き補正（非破壊）")
     editor.photo_temp_lbl, editor.photo_temp_slider = _make_slider_row(
         s_photo,
         "色温度: 0",
@@ -367,8 +374,10 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
         lambda: editor._commit_photo_slider("color_pop_tolerance"),
     )
 
-    # 2. Non-destructive gradient / blur frame with visual swatch chips
-    s_frame = _sec("frame", "背景フレーム装飾（非破壊）")
+    left_lay.addStretch()
+
+    # --- Right Panel: Frame, Transform/Cutout/OCR, Export ---
+    s_frame = _sec(right_lay, "frame", "背景フレーム装飾（非破壊）")
     editor.frame_chk = QCheckBox("グラデーション背景＋角丸・影")
     editor.frame_chk.setChecked(False)
     editor.frame_chk.toggled.connect(editor._on_frame_changed)
@@ -476,7 +485,7 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
     s_frame.addLayout(wm_row)
 
     # 3. Transform, Trim, Canvas Expand & Smart OCR/QR
-    s_edit = _sec("edit_ocr", "編集・回転・OCR・保護")
+    s_edit = _sec(right_lay, "edit_ocr", "編集・回転・OCR・保護")
 
     tf_row = QHBoxLayout()
     tf_row.setSpacing(4)
@@ -605,7 +614,7 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
     editor._refresh_dominant_palette()
 
     # 4. Export & Compression
-    s_exp = _sec("export", "圧縮プリセット・出力")
+    s_exp = _sec(right_lay, "export", "圧縮プリセット・出力")
     editor.preset_combo = QComboBox()
     editor.preset_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
     editor.preset_combo.setMinimumContentsLength(8)
@@ -654,6 +663,11 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
     save_row.addWidget(btn_open_dir)
     s_exp.addLayout(save_row)
 
-    lay.addStretch()
-    scroll.setWidget(panel)
-    return scroll
+    right_lay.addStretch()
+    return left_scroll, right_scroll
+
+
+def build_editor_inspector(editor: EditorWindow) -> QWidget:
+    """Backward-compatible helper returning the right inspector panel."""
+    _, right_scroll = build_editor_inspectors(editor)
+    return right_scroll
