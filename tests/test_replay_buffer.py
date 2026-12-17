@@ -151,3 +151,29 @@ def test_wasapi_multichannel_downmix_to_stereo():
     raw = np.array([[100, 200, 999, 999, 999, 999], [300, 400, 888, 888, 888, 888]], dtype=np.int16).tobytes()
     out = np.frombuffer(base._downmix_if_needed(raw), dtype=np.int16).reshape(-1, 2)
     assert out.tolist() == [[100, 200], [300, 400]]
+
+
+def test_cleanup_stale_replay_dirs_and_disk_usage(tmp_path: Path):
+    import time
+    from snipex.replay_buffer import cleanup_stale_replay_dirs
+
+    stale_dir = tmp_path / "buf_stale"
+    fresh_dir = tmp_path / "buf_fresh"
+    active_dir = tmp_path / "buf_active"
+    for d in (stale_dir, fresh_dir, active_dir):
+        d.mkdir()
+    old_ts = time.time() - 48 * 3600
+    os.utime(stale_dir, (old_ts, old_ts))
+    os.utime(active_dir, (old_ts, old_ts))
+
+    removed = cleanup_stale_replay_dirs(base_dir=tmp_path, active_dir=active_dir, max_age_hours=24.0)
+    assert removed == 1
+    assert not stale_dir.exists()
+    assert fresh_dir.exists()
+    assert active_dir.exists()
+
+    (active_dir / "seg_0000.ts").write_bytes(b"a" * 3000)
+    (active_dir / "seg_0001.ts").write_bytes(b"b" * 5000)
+    mgr = ReplayBufferManager()
+    mgr._segment_dir = active_dir
+    assert mgr.disk_usage_bytes == 8000

@@ -502,3 +502,30 @@ def test_curved_arrow_hit_test_matches_midpoint_curve():
     # Bezier midpoint at t=0.5 is offset by 0.5 * bend (~24px) from straight line
     assert item.hit_test(120, 124) is True
     assert item.hit_test(120, 20) is False
+
+
+def test_watermark_custom_positions_opacity_and_tile():
+    import numpy as np
+
+    base = Image.new("RGB", (240, 160), (20, 24, 34))
+    doc = AnnotationDocument(base)
+    for pos in ("br", "bl", "tr", "tl", "center", "tile"):
+        doc.set_watermark(True, "@SnipexTest", pos=pos, opacity=0.8)
+        rendered = doc.render().convert("RGB")
+        diff = np.abs(np.asarray(rendered, dtype=np.int16) - np.asarray(base, dtype=np.int16)).sum()
+        assert diff > 0, f"watermark did not render for pos={pos}"
+    assert doc.state.watermark_pos == "tile"
+    assert abs(doc.state.watermark_opacity - 0.8) < 1e-6
+
+
+def test_expand_canvas_preserves_rgba_alpha():
+    img = Image.new("RGB", (100, 80), (255, 255, 255))
+    ImageDraw.Draw(img).rectangle((20, 20, 80, 60), fill=(30, 120, 200))
+    doc = AnnotationDocument(img)
+    doc.add_color_key((255, 255, 255), tolerance=20)
+    doc.expand_canvas(20)
+    out = doc.render()
+    assert out.mode == "RGBA"
+    assert out.size == (140, 120)
+    assert out.getpixel((5, 5))[3] == 0
+    assert out.getpixel((70, 60))[3] == 255

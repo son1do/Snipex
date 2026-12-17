@@ -171,3 +171,82 @@ def test_record_done_dialog_preserves_preview_aspect_ratio(tmp_path: Path):
         sz = dlg._mp4_frames[0].size()
         assert sz.width() == sz.height() == 176
     dlg.close()
+
+
+def test_editor_independent_lr_panels_smart_align_and_watermark(tmp_path: Path):
+    from snipex.annotations import AnnotationItem
+    from snipex.config import ConfigManager
+    from snipex.ui.editor import EditorWindow
+
+    app = _ensure_qapp()
+    cfg = ConfigManager(config_path=tmp_path / "cfg.json")
+    cfg.set("confirm_unsaved_close", False)
+    ed = EditorWindow(Image.new("RGB", (300, 200), (20, 30, 40)), cfg, app_name="TestPanel")
+    ed.resize(1280, 760)
+    ed.show()
+    app.processEvents()
+
+    # Independent L/R panel toggles (#2)
+    ed.btn_toggle_left.setChecked(False)
+    ed._toggle_left_inspector()
+    assert ed.left_inspector.isVisible() is False
+    assert ed.inspector.isVisible() is True
+
+    ed.btn_toggle_right.setChecked(False)
+    ed._toggle_right_inspector()
+    assert ed.inspector.isVisible() is False
+
+    # Watermark custom position & opacity (#19)
+    ed.watermark_chk.setChecked(True)
+    ed._on_watermark_changed(True)
+    tile_idx = ed.watermark_pos_combo.findData("tile")
+    assert tile_idx >= 0
+    ed.watermark_pos_combo.setCurrentIndex(tile_idx)
+    ed.watermark_op_slider.setValue(75)
+    ed._on_watermark_options_changed()
+    assert ed.doc.state.watermark_pos == "tile"
+    assert abs(ed.doc.state.watermark_opacity - 0.75) < 1e-6
+
+    # Smart alignment snap to canvas horizontal center (x=150) (#21)
+    idx = ed.doc.add_item(AnnotationItem(kind="rect", x0=102, y0=50, x1=202, y1=100))
+    ed._refresh_canvas()
+    dx, dy, guides = ed.canvas._compute_smart_align(idx, 0, 0)
+    assert dx == -2
+    assert any(kind == "v" and coord == 150 for kind, coord in guides)
+    ed.close()
+
+
+def test_launcher_persists_history_across_restarts(tmp_path: Path):
+    from snipex.config import ConfigManager
+    from snipex.ui.main_window import LauncherWindow
+
+    app = _ensure_qapp()
+    cfg_path = tmp_path / "cfg.json"
+    cfg1 = ConfigManager(config_path=cfg_path)
+    win1 = LauncherWindow(cfg1)
+    win1._record_history(Image.new("RGB", (120, 80), (10, 120, 220)), "Browser")
+    win1._record_history(Image.new("RGB", (160, 90), (220, 60, 40)), "IDE")
+    assert len(win1._capture_history) == 2
+    assert (tmp_path / "history" / "index.json").is_file()
+    win1.tray.hide()
+    win1._hotkey_filter.unregister_all()
+    win1.deleteLater()
+    app.processEvents()
+
+    # Second instance restores persisted history (#6)
+    cfg2 = ConfigManager(config_path=cfg_path)
+    win2 = LauncherWindow(cfg2)
+    assert len(win2._capture_history) == 2
+    assert win2._capture_history[0]["app"] == "IDE"
+    assert win2._capture_history[1]["app"] == "Browser"
+
+    # Deleting one item and clearing syncs disk files
+    win2._delete_history_item(0)
+    assert len(win2._capture_history) == 1
+    assert len(list((tmp_path / "history").glob("*.webp"))) == 1
+    win2._clear_history()
+    assert len(list((tmp_path / "history").glob("*.webp"))) == 0
+    win2.tray.hide()
+    win2._hotkey_filter.unregister_all()
+    win2.deleteLater()
+    app.processEvents()
