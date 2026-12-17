@@ -223,8 +223,8 @@ class LauncherWindow(QMainWindow):
     def _build_card_page(self) -> QWidget:
         page = QWidget()
         root = QVBoxLayout(page)
-        root.setContentsMargins(16, 12, 16, 14)
-        root.setSpacing(10)
+        root.setContentsMargins(14, 10, 14, 10)
+        root.setSpacing(8)
 
         # Delay selector + open file + clipboard row
         top_row = QHBoxLayout()
@@ -254,7 +254,9 @@ class LauncherWindow(QMainWindow):
         root.addLayout(top_row)
 
         grid = QGridLayout()
-        grid.setSpacing(9)
+        grid.setSpacing(8)
+        grid.setColumnStretch(0, 1)
+        grid.setColumnStretch(1, 1)
         icon_sz = QSize(19, 19)
 
         btn_normal = QPushButton("範囲 / UI要素キャプチャ\n(Ctrl+Shift+S)")
@@ -339,6 +341,7 @@ class LauncherWindow(QMainWindow):
 
         self.btn_replay_save_quick = QPushButton("▾")
         self.btn_replay_save_quick.setFixedSize(26, 46)
+        self.btn_replay_save_quick.setStyleSheet("QPushButton { padding: 0; font-size: 12px; }")
         self.btn_replay_save_quick.setEnabled(False)
         self.btn_replay_save_quick.setToolTip("直近 30秒 / 1分 / 2分 だけ切り出して即保存")
         self.btn_replay_save_quick.clicked.connect(self._open_replay_quick_save_menu)
@@ -482,9 +485,9 @@ class LauncherWindow(QMainWindow):
         self.history_drawer.setVisible(show)
         self._refresh_history_ui()
         if show:
-            self.resize(max(self.width(), 530), max(self.height(), 636))
+            self.resize(max(self.width(), 530), max(self.height(), 616))
         else:
-            self.resize(max(self.width(), 530), 470)
+            self.resize(max(self.width(), 530), 446)
 
     @property
     def _history_store(self) -> CaptureHistoryStore:
@@ -547,15 +550,16 @@ class LauncherWindow(QMainWindow):
             self.resize(410, 94)
         else:
             self.stack.setCurrentIndex(0)
-            self.setMinimumSize(530, 456)
+            self.setMinimumSize(530, 440)
             geoms = self.config.get("window_geometries", {})
             saved = geoms.get("launcher") if isinstance(geoms, dict) else None
             if restore_pos and isinstance(saved, dict) and all(k in saved for k in ("x", "y", "w", "h")):
-                cand = QRect(int(saved["x"]), int(saved["y"]), max(530, int(saved["w"])), max(456, int(saved["h"])))
+                target_h = 446 if not self.history_drawer.isVisible() else max(446, int(saved["h"]))
+                cand = QRect(int(saved["x"]), int(saved["y"]), max(530, int(saved["w"])), target_h)
                 if any(s.availableGeometry().intersects(cand) for s in QApplication.screens()):
                     self.setGeometry(cand)
                     return
-            self.resize(540, 470)
+            self.resize(540, 446)
 
     def _save_launcher_geometry(self) -> None:
         if self.btn_dock_mode.isChecked():
