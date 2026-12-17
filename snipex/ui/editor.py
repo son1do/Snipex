@@ -381,7 +381,6 @@ class EditorWindow(QMainWindow):
             ("mosaic_brush", "mosaic_brush", "塗モザ", "自由塗りモザイクブラシ"),
             ("blur", "blur", "ぼかし", "矩形ガウスぼかし"),
             ("black", "blackout", "黒塗", "矩形黒塗り"),
-            ("spotlight", "spotlight", "焦点", "スポットライト強調"),
             ("crop", "crop", "切抜", "インタラクティブ切り抜き"),
         ]
         for tid, icon_name, label, tip in tools:
