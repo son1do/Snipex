@@ -840,6 +840,24 @@ class EditorWindow(QMainWindow):
             if self.doc.set_photo_grading(color_pop_enabled=True, color_pop_color=self.color_pop_color):
                 self._refresh_canvas()
 
+    def pick_color_pop_at(self, pos: tuple[int, int]) -> None:
+        """Sample original (pre-desaturation) pixel color at `pos` and enable Color Pop immediately."""
+        from ..image_effects import apply_free_rotate
+
+        img = self.doc.active_base_image
+        if abs(self.doc.state.free_angle) >= 0.05:
+            img = apply_free_rotate(img, self.doc.state.free_angle)
+        rgb_img = img.convert("RGB")
+        x = max(0, min(rgb_img.width - 1, pos[0]))
+        y = max(0, min(rgb_img.height - 1, pos[1]))
+        r, g, b = rgb_img.getpixel((x, y))
+        hex_col = f"#{r:02X}{g:02X}{b:02X}"
+        self.color_pop_color = hex_col
+        self._refresh_color_pop_btn()
+        self.doc.set_photo_grading(color_pop_enabled=True, color_pop_color=hex_col)
+        self._refresh_canvas()
+        self._toast(f"カラーポップ抽出色: {hex_col}")
+
     def pick_color_at(self, pos: tuple[int, int]) -> None:
         img = self.doc.enhanced_base_image.convert("RGB")
         x = max(0, min(img.width - 1, pos[0]))
@@ -1427,7 +1445,11 @@ class EditorWindow(QMainWindow):
             self.btn_color_key.blockSignals(True)
             self.btn_color_key.setChecked(tool_id == "color_key")
             self.btn_color_key.blockSignals(False)
-        if tool_id in ("eyedropper", "color_key"):
+        if hasattr(self, "btn_color_pop_pick"):
+            self.btn_color_pop_pick.blockSignals(True)
+            self.btn_color_pop_pick.setChecked(tool_id == "color_pop_pick")
+            self.btn_color_pop_pick.blockSignals(False)
+        if tool_id in ("eyedropper", "color_key", "color_pop_pick"):
             self.canvas.setCursor(Qt.CursorShape.CrossCursor)
         else:
             self.canvas.setCursor(Qt.CursorShape.ArrowCursor)

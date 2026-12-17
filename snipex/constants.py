@@ -25,6 +25,7 @@ ToolId = Literal[
     "focus_blur",
     "eyedropper",
     "color_key",
+    "color_pop_pick",
     "spotlight",
     "crop",
 ]
@@ -45,6 +46,7 @@ TOOL_LABELS: dict[str, str] = {
     "focus_blur": "周辺ぼかし",
     "eyedropper": "スポイト",
     "color_key": "背景透過",
+    "color_pop_pick": "カラーポップ抽出",
     "spotlight": "スポット",
     "crop": "切り抜き",
 }

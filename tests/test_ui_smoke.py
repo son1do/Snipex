@@ -56,6 +56,8 @@ def test_editor_window_offscreen_smoke_and_inspector_fit(tmp_path: Path):
     ed.frame_chk.setChecked(True)
     ed.btn_auto_enhance.click()
     ed.pick_color_at((20, 20))
+    ed.pick_color_pop_at((20, 20))
+    assert ed.doc.state.color_pop_enabled is True
     ed.apply_color_key_at((10, 10))
     ed._apply_shape_cutout("circle")
     assert ed.doc.history_index > 0

@@ -517,6 +517,11 @@ class _ImageCanvas(QWidget):
             self.editor.pick_color_at((bx, by))
             return
 
+        if self.editor.active_tool == "color_pop_pick":
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self.editor.pick_color_pop_at((bx, by))
+            return
+
         if self.editor.active_tool == "color_key":
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             self.editor.apply_color_key_at((bx, by))
