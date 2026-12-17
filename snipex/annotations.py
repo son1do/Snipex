@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import io
 import math
 import uuid
 from dataclasses import dataclass, field
@@ -223,6 +224,9 @@ class _DocState:
     color_keys: list[tuple[int, int, int, int]] = field(default_factory=list)
     cutout_shape: str = "none"  # "none" | "circle" | "rounded"
     cutout_radius: int = 40
+    ai_base_bytes: bytes | None = None
+    ai_base_id: str = ""
+    ai_base_size: tuple[int, int] | None = None
     label: str = "初期状態"
 
 
@@ -288,12 +292,15 @@ class AnnotationDocument:
     def crop_box(self) -> Rect:
         if self.state.crop_box is not None:
             return self.state.crop_box
+        if self.state.ai_base_size is not None:
+            return Rect(0, 0, self.state.ai_base_size[0], self.state.ai_base_size[1])
         return Rect(0, 0, self.base_image.width, self.base_image.height)
 
     def _base_cache_key(self) -> tuple:
         cb = self.state.crop_box
         cb_key = None if cb is None else (cb.x, cb.y, cb.w, cb.h)
         return (
+            self.state.ai_base_id,
             cb_key,
             tuple(self.state.transforms),
             int(self.state.canvas_pad),
@@ -308,8 +315,13 @@ class AnnotationDocument:
         if self._base_cache is not None and self._base_cache[0] == key:
             return self._base_cache[1]
 
+        src = (
+            Image.open(io.BytesIO(self.state.ai_base_bytes)).convert("RGBA")
+            if self.state.ai_base_bytes is not None
+            else self.base_image
+        )
         cb = self.state.crop_box
-        img = self.base_image if cb is None else self.base_image.crop((cb.x, cb.y, cb.right, cb.bottom))
+        img = src if cb is None else src.crop((cb.x, cb.y, cb.right, cb.bottom))
         for op in self.state.transforms:
             if op == "rot_cw":
                 img = img.transpose(Image.Transpose.ROTATE_270)
@@ -682,6 +694,22 @@ class AnnotationDocument:
         if tight is None:
             return False
         return self.crop(tight)
+
+    def apply_ai_background_removal(self, cutout_rgba: Image.Image) -> None:
+        """Non-destructively replace the active base with an AI-cutout RGBA image (Undoable)."""
+        self.clear_preview_overrides()
+        rgba = cutout_rgba.convert("RGBA")
+        buf = io.BytesIO()
+        rgba.save(buf, format="PNG")
+        nxt = self._clone_state()
+        nxt.ai_base_bytes = buf.getvalue()
+        nxt.ai_base_id = uuid.uuid4().hex[:8]
+        nxt.ai_base_size = rgba.size
+        nxt.crop_box = None
+        nxt.transforms = []
+        nxt.canvas_pad = 0
+        nxt.color_keys = []
+        self._push_state(nxt, "AI背景透過 (Nano Banana 3)")
 
     def set_frame(
         self,

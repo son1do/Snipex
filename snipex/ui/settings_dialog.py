@@ -284,6 +284,41 @@ class SettingsDialog(QDialog):
         form_rep.addRow("ffmpeg パス:", ff_row)
         form_rep.addRow("状態:", self.replay_ff_status)
         vcap.addWidget(grp_replay)
+
+        grp_ai = QGroupBox("AI 背景透過 (Nano Banana 3 / Gemini API)")
+        form_ai = QFormLayout(grp_ai)
+        ai_key_row = QHBoxLayout()
+        self.gemini_key_edit = QLineEdit(str(self.config.get("gemini_api_key", "")))
+        self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.gemini_key_edit.setPlaceholderText("未入力時は環境変数 GEMINI_API_KEY を使用")
+        btn_toggle_key = QPushButton("表示")
+        btn_toggle_key.setCheckable(True)
+        btn_toggle_key.setFixedWidth(54)
+        btn_toggle_key.toggled.connect(
+            lambda checked: self.gemini_key_edit.setEchoMode(
+                QLineEdit.EchoMode.Normal if checked else QLineEdit.EchoMode.Password
+            )
+        )
+        ai_key_row.addWidget(self.gemini_key_edit, 1)
+        ai_key_row.addWidget(btn_toggle_key)
+
+        self.gemini_size_combo = QComboBox()
+        self.gemini_size_combo.addItem("1K (標準・高速)", "1K")
+        self.gemini_size_combo.addItem("2K (高精細)", "2K")
+        gs_idx = self.gemini_size_combo.findData(str(self.config.get("gemini_bg_image_size", "1K")).upper())
+        if gs_idx >= 0:
+            self.gemini_size_combo.setCurrentIndex(gs_idx)
+
+        ai_hint = QLabel("gemini-nano-banana-3（Paid tier 専用）でネイティブ透過 PNG を生成します。")
+        ai_hint.setObjectName("mutedLabel")
+        ai_hint.setWordWrap(True)
+        ai_hint.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+
+        form_ai.addRow("Gemini API キー:", ai_key_row)
+        form_ai.addRow("出力解像度:", self.gemini_size_combo)
+        form_ai.addRow("", ai_hint)
+        vcap.addWidget(grp_ai)
+
         vcap.addStretch()
         _add_nav_page(tab_cap, "保護・録画", "shield", scrollable=True)
 
@@ -467,6 +502,8 @@ class SettingsDialog(QDialog):
         self.config.set("replay_audio_enabled", self.chk_replay_audio.isChecked(), auto_save=False)
         self.config.set("replay_audio_device", self.replay_audio_dev_edit.text().strip() or "auto", auto_save=False)
         self.config.set("replay_ffmpeg_path", self.replay_ffmpeg_edit.text().strip(), auto_save=False)
+        self.config.set("gemini_api_key", self.gemini_key_edit.text().strip(), auto_save=False)
+        self.config.set("gemini_bg_image_size", str(self.gemini_size_combo.currentData() or "1K"), auto_save=False)
         self.config.set("export_presets", self._presets, auto_save=False)
         self.config.set(
             "hotkeys",

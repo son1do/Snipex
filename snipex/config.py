@@ -250,6 +250,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "qr_capture": "Ctrl+Shift+Q",
         "save_replay": "Ctrl+Shift+F10",
     },
+    "gemini_api_key": "",
+    "gemini_bg_image_size": "1K",
 }
 
 

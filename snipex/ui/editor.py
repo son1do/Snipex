@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 import shiboken6
-from PySide6.QtCore import QPoint, QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QDragEnterEvent,
@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..ai_bg_remove import remove_background_nano_banana3, resolve_gemini_api_key
 from ..annotations import AnnotationDocument, AnnotationItem, load_pil_font
 from ..config import ConfigManager
 from ..constants import TOOL_LABELS
@@ -74,6 +75,28 @@ from .worker_utils import BackgroundTaskRunner
 
 # Backward-compatible aliases used by tests and external callers
 _load_pil_font = load_pil_font
+
+
+class _AiBgRemoveWorker(QObject):
+    finished = Signal(object, str)  # (PIL.Image | None, error_message)
+
+    def __init__(self, image: Image.Image, api_key: str, image_size: str = "1K") -> None:
+        super().__init__()
+        self._image = image.copy()
+        self._api_key = api_key
+        self._image_size = image_size
+
+    def run(self) -> None:
+        try:
+            out = remove_background_nano_banana3(
+                self._image,
+                self._api_key,
+                image_size=self._image_size,
+                match_original_size=True,
+            )
+            self.finished.emit(out, "")
+        except Exception as exc:
+            self.finished.emit(None, str(exc))
 
 
 class EditorWindow(QMainWindow):
@@ -121,6 +144,7 @@ class EditorWindow(QMainWindow):
         self._comparing_original = False
 
         self._ocr_runner = BackgroundTaskRunner(self)
+        self._ai_bg_runner = BackgroundTaskRunner(self)
         self._ocr_pulse_timer = QTimer(self)
         self._ocr_pulse_timer.setInterval(350)
         self._ocr_pulse_timer.timeout.connect(self._tick_ocr_pulse)
@@ -1009,6 +1033,47 @@ class EditorWindow(QMainWindow):
         self._refresh_canvas()
         self._toast(f"背景透過適用: #{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X} (許容 {self.color_key_tolerance})")
 
+    def run_ai_bg_remove(self) -> None:
+        if self._ai_bg_runner.is_running:
+            return
+        api_key = resolve_gemini_api_key(str(self.config.get("gemini_api_key", "")))
+        if not api_key:
+            ans = QMessageBox.question(
+                self,
+                "Gemini API キー未設定",
+                "Nano Banana 3 による AI 背景透過には Gemini API キー（Paid tier）が必要です。\n\n"
+                "設定画面を開いて API キーを入力しますか？\n"
+                "（環境変数 GEMINI_API_KEY を設定しても利用できます）",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            )
+            if ans == QMessageBox.StandardButton.Yes:
+                self.open_settings()
+            return
+
+        image_size = str(self.config.get("gemini_bg_image_size", "1K")).upper()
+        if hasattr(self, "btn_ai_bg_remove"):
+            self.btn_ai_bg_remove.setEnabled(False)
+            self.btn_ai_bg_remove.setText("AI背景透過中...")
+        self.statusBar().showMessage("Nano Banana 3 で背景を自動透過しています...", 0)
+
+        worker = _AiBgRemoveWorker(self.doc.active_base_image, api_key, image_size=image_size)
+        BackgroundTaskRunner.connect_queued(worker.finished, self._on_ai_bg_finished)
+        self._ai_bg_runner.start(worker)
+
+    def _on_ai_bg_finished(self, result_img, err_msg: str) -> None:
+        self._ai_bg_runner.cleanup()
+        if hasattr(self, "btn_ai_bg_remove") and shiboken6.isValid(self.btn_ai_bg_remove):
+            self.btn_ai_bg_remove.setEnabled(True)
+            self.btn_ai_bg_remove.setText("✨ AI背景透過 (NB3)")
+        self.statusBar().clearMessage()
+        if err_msg:
+            QMessageBox.warning(self, "AI背景透過エラー", err_msg)
+            return
+        if result_img is not None:
+            self.doc.apply_ai_background_removal(result_img)
+            self._refresh_canvas()
+            self._toast("AI背景透過を適用しました（PNG保存・Ctrl+Cで透過維持 / Ctrl+Zで元に戻せます）")
+
     def _apply_shape_cutout(self, shape: str) -> None:
         if self.doc.set_shape_cutout(shape, radius=self.cutout_radius):
             self._refresh_canvas()
@@ -1563,6 +1628,7 @@ class EditorWindow(QMainWindow):
         self._palette_timer.stop()
         self._hist_timer.stop()
         self._ocr_runner.cleanup()
+        self._ai_bg_runner.cleanup()
         self._save_window_geometry()
         super().closeEvent(event)
 

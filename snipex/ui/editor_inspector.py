@@ -670,6 +670,16 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     stamp_key_row.addWidget(editor.btn_color_key, 1)
     s_edit.addLayout(stamp_key_row)
 
+    editor.btn_ai_bg_remove = QPushButton("✨ AI背景透過 (NB3)")
+    editor.btn_ai_bg_remove.setObjectName("accentBtn")
+    editor.btn_ai_bg_remove.setMinimumWidth(0)
+    editor.btn_ai_bg_remove.setFixedHeight(28)
+    editor.btn_ai_bg_remove.setToolTip(
+        "Nano Banana 3 (Gemini API) を使って人物・オブジェクト以外の背景を自動透過します（Undo対応）"
+    )
+    editor.btn_ai_bg_remove.clicked.connect(editor.run_ai_bg_remove)
+    s_edit.addWidget(editor.btn_ai_bg_remove)
+
     # Circle / Rounded PNG Cutout (#16)
     cutout_row = QHBoxLayout()
     cutout_row.setSpacing(4)
