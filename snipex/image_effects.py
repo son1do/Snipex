@@ -260,17 +260,21 @@ def apply_photo_adjustments(
     highlights: float = 0.0,
     shadows: float = 0.0,
     vignette: float = 0.0,
+    grain: float = 0.0,
+    fade: float = 0.0,
     color_pop_enabled: bool = False,
     color_pop_hex: str = "#FF3B30",
     color_pop_tolerance: float = 38.0,
 ) -> Image.Image:
-    """Non-destructive NumPy-accelerated photo grading (WB, tone, vignette, color splash)."""
+    """Non-destructive NumPy-accelerated photo grading (WB, tone, vignette, grain, fade, color splash)."""
     has_op = (
         abs(temperature) > 0.005
         or abs(tint) > 0.005
         or abs(highlights) > 0.005
         or abs(shadows) > 0.005
         or vignette > 0.005
+        or grain > 0.005
+        or fade > 0.005
         or color_pop_enabled
     )
     if not has_op:
@@ -329,6 +333,16 @@ def apply_photo_adjustments(
         strength = max(0.0, min(1.0, float(vignette))) * 0.72
         mask = np.clip(1.0 - np.clip((r2 - 0.32) / 1.35, 0.0, 1.0) * strength, 0.15, 1.0)
         arr = arr * mask[..., None]
+
+    # 5. Film Fade (lifted blacks) & Film Grain (#16)
+    if fade > 0.005:
+        lift = max(0.0, min(1.0, float(fade))) * 0.18
+        arr = np.clip(lift + arr * (1.0 - lift * 0.65), 0.0, 1.0)
+    if grain > 0.005:
+        rng = np.random.default_rng(42)
+        sigma = max(0.0, min(1.0, float(grain))) * 0.09
+        noise = rng.normal(0.0, sigma, size=(arr.shape[0], arr.shape[1], 1)).astype(np.float32)
+        arr = np.clip(arr + noise, 0.0, 1.0)
 
     out = Image.fromarray((np.clip(arr, 0.0, 1.0) * 255.0).astype(np.uint8), mode="RGB")
     if has_alpha and alpha_band is not None:

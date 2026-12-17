@@ -211,6 +211,8 @@ class _DocState:
     highlights: float = 0.0  # -1.0 .. 1.0
     shadows: float = 0.0  # -1.0 .. 1.0
     vignette: float = 0.0  # 0.0 .. 1.0
+    grain: float = 0.0  # 0.0 .. 1.0
+    fade: float = 0.0  # 0.0 .. 1.0
     color_pop_enabled: bool = False
     color_pop_color: str = "#FF3B30"
     color_pop_tolerance: float = 38.0
@@ -344,6 +346,8 @@ class AnnotationDocument:
             round(float(self._effective("highlights")), 3),
             round(float(self._effective("shadows")), 3),
             round(float(self._effective("vignette")), 3),
+            round(float(self._effective("grain")), 3),
+            round(float(self._effective("fade")), 3),
             bool(self._effective("color_pop_enabled")),
             str(self._effective("color_pop_color")),
             round(float(self._effective("color_pop_tolerance")), 1),
@@ -353,8 +357,8 @@ class AnnotationDocument:
             return self._enh_cache[1]
 
         out = self.active_base_image
-        if abs(enh_key[14]) >= 0.05:
-            out = apply_free_rotate(out, enh_key[14])
+        if abs(enh_key[16]) >= 0.05:
+            out = apply_free_rotate(out, enh_key[16])
         out = apply_image_enhance(
             out,
             auto_enhance=enh_key[1],
@@ -370,9 +374,11 @@ class AnnotationDocument:
             highlights=enh_key[8],
             shadows=enh_key[9],
             vignette=enh_key[10],
-            color_pop_enabled=enh_key[11],
-            color_pop_hex=enh_key[12],
-            color_pop_tolerance=enh_key[13],
+            grain=enh_key[11],
+            fade=enh_key[12],
+            color_pop_enabled=enh_key[13],
+            color_pop_hex=enh_key[14],
+            color_pop_tolerance=enh_key[15],
         )
         self._enh_cache = (enh_key, out)
         return out
@@ -410,6 +416,8 @@ class AnnotationDocument:
             or abs(s.highlights) >= 1e-3
             or abs(s.shadows) >= 1e-3
             or s.vignette >= 1e-3
+            or s.grain >= 1e-3
+            or s.fade >= 1e-3
             or s.color_pop_enabled
             or abs(s.free_angle) >= 0.05
             or bool(s.color_keys)
@@ -762,6 +770,8 @@ class AnnotationDocument:
         highlights: float | None = None,
         shadows: float | None = None,
         vignette: float | None = None,
+        grain: float | None = None,
+        fade: float | None = None,
         color_pop_enabled: bool | None = None,
         color_pop_color: str | None = None,
         color_pop_tolerance: float | None = None,
@@ -794,6 +804,16 @@ class AnnotationDocument:
             v = round(max(0.0, min(1.0, float(vignette))), 2)
             if abs(nxt.vignette - v) >= 1e-3:
                 nxt.vignette = v
+                changed = True
+        if grain is not None:
+            v = round(max(0.0, min(1.0, float(grain))), 2)
+            if abs(nxt.grain - v) >= 1e-3:
+                nxt.grain = v
+                changed = True
+        if fade is not None:
+            v = round(max(0.0, min(1.0, float(fade))), 2)
+            if abs(nxt.fade - v) >= 1e-3:
+                nxt.fade = v
                 changed = True
         if color_pop_enabled is not None and nxt.color_pop_enabled != bool(color_pop_enabled):
             nxt.color_pop_enabled = bool(color_pop_enabled)
@@ -847,6 +867,8 @@ class AnnotationDocument:
             and s.highlights == 0.0
             and s.shadows == 0.0
             and s.vignette == 0.0
+            and s.grain == 0.0
+            and s.fade == 0.0
             and s.color_pop_enabled is False
             and s.free_angle == 0.0
             and not s.color_keys
@@ -872,6 +894,8 @@ class AnnotationDocument:
         nxt.highlights = 0.0
         nxt.shadows = 0.0
         nxt.vignette = 0.0
+        nxt.grain = 0.0
+        nxt.fade = 0.0
         nxt.color_pop_enabled = False
         nxt.free_angle = 0.0
         nxt.color_keys = []
@@ -901,6 +925,8 @@ class AnnotationDocument:
         nxt.highlights = float(preset.get("highlights", 0.0))
         nxt.shadows = float(preset.get("shadows", 0.0))
         nxt.vignette = float(preset.get("vignette", 0.0))
+        nxt.grain = float(preset.get("grain", 0.0))
+        nxt.fade = float(preset.get("fade", 0.0))
         nxt.color_pop_enabled = bool(preset.get("color_pop_enabled", False))
         nxt.color_pop_color = str(preset.get("color_pop_color", nxt.color_pop_color))
         nxt.color_pop_tolerance = float(preset.get("color_pop_tolerance", 38.0))
@@ -930,6 +956,8 @@ class AnnotationDocument:
             "highlights": s.highlights,
             "shadows": s.shadows,
             "vignette": s.vignette,
+            "grain": s.grain,
+            "fade": s.fade,
             "color_pop_enabled": s.color_pop_enabled,
             "color_pop_color": s.color_pop_color,
             "color_pop_tolerance": s.color_pop_tolerance,

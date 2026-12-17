@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from PySide6.QtCore import QSize, Qt
+import numpy as np
+from PIL import Image
+from PySide6.QtCore import QPointF, QSize, Qt
+from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -24,6 +27,58 @@ from .widgets import CollapsibleSection, attach_slider_value_bubble
 
 if TYPE_CHECKING:
     from .editor import EditorWindow
+
+
+class _HistogramWidget(QWidget):
+    """Lightweight real-time RGB histogram graph for photo tone grading (#17)."""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFixedHeight(54)
+        self._bins: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+
+    def update_image(self, img: Image.Image) -> None:
+        thumb = img.convert("RGB")
+        thumb.thumbnail((160, 160), Image.Resampling.BILINEAR)
+        arr = np.asarray(thumb, dtype=np.uint8)
+        r_h, _ = np.histogram(arr[..., 0], bins=64, range=(0, 256))
+        g_h, _ = np.histogram(arr[..., 1], bins=64, range=(0, 256))
+        b_h, _ = np.histogram(arr[..., 2], bins=64, range=(0, 256))
+        peak = max(1, int(max(r_h.max(), g_h.max(), b_h.max())))
+        self._bins = (r_h / peak, g_h / peak, b_h / peak)
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        w, h = self.width(), self.height()
+        p.setPen(QPen(QColor(255, 255, 255, 32), 1))
+        p.setBrush(QColor(8, 8, 12, 175))
+        p.drawRoundedRect(0, 0, w - 1, h - 1, 6, 6)
+        if self._bins is None:
+            p.end()
+            return
+
+        r_h, g_h, b_h = self._bins
+        n = len(r_h)
+        step = (w - 6) / max(1, n - 1)
+        for vals, stroke_col, fill_col in (
+            (r_h, QColor(248, 113, 113, 200), QColor(248, 113, 113, 45)),
+            (g_h, QColor(74, 222, 128, 200), QColor(74, 222, 128, 45)),
+            (b_h, QColor(96, 165, 250, 210), QColor(96, 165, 250, 50)),
+        ):
+            path = QPainterPath()
+            path.moveTo(3.0, float(h - 3))
+            for idx, v in enumerate(vals):
+                x = 3.0 + idx * step
+                y = (h - 3) - float(v) * (h - 8)
+                path.lineTo(x, y)
+            path.lineTo(float(w - 3), float(h - 3))
+            path.closeSubpath()
+            p.setPen(QPen(stroke_col, 1.1))
+            p.setBrush(fill_col)
+            p.drawPath(path)
+        p.end()
 
 
 def _make_inspector_scroll(width: int = 276) -> tuple[QScrollArea, QVBoxLayout]:
@@ -292,8 +347,11 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         unit="%",
     )
 
-    # 1.6 Photo Color Grading, Free Rotate & Color Pop (#1, #2, #3, #6, #13)
+    # 1.6 Photo Color Grading, Free Rotate & Color Pop (#1, #2, #3, #6, #13, #16, #17)
     s_photo = _sec(left_lay, "photo_grade", "写真トーン・傾き補正（非破壊）")
+    editor.histogram_widget = _HistogramWidget()
+    editor.histogram_widget.setToolTip("RGB 輝度ヒストグラム（白飛び・黒潰れ確認）")
+    s_photo.addWidget(editor.histogram_widget)
     editor.photo_temp_lbl, editor.photo_temp_slider = _make_slider_row(
         s_photo,
         "色温度: 0",
@@ -338,6 +396,26 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
         0,
         lambda v: editor._on_photo_slider_preview("vignette", v),
         lambda: editor._commit_photo_slider("vignette"),
+        unit="%",
+    )
+    editor.photo_grain_lbl, editor.photo_grain_slider = _make_slider_row(
+        s_photo,
+        "グレイン: 0%",
+        0,
+        100,
+        0,
+        lambda v: editor._on_photo_slider_preview("grain", v),
+        lambda: editor._commit_photo_slider("grain"),
+        unit="%",
+    )
+    editor.photo_fade_lbl, editor.photo_fade_slider = _make_slider_row(
+        s_photo,
+        "フェード: 0%",
+        0,
+        100,
+        0,
+        lambda v: editor._on_photo_slider_preview("fade", v),
+        lambda: editor._commit_photo_slider("fade"),
         unit="%",
     )
     editor.photo_ang_lbl, editor.photo_ang_slider = _make_slider_row(
@@ -573,6 +651,27 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[QScrollArea, QScrollA
     cutout_row.addWidget(btn_cut_round, 1)
     cutout_row.addWidget(btn_cut_clear)
     s_edit.addLayout(cutout_row)
+
+    # Color-key tolerance (#4) & Rounded cutout radius (#5)
+    editor.color_key_tol_lbl, editor.color_key_tol_slider = _make_slider_row(
+        s_edit,
+        "透過許容: 32",
+        5,
+        100,
+        editor.color_key_tolerance,
+        editor._on_color_key_tol_changed,
+        lambda: None,
+    )
+    editor.cutout_rad_lbl, editor.cutout_rad_slider = _make_slider_row(
+        s_edit,
+        "切抜角丸: 40px",
+        8,
+        200,
+        editor.cutout_radius,
+        editor._on_cutout_radius_changed,
+        editor._commit_cutout_radius,
+        unit="px",
+    )
 
     ocr_lang_row = QHBoxLayout()
     ocr_lang_row.addWidget(QLabel("OCR言語:"))

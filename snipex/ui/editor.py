@@ -113,6 +113,8 @@ class EditorWindow(QMainWindow):
         self.arrow_style = "single"
         self.line_style = "solid"
         self.color_pop_color = "#FF3B30"
+        self.color_key_tolerance = 32
+        self.cutout_radius = 40
         self.crop_aspect_ratio: float | None = None
         self.crop_guide_mode = "thirds"
         self._last_saved_path: Path | None = None
@@ -198,6 +200,8 @@ class EditorWindow(QMainWindow):
         self._sync_inspector_controls()
         self._update_status()
         self._schedule_size_estimate()
+        if hasattr(self, "histogram_widget"):
+            self.histogram_widget.update_image(self._rendered_image)
         if hasattr(self, "_palette_timer"):
             self._palette_timer.start()
 
@@ -262,6 +266,8 @@ class EditorWindow(QMainWindow):
                 (self.photo_hi_slider, self.photo_hi_lbl, int(round(s.highlights * 100)), "ハイライト", ""),
                 (self.photo_sh_slider, self.photo_sh_lbl, int(round(s.shadows * 100)), "シャドウ", ""),
                 (self.photo_vig_slider, self.photo_vig_lbl, int(round(s.vignette * 100)), "ビネット", "%"),
+                (self.photo_grain_slider, self.photo_grain_lbl, int(round(s.grain * 100)), "グレイン", "%"),
+                (self.photo_fade_slider, self.photo_fade_lbl, int(round(s.fade * 100)), "フェード", "%"),
                 (self.photo_ang_slider, self.photo_ang_lbl, int(round(s.free_angle)), "傾き", "°"),
                 (self.color_pop_tol_slider, self.color_pop_tol_lbl, int(round(s.color_pop_tolerance)), "許容幅", ""),
             ):
@@ -798,6 +804,8 @@ class EditorWindow(QMainWindow):
             "highlights": (self.photo_hi_lbl, self.photo_hi_slider, "ハイライト", "", 0.01),
             "shadows": (self.photo_sh_lbl, self.photo_sh_slider, "シャドウ", "", 0.01),
             "vignette": (self.photo_vig_lbl, self.photo_vig_slider, "ビネット", "%", 0.01),
+            "grain": (self.photo_grain_lbl, self.photo_grain_slider, "グレイン", "%", 0.01),
+            "fade": (self.photo_fade_lbl, self.photo_fade_slider, "フェード", "%", 0.01),
             "free_angle": (self.photo_ang_lbl, self.photo_ang_slider, "傾き", "°", 1.0),
             "color_pop_tolerance": (self.color_pop_tol_lbl, self.color_pop_tol_slider, "許容幅", "", 1.0),
         }
@@ -816,6 +824,8 @@ class EditorWindow(QMainWindow):
             "highlights": (self.photo_hi_slider, 0.01),
             "shadows": (self.photo_sh_slider, 0.01),
             "vignette": (self.photo_vig_slider, 0.01),
+            "grain": (self.photo_grain_slider, 0.01),
+            "fade": (self.photo_fade_slider, 0.01),
             "free_angle": (self.photo_ang_slider, 1.0),
             "color_pop_tolerance": (self.color_pop_tol_slider, 1.0),
         }
@@ -877,19 +887,34 @@ class EditorWindow(QMainWindow):
         QApplication.clipboard().setText(hex_col)
         self._toast(f"スポイト取得: {hex_col}（描画色・カラーポップへ反映＆コピー）")
 
+    def _on_color_key_tol_changed(self, val: int) -> None:
+        self.color_key_tolerance = int(val)
+        if hasattr(self, "color_key_tol_lbl"):
+            self.color_key_tol_lbl.setText(f"透過許容: {val}")
+
+    def _on_cutout_radius_changed(self, val: int) -> None:
+        self.cutout_radius = int(val)
+        if hasattr(self, "cutout_rad_lbl"):
+            self.cutout_rad_lbl.setText(f"切抜角丸: {val}px")
+
+    def _commit_cutout_radius(self) -> None:
+        if self.doc.state.cutout_shape == "rounded":
+            if self.doc.set_shape_cutout("rounded", radius=self.cutout_radius):
+                self._refresh_canvas()
+
     def apply_color_key_at(self, pos: tuple[int, int]) -> None:
         img = self.doc.active_base_image.convert("RGB")
         x = max(0, min(img.width - 1, pos[0]))
         y = max(0, min(img.height - 1, pos[1]))
         rgb = img.getpixel((x, y))
-        self.doc.add_color_key(rgb, tolerance=32)
+        self.doc.add_color_key(rgb, tolerance=self.color_key_tolerance)
         self._refresh_canvas()
-        self._toast(f"背景透過適用: #{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}（PNG保存で透過維持）")
+        self._toast(f"背景透過適用: #{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X} (許容 {self.color_key_tolerance})")
 
     def _apply_shape_cutout(self, shape: str) -> None:
-        if self.doc.set_shape_cutout(shape, radius=40):
+        if self.doc.set_shape_cutout(shape, radius=self.cutout_radius):
             self._refresh_canvas()
-            msg = {"circle": "円形切り抜きを適用しました（PNG保存で透過維持）", "rounded": "角丸切り抜きを適用しました", "none": "円形/角丸切り抜きを解除しました"}[shape]
+            msg = {"circle": "円形切り抜きを適用しました（PNG保存で透過維持）", "rounded": f"角丸切り抜き ({self.cutout_radius}px) を適用しました", "none": "円形/角丸切り抜きを解除しました"}[shape]
             self._toast(msg)
 
     def insert_image_stamp(self) -> None:
