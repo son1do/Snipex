@@ -52,7 +52,7 @@ from ..constants import TOOL_LABELS
 from ..export_manager import compress_and_resize
 from ..image_effects import GRADIENT_PRESETS, extract_dominant_colors
 from ..ocr_engine import OcrResult
-from ..privacy_redact import detect_sensitive_boxes
+from ..privacy_redact import detect_face_boxes, detect_sensitive_boxes
 from ..qr_decoder import decode_qr_codes
 from ..win32_utils import Rect
 from .canvas import _DotGridViewport, _ImageCanvas
@@ -593,7 +593,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.btn_toggle_left.setFixedHeight(26)
         self.btn_toggle_left.setCheckable(True)
         self.btn_toggle_left.setChecked(left_open)
-        self.btn_toggle_left.setToolTip("左パネル（写真調整・ヒストグラム）の表示切替")
+        self.btn_toggle_left.setToolTip("左パネル（注釈・色調・写真）の表示切替")
         self.btn_toggle_left.clicked.connect(self._toggle_left_inspector)
         panel_lay.addWidget(self.btn_toggle_left)
         self._themed_icon_buttons.append((self.btn_toggle_left, "panel"))
@@ -1038,6 +1038,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 w.deleteLater()
         self._palette_buttons.clear()
         colors = extract_dominant_colors(self.doc.enhanced_base_image, count=5)
+        self._dominant_colors = list(colors)
         for hex_col in colors:
             btn = QPushButton("")
             btn.setMinimumWidth(0)
@@ -1054,6 +1055,21 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             btn.clicked.connect(lambda _c=False, h=hex_col, b=btn: self._copy_palette_hex(h, b))
             self._palette_row.addWidget(btn, 1)
             self._palette_buttons.append(btn)
+
+    def _copy_palette_bulk(self, mode: str) -> None:
+        colors = getattr(self, "_dominant_colors", []) or extract_dominant_colors(self.doc.enhanced_base_image, count=5)
+        if not colors:
+            self._toast("カラーパレットがありません")
+            return
+        if mode == "css":
+            lines = [f"  --palette-{i + 1}: {c};" for i, c in enumerate(colors)]
+            text = ":root {\n" + "\n".join(lines) + "\n}"
+            label = "CSS 変数"
+        else:
+            text = ", ".join(colors)
+            label = "HEX 一覧"
+        QApplication.clipboard().setText(text)
+        self._toast(f"{label} ({len(colors)}色) をコピーしました")
 
     def _copy_palette_hex(self, hex_col: str, btn: QPushButton | None = None) -> None:
         QApplication.clipboard().setText(hex_col)
@@ -2279,6 +2295,30 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
 
     def run_auto_redact(self) -> None:
         self._start_async_ocr("redact")
+
+    def run_auto_face_redact(self) -> None:
+        boxes = detect_face_boxes(self.doc.active_base_image)
+        if not boxes:
+            self._toast("画像内に顔が検出されませんでした")
+            return
+        mode = str(self.config.get("redact_mode", "mosaic"))
+        if mode not in ("mosaic", "blur", "black"):
+            mode = "mosaic"
+        items = [
+            AnnotationItem(
+                kind=mode,
+                x0=r.x,
+                y0=r.y,
+                x1=r.right,
+                y1=r.bottom,
+                intensity=self.redact_intensity,
+                opacity=1.0,
+            )
+            for r in boxes
+        ]
+        self.doc.add_items(items)
+        self._refresh_canvas()
+        self._toast(f"顔 {len(items)} 件を自動マスクしました（Undo可）")
 
     def run_ocr_dialog(self) -> None:
         self._start_async_ocr("dialog")

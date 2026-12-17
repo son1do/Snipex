@@ -168,3 +168,72 @@ def detect_sensitive_boxes(
                 )
 
     return matches
+
+
+def detect_face_boxes(img: Image.Image, padding_ratio: float = 0.12) -> list[Rect]:
+    """Detect frontal faces offline (OpenCV Haar Cascade when available, else YCbCr skin-cluster fallback)."""
+    import cv2
+    import numpy as np
+
+    rgb = np.asarray(img.convert("RGB"))
+    h_img, w_img = rgb.shape[:2]
+    if w_img < 24 or h_img < 24:
+        return []
+
+    raw_boxes: list[tuple[int, int, int, int]] = []
+
+    # Path 1: OpenCV 4.x Haar Cascade (when available)
+    cascade_cls = getattr(cv2, "CascadeClassifier", None)
+    data_mod = getattr(cv2, "data", None)
+    if cascade_cls is not None and data_mod is not None:
+        cascade_path = str(getattr(data_mod, "haarcascades", "")) + "haarcascade_frontalface_default.xml"
+        try:
+            cascade = cascade_cls(cascade_path)
+            if not cascade.empty():
+                gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+                min_dim = max(24, min(w_img, h_img) // 24)
+                faces = cascade.detectMultiScale(
+                    gray, scaleFactor=1.1, minNeighbors=5, minSize=(min_dim, min_dim)
+                )
+                raw_boxes = [(int(fx), int(fy), int(fw), int(fh)) for (fx, fy, fw, fh) in faces]
+        except Exception:
+            raw_boxes = []
+
+    # Path 2: Pure OpenCV + NumPy YCbCr skin-region + internal facial contrast heuristic (works on OpenCV 5.x+)
+    if not raw_boxes and cascade_cls is None:
+        ycrcb = cv2.cvtColor(rgb, cv2.COLOR_RGB2YCrCb)
+        mask = cv2.inRange(ycrcb, np.array([45, 133, 77], dtype=np.uint8), np.array([245, 173, 127], dtype=np.uint8))
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        min_area = max(900, int(w_img * h_img * 0.0025))
+        max_area = int(w_img * h_img * 0.45)
+        for cnt in contours:
+            area = cv2.contourArea(cnt)
+            if area < min_area or area > max_area:
+                continue
+            fx, fy, fw, fh = cv2.boundingRect(cnt)
+            aspect = fw / max(1.0, float(fh))
+            if not (0.6 <= aspect <= 1.45):
+                continue
+            fill_ratio = area / max(1.0, float(fw * fh))
+            if fill_ratio < 0.45:
+                continue
+            roi = gray[fy : fy + fh, fx : fx + fw]
+            if float(np.std(roi)) < 14.0:
+                continue
+            raw_boxes.append((int(fx), int(fy), int(fw), int(fh)))
+
+    results: list[Rect] = []
+    for fx, fy, fw, fh in raw_boxes:
+        px = int(round(fw * padding_ratio))
+        py = int(round(fh * padding_ratio))
+        x0 = max(0, fx - px)
+        y0 = max(0, fy - py)
+        x1 = min(w_img, fx + fw + px)
+        y1 = min(h_img, fy + fh + py)
+        if x1 > x0 and y1 > y0:
+            results.append(Rect(x0, y0, x1 - x0, y1 - y0))
+    return results

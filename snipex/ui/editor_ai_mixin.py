@@ -117,20 +117,23 @@ class EditorAiMixin:
         return None
 
     def _set_ai_busy(self, busy: bool, status_text: str = "") -> None:
-        for attr, orig in (
-            ("btn_ai_bg_remove", "✨ AI背景透過"),
-            ("btn_ai_edit", "AI編集"),
-            ("btn_ai_upscale", "高解像"),
-            ("btn_ai_mask", "マスク消去"),
-            ("btn_ai_layers", "レイヤー分離"),
-        ):
+        if not hasattr(self, "_ai_btn_orig_texts"):
+            self._ai_btn_orig_texts: dict[str, str] = {}
+        for attr in ("btn_ai_bg_remove", "btn_ai_edit", "btn_ai_upscale", "btn_ai_mask", "btn_ai_layers"):
             btn = getattr(self, attr, None)
             if btn is not None and shiboken6.isValid(btn):
+                if busy and attr not in self._ai_btn_orig_texts:
+                    self._ai_btn_orig_texts[attr] = btn.text()
                 btn.setEnabled(not busy)
-                if not busy:
-                    btn.setText(orig)
+                if not busy and attr in self._ai_btn_orig_texts:
+                    btn.setText(self._ai_btn_orig_texts[attr])
         if busy and hasattr(self, "btn_ai_bg_remove") and shiboken6.isValid(self.btn_ai_bg_remove):
             self.btn_ai_bg_remove.setText("AI処理中...")
+        if hasattr(self, "btn_ai_cancel") and shiboken6.isValid(self.btn_ai_cancel):
+            self.btn_ai_cancel.setVisible(busy)
+            self.btn_ai_cancel.setEnabled(busy)
+            if busy:
+                self.btn_ai_cancel.setText("AI処理を中断")
         if hasattr(self, "canvas") and shiboken6.isValid(self.canvas):
             self.canvas.set_ai_shimmer(busy)
         if busy:
@@ -138,6 +141,15 @@ class EditorAiMixin:
         else:
             self.statusBar().clearMessage()
         self._update_status()
+
+    def cancel_ai_task(self) -> None:
+        worker = getattr(self._ai_bg_runner, "worker", None)
+        if worker is not None and hasattr(worker, "cancel_event"):
+            worker.cancel_event.set()
+            if hasattr(self, "btn_ai_cancel") and shiboken6.isValid(self.btn_ai_cancel):
+                self.btn_ai_cancel.setEnabled(False)
+                self.btn_ai_cancel.setText("中断中...")
+            self.statusBar().showMessage("AI 処理を中断しています...", 0)
 
     def _start_ai_task(
         self,
@@ -170,8 +182,12 @@ class EditorAiMixin:
         self.select_tool("select")
 
     def run_ai_mask_edit(self) -> None:
+        if self._ai_bg_runner.is_running:
+            return
         if not self.canvas.has_ai_mask():
             self._toast("まず画像上の消去・変更したい範囲をブラシで塗ってください")
+            return
+        if not self._require_gemini_api_key():
             return
         mask_img = self.canvas.build_ai_mask_image(self.doc.active_base_image.size)
         prompt = self.ai_mask_prompt_edit.text().strip() if hasattr(self, "ai_mask_prompt_edit") else ""

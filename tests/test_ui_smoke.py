@@ -416,4 +416,28 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     ed.canvas._ai_mask_strokes.append(([(40, 40), (100, 80)], 20))
     mask = ed.canvas.build_ai_mask_image((240, 160))
     assert mask.mode == "L" and mask.getpixel((70, 60)) == 255 and mask.getpixel((0, 0)) == 0
+
+    # AI mask is preserved when API key is missing (#28)
+    ed._require_gemini_api_key = lambda: None  # type: ignore[method-assign]
+    ed.run_ai_mask_edit()
+    assert ed.canvas.has_ai_mask() is True
+
+    # AI busy state toggles cancel button and preserves original button labels (#2, #33)
+    orig_bg_label = ed.btn_ai_bg_remove.text()
+    ed._set_ai_busy(True, "処理中...")
+    assert ed.btn_ai_cancel.isVisible() is True
+    ed._set_ai_busy(False)
+    assert ed.btn_ai_cancel.isVisible() is False
+    assert ed.btn_ai_bg_remove.text() == orig_bg_label
+
+    # Bulk CSS palette copy (#15)
+    ed._copy_palette_bulk("css")
+    assert "--palette-1:" in QApplication.clipboard().text()
+
+    # Offline face detector handles blank image safely (#18)
+    from snipex.privacy_redact import detect_face_boxes
+    assert detect_face_boxes(Image.new("RGB", (120, 120), (30, 30, 30))) == []
+
     ed.close()
+    ed.deleteLater()
+    app.processEvents()

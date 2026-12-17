@@ -133,4 +133,9 @@ class EditorExportMixin:
         self._dirty_since_export = False
         self._update_dirty_indicator()
         self._flash_status_chip()
-        self._toast(f"保存完了: {p.name}", action_text="開く", on_action=self.open_save_folder)
+        alpha_note = (
+            "（透過部分は白背景で合成）"
+            if self.current_image.mode == "RGBA" and ext in ("jpg", "jpeg")
+            else ""
+        )
+        self._toast(f"保存完了: {p.name}{alpha_note}", action_text="開く", on_action=self.open_save_folder)
