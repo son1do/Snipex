@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
+    QSizePolicy,
     QStatusBar,
     QTextEdit,
     QToolBar,
@@ -625,12 +626,24 @@ class EditorWindow(QMainWindow):
         # Backward-compatible alias
         self.btn_toggle_panel = self.btn_toggle_right
 
-        root_v.addWidget(tb)
+        tb_scroll = QScrollArea()
+        tb_scroll.setWidgetResizable(True)
+        tb_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        tb_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        tb_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        tb_scroll.setFixedHeight(42)
+        tb_scroll.setMinimumWidth(0)
+        tb_scroll.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+        tb_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        tb_scroll.setWidget(tb)
+        root_v.addWidget(tb_scroll)
 
         preset_bar = QLabel(
             "  [1-5]プリセット  |  \\長押し:元画像比較  Ctrl+ホイール:拡大縮小  中ドラッグ/Space+ドラッグ:パン  Ctrl+D:複製  Del:削除  画像D&D対応"
         )
         preset_bar.setObjectName("presetBar")
+        preset_bar.setMinimumWidth(0)
+        preset_bar.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         root_v.addWidget(preset_bar)
 
         body_h = QHBoxLayout()
@@ -783,7 +796,7 @@ class EditorWindow(QMainWindow):
     def _update_responsive_toolbar(self) -> None:
         if not hasattr(self, "_tool_buttons"):
             return
-        compact = self.width() < 1040
+        compact = self.width() < 1380
         if compact == getattr(self, "_compact_toolbar", False):
             return
         self._compact_toolbar = compact

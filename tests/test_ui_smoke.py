@@ -47,6 +47,10 @@ def test_editor_window_offscreen_smoke_and_inspector_fit(tmp_path: Path):
     insp_w = ed.inspector.widget().minimumSizeHint().width()
     vp_w = ed.inspector.viewport().width()
     assert insp_w <= vp_w + 16
+    assert ed.minimumSizeHint().width() <= ed.minimumWidth()
+    ed.resize(900, 600)
+    app.processEvents()
+    assert ed.width() == 900 and ed.height() == 600
     left_w = ed.left_inspector.widget().minimumSizeHint().width()
     left_vp_w = ed.left_inspector.viewport().width()
     assert left_w <= left_vp_w + 16
