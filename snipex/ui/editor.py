@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import os
 import webbrowser
 from pathlib import Path
@@ -109,6 +110,9 @@ class EditorWindow(QMainWindow):
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
         self.brush_mode = "mosaic"
         self.callout_tail_dir = "bl"
+        self.arrow_style = "single"
+        self.line_style = "solid"
+        self.color_pop_color = "#FF3B30"
         self.crop_aspect_ratio: float | None = None
         self.crop_guide_mode = "thirds"
         self._last_saved_path: Path | None = None
@@ -251,6 +255,25 @@ class EditorWindow(QMainWindow):
             self.watermark_chk.blockSignals(True)
             self.watermark_chk.setChecked(self.doc.watermark_enabled)
             self.watermark_chk.blockSignals(False)
+        if hasattr(self, "photo_temp_slider"):
+            for sl, lbl, val, prefix, unit in (
+                (self.photo_temp_slider, self.photo_temp_lbl, int(round(s.temperature * 100)), "色温度", ""),
+                (self.photo_tint_slider, self.photo_tint_lbl, int(round(s.tint * 100)), "ティント", ""),
+                (self.photo_hi_slider, self.photo_hi_lbl, int(round(s.highlights * 100)), "ハイライト", ""),
+                (self.photo_sh_slider, self.photo_sh_lbl, int(round(s.shadows * 100)), "シャドウ", ""),
+                (self.photo_vig_slider, self.photo_vig_lbl, int(round(s.vignette * 100)), "ビネット", "%"),
+                (self.photo_ang_slider, self.photo_ang_lbl, int(round(s.free_angle)), "傾き", "°"),
+                (self.color_pop_tol_slider, self.color_pop_tol_lbl, int(round(s.color_pop_tolerance)), "許容幅", ""),
+            ):
+                sl.blockSignals(True)
+                sl.setValue(val)
+                sl.blockSignals(False)
+                lbl.setText(f"{prefix}: {val}{unit}")
+            self.color_pop_chk.blockSignals(True)
+            self.color_pop_chk.setChecked(s.color_pop_enabled)
+            self.color_pop_chk.blockSignals(False)
+            self.color_pop_color = s.color_pop_color
+            self._refresh_color_pop_btn()
 
         has_sel = self.selected_item_idx is not None and 0 <= self.selected_item_idx < len(self.doc.items)
         self.btn_delete_sel.setEnabled(has_sel)
@@ -380,7 +403,9 @@ class EditorWindow(QMainWindow):
             ("mosaic", "mosaic", "モザ", "矩形モザイク"),
             ("mosaic_brush", "mosaic_brush", "塗モザ", "自由塗りモザイクブラシ"),
             ("blur", "blur", "ぼかし", "矩形ガウスぼかし"),
+            ("focus_blur", "blur", "周辺ぼ", "ポートレート風・周辺ぼかし（楕円外をぼかす）"),
             ("black", "blackout", "黒塗", "矩形黒塗り"),
+            ("eyedropper", "select", "スポイト", "画像から色を吸って描画色＆カラーポップに設定"),
             ("crop", "crop", "切抜", "インタラクティブ切り抜き"),
         ]
         for tid, icon_name, label, tip in tools:
@@ -524,10 +549,16 @@ class EditorWindow(QMainWindow):
         self._chip_zoom = QLabel("")
         self._chip_tool = QLabel("")
         self._chip_annot = QLabel("")
-        self._chip_hist = QLabel("")
-        for chip in (self._chip_size, self._chip_zoom, self._chip_tool, self._chip_annot, self._chip_hist):
+        self._chip_hist = QPushButton("")
+        self._chip_hist.setObjectName("statusChip")
+        self._chip_hist.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._chip_hist.setToolTip("クリックして編集履歴タイムラインを表示・ジャンプ")
+        self._chip_hist.setStyleSheet("QPushButton { padding: 1px 8px; font-size: 11px; border-radius: 6px; }")
+        self._chip_hist.clicked.connect(self._show_history_timeline)
+        for chip in (self._chip_size, self._chip_zoom, self._chip_tool, self._chip_annot):
             chip.setObjectName("statusChip")
             self._status_bar.addPermanentWidget(chip)
+        self._status_bar.addPermanentWidget(self._chip_hist)
         root_v.addWidget(self._status_bar)
 
         self.setCentralWidget(central)
@@ -736,6 +767,171 @@ class EditorWindow(QMainWindow):
             self._toast("加工スタイル・画質補正をリセットしました")
         else:
             self._toast("すでに初期状態です")
+
+    def _on_arrow_style_changed(self) -> None:
+        val = str(self.arrow_style_combo.currentData() or "single")
+        self.arrow_style = val
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, arrow_style=val):
+                self._refresh_canvas()
+
+    def _on_line_style_changed(self) -> None:
+        val = str(self.line_style_combo.currentData() or "solid")
+        self.line_style = val
+        if self.selected_item_idx is not None:
+            if self.doc.update_item_style(self.selected_item_idx, line_style=val):
+                self._refresh_canvas()
+
+    def _on_photo_slider_preview(self, field_name: str, val: int) -> None:
+        spec = {
+            "temperature": (self.photo_temp_lbl, self.photo_temp_slider, "色温度", "", 0.01),
+            "tint": (self.photo_tint_lbl, self.photo_tint_slider, "ティント", "", 0.01),
+            "highlights": (self.photo_hi_lbl, self.photo_hi_slider, "ハイライト", "", 0.01),
+            "shadows": (self.photo_sh_lbl, self.photo_sh_slider, "シャドウ", "", 0.01),
+            "vignette": (self.photo_vig_lbl, self.photo_vig_slider, "ビネット", "%", 0.01),
+            "free_angle": (self.photo_ang_lbl, self.photo_ang_slider, "傾き", "°", 1.0),
+            "color_pop_tolerance": (self.color_pop_tol_lbl, self.color_pop_tol_slider, "許容幅", "", 1.0),
+        }
+        lbl, sl, prefix, unit, scale = spec[field_name]
+        lbl.setText(f"{prefix}: {val}{unit}")
+        if sl.isSliderDown():
+            self.doc.set_preview_overrides(**{field_name: val * scale})
+            self._refresh_canvas_preview()
+        else:
+            self._commit_photo_slider(field_name)
+
+    def _commit_photo_slider(self, field_name: str) -> None:
+        sl_map = {
+            "temperature": (self.photo_temp_slider, 0.01),
+            "tint": (self.photo_tint_slider, 0.01),
+            "highlights": (self.photo_hi_slider, 0.01),
+            "shadows": (self.photo_sh_slider, 0.01),
+            "vignette": (self.photo_vig_slider, 0.01),
+            "free_angle": (self.photo_ang_slider, 1.0),
+            "color_pop_tolerance": (self.color_pop_tol_slider, 1.0),
+        }
+        sl, scale = sl_map[field_name]
+        if self.doc.set_photo_grading(**{field_name: sl.value() * scale}):
+            self._refresh_canvas()
+        else:
+            self.doc.clear_preview_overrides()
+
+    def _on_color_pop_toggled(self, checked: bool) -> None:
+        if self.doc.set_photo_grading(color_pop_enabled=checked, color_pop_color=self.color_pop_color):
+            self._refresh_canvas()
+
+    def _refresh_color_pop_btn(self) -> None:
+        if hasattr(self, "btn_color_pop"):
+            self.btn_color_pop.setStyleSheet(
+                f"background-color: {self.color_pop_color}; color: #ffffff; font-weight: bold; "
+                f"border-radius: 6px; border: 1px solid rgba(255,255,255,120);"
+            )
+
+    def _pick_color_pop_color(self) -> None:
+        col = QColorDialog.getColor(QColor(self.color_pop_color), self, "カラーポップ抽出色を選択")
+        if col.isValid():
+            self.color_pop_color = col.name().upper()
+            self._refresh_color_pop_btn()
+            if self.doc.set_photo_grading(color_pop_enabled=True, color_pop_color=self.color_pop_color):
+                self._refresh_canvas()
+
+    def pick_color_at(self, pos: tuple[int, int]) -> None:
+        img = self.doc.enhanced_base_image.convert("RGB")
+        x = max(0, min(img.width - 1, pos[0]))
+        y = max(0, min(img.height - 1, pos[1]))
+        r, g, b = img.getpixel((x, y))
+        hex_col = f"#{r:02X}{g:02X}{b:02X}"
+        self._apply_stroke_color(hex_col)
+        self.color_pop_color = hex_col
+        self._refresh_color_pop_btn()
+        if self.doc.state.color_pop_enabled:
+            self.doc.set_photo_grading(color_pop_color=hex_col)
+            self._refresh_canvas()
+        QApplication.clipboard().setText(hex_col)
+        self._toast(f"スポイト取得: {hex_col}（描画色・カラーポップへ反映＆コピー）")
+
+    def apply_color_key_at(self, pos: tuple[int, int]) -> None:
+        img = self.doc.active_base_image.convert("RGB")
+        x = max(0, min(img.width - 1, pos[0]))
+        y = max(0, min(img.height - 1, pos[1]))
+        rgb = img.getpixel((x, y))
+        self.doc.add_color_key(rgb, tolerance=32)
+        self._refresh_canvas()
+        self._toast(f"背景透過適用: #{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X}（PNG保存で透過維持）")
+
+    def _apply_shape_cutout(self, shape: str) -> None:
+        if self.doc.set_shape_cutout(shape, radius=40):
+            self._refresh_canvas()
+            msg = {"circle": "円形切り抜きを適用しました（PNG保存で透過維持）", "rounded": "角丸切り抜きを適用しました", "none": "円形/角丸切り抜きを解除しました"}[shape]
+            self._toast(msg)
+
+    def insert_image_stamp(self) -> None:
+        stamp_img = read_clipboard_pil_image()
+        if stamp_img is not None:
+            ans = QMessageBox.question(
+                self,
+                "画像スタンプ貼り付け",
+                "クリップボードの画像をスタンプとして貼り付けますか？\n（「いいえ」でファイルから選択）",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No | QMessageBox.StandardButton.Cancel,
+            )
+            if ans == QMessageBox.StandardButton.Cancel:
+                return
+            if ans == QMessageBox.StandardButton.No:
+                stamp_img = None
+
+        if stamp_img is None:
+            path_str, _ = QFileDialog.getOpenFileName(
+                self,
+                "スタンプ画像を選択",
+                str(self.config.get("save_dir", "")),
+                "Images (*.png *.webp *.jpg *.jpeg *.bmp)",
+            )
+            if not path_str:
+                return
+            try:
+                stamp_img = Image.open(path_str).convert("RGBA")
+            except Exception as exc:
+                QMessageBox.warning(self, "画像読込エラー", str(exc))
+                return
+
+        buf = io.BytesIO()
+        stamp_img.convert("RGBA").save(buf, format="PNG")
+        bw, bh = self.doc.active_base_image.size
+        sw, sh = stamp_img.size
+        max_w, max_h = max(32, int(bw * 0.45)), max(32, int(bh * 0.45))
+        scale = min(1.0, max_w / max(1, sw), max_h / max(1, sh))
+        tw, th = max(24, int(round(sw * scale))), max(24, int(round(sh * scale)))
+        x0 = max(0, (bw - tw) // 2)
+        y0 = max(0, (bh - th) // 2)
+        item = AnnotationItem(
+            kind="image_stamp",
+            x0=x0,
+            y0=y0,
+            x1=x0 + tw,
+            y1=y0 + th,
+            stamp_bytes=buf.getvalue(),
+        )
+        idx = self.doc.add_item(item)
+        self.select_tool("select")
+        self.set_selected_item(idx)
+        self._refresh_canvas()
+        self._toast("画像スタンプを配置しました（ドラッグで移動・四隅でリサイズ可能）")
+
+    def _show_history_timeline(self) -> None:
+        menu = QMenu(self)
+        labels = self.doc.history_labels
+        cur = self.doc.history_index
+        for idx, lbl in enumerate(labels):
+            prefix = "● " if idx == cur else "   "
+            act = menu.addAction(f"{prefix}{idx + 1}. {lbl}")
+            act.triggered.connect(lambda _c=False, i=idx: self._jump_history(i))
+        menu.exec(self._chip_hist.mapToGlobal(QPoint(0, -menu.sizeHint().height())))
+
+    def _jump_history(self, idx: int) -> None:
+        if self.doc.jump_to_history(idx):
+            self.selected_item_idx = None
+            self._refresh_canvas()
+            self._toast(f"履歴 {idx + 1}/{self.doc.history_length} へ移動しました")
 
     def _on_enhance_preview(self, field_name: str, val: int) -> None:
         lbl_map = {
@@ -1222,6 +1418,14 @@ class EditorWindow(QMainWindow):
         self.active_tool = tool_id
         for tid, btn in self._tool_buttons.items():
             btn.setChecked(tid == tool_id)
+        if hasattr(self, "btn_color_key"):
+            self.btn_color_key.blockSignals(True)
+            self.btn_color_key.setChecked(tool_id == "color_key")
+            self.btn_color_key.blockSignals(False)
+        if tool_id in ("eyedropper", "color_key"):
+            self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+        else:
+            self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
         if tool_id != "select":
             self.set_selected_item(None)
         if tool_id == "crop":
@@ -1433,6 +1637,8 @@ class EditorWindow(QMainWindow):
             outline=self.text_outline,
             intensity=self.redact_intensity,
             tail_dir=self.callout_tail_dir,
+            arrow_style=self.arrow_style,
+            line_style=self.line_style,
         )
         idx = self.doc.add_item(item)
         self.set_selected_item(idx)

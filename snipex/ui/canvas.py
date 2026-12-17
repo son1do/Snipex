@@ -428,7 +428,9 @@ class _ImageCanvas(QWidget):
 
             if tool == "arrow":
                 painter.drawLine(self.drag_start, self.drag_end)
-            elif tool == "ellipse":
+            elif tool in ("ellipse", "focus_blur"):
+                if tool == "focus_blur":
+                    painter.setPen(QPen(QColor("#38bdf8"), 2, Qt.PenStyle.DashLine))
                 painter.drawEllipse(QRect(self.drag_start, self.drag_end).normalized())
             elif tool == "callout":
                 painter.drawRoundedRect(QRect(self.drag_start, self.drag_end).normalized(), 8, 8)
@@ -508,6 +510,16 @@ class _ImageCanvas(QWidget):
             else:
                 self._crop_drag_orig = list(self.crop_rect_base)
             self.update()
+            return
+
+        if self.editor.active_tool == "eyedropper":
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self.editor.pick_color_at((bx, by))
+            return
+
+        if self.editor.active_tool == "color_key":
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self.editor.apply_color_key_at((bx, by))
             return
 
         if self.editor.active_tool == "text":

@@ -22,6 +22,9 @@ ToolId = Literal[
     "mosaic_brush",
     "blur",
     "black",
+    "focus_blur",
+    "eyedropper",
+    "color_key",
     "spotlight",
     "crop",
 ]
@@ -39,6 +42,9 @@ TOOL_LABELS: dict[str, str] = {
     "mosaic_brush": "塗モザイク",
     "blur": "ぼかし",
     "black": "黒塗り",
+    "focus_blur": "周辺ぼかし",
+    "eyedropper": "スポイト",
+    "color_key": "背景透過",
     "spotlight": "スポット",
     "crop": "切り抜き",
 }

@@ -151,6 +151,31 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
     extra_style_row.addWidget(editor.tail_dir_combo, 1)
     s_style.addLayout(extra_style_row)
 
+    # Arrow shape (single/double/curve) & Line style (solid/dashed) (#10)
+    arrow_line_row = QHBoxLayout()
+    arrow_line_row.setSpacing(4)
+    editor.arrow_style_combo = QComboBox()
+    editor.arrow_style_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.arrow_style_combo.setMinimumContentsLength(4)
+    editor.arrow_style_combo.setFixedHeight(25)
+    editor.arrow_style_combo.setToolTip("矢印の形状（通常 / 両端 / 曲線）")
+    for albl, aval in (("矢印:通常", "single"), ("矢印:両端", "double"), ("矢印:曲線", "curve")):
+        editor.arrow_style_combo.addItem(albl, aval)
+    editor.arrow_style_combo.currentIndexChanged.connect(editor._on_arrow_style_changed)
+
+    editor.line_style_combo = QComboBox()
+    editor.line_style_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.line_style_combo.setMinimumContentsLength(4)
+    editor.line_style_combo.setFixedHeight(25)
+    editor.line_style_combo.setToolTip("線種（実線 / 破線 — 矢印・枠線・楕円）")
+    for llbl, lval in (("線種:実線", "solid"), ("線種:破線", "dashed")):
+        editor.line_style_combo.addItem(llbl, lval)
+    editor.line_style_combo.currentIndexChanged.connect(editor._on_line_style_changed)
+
+    arrow_line_row.addWidget(editor.arrow_style_combo, 1)
+    arrow_line_row.addWidget(editor.line_style_combo, 1)
+    s_style.addLayout(arrow_line_row)
+
     # 1.5 Non-destructive Image Quality Enhancement & Style Presets
     s_enh = _sec("enhance", "加工スタイル・画質補正（非破壊）")
     sp_row = QHBoxLayout()
@@ -258,6 +283,88 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
         lambda v: editor._on_enhance_preview("sharpness", v),
         lambda: editor._commit_enhance_slider("sharpness"),
         unit="%",
+    )
+
+    # 1.6 Photo Color Grading, Free Rotate & Color Pop (#1, #2, #3, #6, #13)
+    s_photo = _sec("photo_grade", "写真トーン・傾き補正（非破壊）")
+    editor.photo_temp_lbl, editor.photo_temp_slider = _make_slider_row(
+        s_photo,
+        "色温度: 0",
+        -100,
+        100,
+        0,
+        lambda v: editor._on_photo_slider_preview("temperature", v),
+        lambda: editor._commit_photo_slider("temperature"),
+    )
+    editor.photo_tint_lbl, editor.photo_tint_slider = _make_slider_row(
+        s_photo,
+        "ティント: 0",
+        -100,
+        100,
+        0,
+        lambda v: editor._on_photo_slider_preview("tint", v),
+        lambda: editor._commit_photo_slider("tint"),
+    )
+    editor.photo_hi_lbl, editor.photo_hi_slider = _make_slider_row(
+        s_photo,
+        "ハイライト: 0",
+        -100,
+        100,
+        0,
+        lambda v: editor._on_photo_slider_preview("highlights", v),
+        lambda: editor._commit_photo_slider("highlights"),
+    )
+    editor.photo_sh_lbl, editor.photo_sh_slider = _make_slider_row(
+        s_photo,
+        "シャドウ: 0",
+        -100,
+        100,
+        0,
+        lambda v: editor._on_photo_slider_preview("shadows", v),
+        lambda: editor._commit_photo_slider("shadows"),
+    )
+    editor.photo_vig_lbl, editor.photo_vig_slider = _make_slider_row(
+        s_photo,
+        "ビネット: 0%",
+        0,
+        100,
+        0,
+        lambda v: editor._on_photo_slider_preview("vignette", v),
+        lambda: editor._commit_photo_slider("vignette"),
+        unit="%",
+    )
+    editor.photo_ang_lbl, editor.photo_ang_slider = _make_slider_row(
+        s_photo,
+        "傾き: 0°",
+        -45,
+        45,
+        0,
+        lambda v: editor._on_photo_slider_preview("free_angle", v),
+        lambda: editor._commit_photo_slider("free_angle"),
+        unit="°",
+    )
+
+    cpop_row = QHBoxLayout()
+    cpop_row.setSpacing(4)
+    editor.color_pop_chk = QCheckBox("カラーポップ")
+    editor.color_pop_chk.setToolTip("指定した1色だけを残して周囲をモノクロ化（スポイトでも色指定可）")
+    editor.color_pop_chk.toggled.connect(editor._on_color_pop_toggled)
+    editor.btn_color_pop = QPushButton("色")
+    editor.btn_color_pop.setFixedSize(36, 24)
+    editor.btn_color_pop.clicked.connect(editor._pick_color_pop_color)
+    editor._refresh_color_pop_btn()
+    cpop_row.addWidget(editor.color_pop_chk, 1)
+    cpop_row.addWidget(editor.btn_color_pop)
+    s_photo.addLayout(cpop_row)
+
+    editor.color_pop_tol_lbl, editor.color_pop_tol_slider = _make_slider_row(
+        s_photo,
+        "許容幅: 38",
+        10,
+        90,
+        38,
+        lambda v: editor._on_photo_slider_preview("color_pop_tolerance", v),
+        lambda: editor._commit_photo_slider("color_pop_tolerance"),
     )
 
     # 2. Non-destructive gradient / blur frame with visual swatch chips
@@ -408,6 +515,48 @@ def build_editor_inspector(editor: EditorWindow) -> QWidget:
     trim_exp_row.addWidget(btn_autotrim, 1)
     trim_exp_row.addWidget(btn_expand, 1)
     s_edit.addLayout(trim_exp_row)
+
+    # Image Stamp (#11) & Color-Key Background Transparency (#15)
+    stamp_key_row = QHBoxLayout()
+    stamp_key_row.setSpacing(4)
+    btn_stamp = QPushButton("画像貼付")
+    btn_stamp.setObjectName("compactBtn")
+    btn_stamp.setToolTip("クリップボードまたはファイルから画像・ロゴをスタンプ合成")
+    btn_stamp.clicked.connect(editor.insert_image_stamp)
+
+    editor.btn_color_key = QPushButton("背景透過")
+    editor.btn_color_key.setObjectName("compactBtn")
+    editor.btn_color_key.setCheckable(True)
+    editor.btn_color_key.setToolTip("クリックした色を透過抜き（PNG保存対応）")
+    editor.btn_color_key.clicked.connect(lambda: editor.select_tool("color_key"))
+
+    stamp_key_row.addWidget(btn_stamp, 1)
+    stamp_key_row.addWidget(editor.btn_color_key, 1)
+    s_edit.addLayout(stamp_key_row)
+
+    # Circle / Rounded PNG Cutout (#16)
+    cutout_row = QHBoxLayout()
+    cutout_row.setSpacing(4)
+    btn_cut_circle = QPushButton("円形切抜")
+    btn_cut_circle.setObjectName("compactBtn")
+    btn_cut_circle.setToolTip("中央を円形にくり抜き（透過PNGアイコン向け）")
+    btn_cut_circle.clicked.connect(lambda: editor._apply_shape_cutout("circle"))
+
+    btn_cut_round = QPushButton("角丸切抜")
+    btn_cut_round.setObjectName("compactBtn")
+    btn_cut_round.setToolTip("四隅を透過角丸にくり抜き")
+    btn_cut_round.clicked.connect(lambda: editor._apply_shape_cutout("rounded"))
+
+    btn_cut_clear = QPushButton("解除")
+    btn_cut_clear.setObjectName("compactBtn")
+    btn_cut_clear.setFixedWidth(44)
+    btn_cut_clear.setToolTip("円形/角丸切り抜きを解除")
+    btn_cut_clear.clicked.connect(lambda: editor._apply_shape_cutout("none"))
+
+    cutout_row.addWidget(btn_cut_circle, 1)
+    cutout_row.addWidget(btn_cut_round, 1)
+    cutout_row.addWidget(btn_cut_clear)
+    s_edit.addLayout(cutout_row)
 
     ocr_lang_row = QHBoxLayout()
     ocr_lang_row.addWidget(QLabel("OCR言語:"))
