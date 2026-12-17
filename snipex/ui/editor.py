@@ -59,6 +59,7 @@ from ..image_effects import (
 from ..ocr_engine import OcrResult
 from ..privacy_redact import detect_face_boxes, detect_sensitive_boxes
 from ..qr_decoder import decode_qr_codes
+from ..retouch import apply_clone_stroke, apply_local_brush_stroke
 from ..win32_utils import Rect
 from .canvas import _DotGridViewport, _ImageCanvas
 from .clipboard_utils import (
@@ -152,6 +153,9 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.text_outline = bool(config.get("editor_text_outline", True))
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
         self.brush_mode = "mosaic"
+        self.retouch_mode = "dodge"
+        self.retouch_radius = 28
+        self.retouch_strength = 0.60
         self.callout_tail_dir = "bl"
         self.arrow_style = "single"
         self.line_style = "solid"
@@ -2153,6 +2157,14 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             self.btn_wb_pick.blockSignals(True)
             self.btn_wb_pick.setChecked(tool_id == "wb_pick")
             self.btn_wb_pick.blockSignals(False)
+        if hasattr(self, "btn_retouch_clone"):
+            self.btn_retouch_clone.blockSignals(True)
+            self.btn_retouch_clone.setChecked(tool_id == "clone")
+            self.btn_retouch_clone.blockSignals(False)
+        if hasattr(self, "btn_retouch_brush"):
+            self.btn_retouch_brush.blockSignals(True)
+            self.btn_retouch_brush.setChecked(tool_id == "retouch_brush")
+            self.btn_retouch_brush.blockSignals(False)
         if hasattr(self, "btn_ai_mask"):
             self.btn_ai_mask.blockSignals(True)
             self.btn_ai_mask.setChecked(tool_id == "ai_mask")
@@ -2345,6 +2357,54 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         )
         idx = self.doc.add_item(item)
         self.set_selected_item(idx)
+        self._refresh_canvas()
+
+    def _on_retouch_mode_changed(self) -> None:
+        self.retouch_mode = str(self.retouch_mode_combo.currentData() or "dodge")
+        self.select_tool("retouch_brush")
+
+    def _on_retouch_radius_changed(self, val: int) -> None:
+        self.retouch_radius = max(8, min(120, int(val)))
+        if hasattr(self, "retouch_rad_lbl"):
+            self.retouch_rad_lbl.setText(f"ブラシ径: {self.retouch_radius}px")
+
+    def _on_retouch_strength_changed(self, val: int) -> None:
+        self.retouch_strength = max(0.1, min(1.0, val / 100.0))
+        if hasattr(self, "retouch_str_lbl"):
+            self.retouch_str_lbl.setText(f"強さ: {val}%")
+
+    def commit_clone_stroke(self, points: list[tuple[int, int]], src_point: tuple[int, int]) -> None:
+        if not points:
+            return
+        updated = apply_clone_stroke(
+            self.doc.active_base_image,
+            points,
+            src_point,
+            radius=self.retouch_radius,
+            strength=self.retouch_strength,
+        )
+        self.doc.apply_ai_background_removal(updated, label="クローンスタンプ")
+        self._refresh_canvas()
+
+    def commit_retouch_stroke(self, points: list[tuple[int, int]]) -> None:
+        if not points:
+            return
+        mode_labels = {
+            "dodge": "覆い焼き",
+            "burn": "焼き込み",
+            "sponge_up": "スポンジ(彩度+)",
+            "sponge_down": "スポンジ(彩度-)",
+            "local_blur": "部分ぼかし",
+            "local_sharpen": "部分シャープ",
+        }
+        updated = apply_local_brush_stroke(
+            self.doc.active_base_image,
+            points,
+            self.retouch_mode,
+            radius=self.retouch_radius,
+            strength=self.retouch_strength,
+        )
+        self.doc.apply_ai_background_removal(updated, label=mode_labels.get(self.retouch_mode, "部分レタッチ"))
         self._refresh_canvas()
 
     def commit_freehand_action(self, points: list[tuple[int, int]]) -> None:

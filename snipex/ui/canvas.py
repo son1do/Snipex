@@ -100,6 +100,7 @@ class _ImageCanvas(QWidget):
         self._clipping_pixmap: QPixmap | None = None
         # AI hard-mask brush strokes in base image coordinates (#10)
         self._ai_mask_strokes: list[tuple[list[tuple[int, int]], int]] = []
+        self._clone_source_base: tuple[int, int] | None = None
         self.setMouseTracking(True)
         self._update_size()
 
@@ -568,6 +569,37 @@ class _ImageCanvas(QWidget):
                     for i in range(len(wpts) - 1):
                         painter.drawLine(wpts[i], wpts[i + 1])
 
+        # Clone stamp & local retouch brush live stroke + cursor circle (#7, #8, #9)
+        if self.editor.active_tool in ("clone", "retouch_brush"):
+            rad_px = max(4.0, getattr(self.editor, "retouch_radius", 28) * self.zoom)
+            if self._freehand_points:
+                pen = QPen(
+                    QColor(56, 189, 248, 120) if self.editor.active_tool == "clone" else QColor(250, 204, 21, 120),
+                    rad_px * 2.0,
+                    Qt.PenStyle.SolidLine,
+                    Qt.PenCapStyle.RoundCap,
+                    Qt.PenJoinStyle.RoundJoin,
+                )
+                painter.setPen(pen)
+                if len(self._freehand_points) == 1:
+                    painter.drawPoint(self._base_to_widget_pt(self._freehand_points[0][0], self._freehand_points[0][1]))
+                else:
+                    wpts = [self._base_to_widget_pt(x, y) for (x, y) in self._freehand_points]
+                    for i in range(len(wpts) - 1):
+                        painter.drawLine(wpts[i], wpts[i + 1])
+            if self._hover_pos is not None:
+                hx, hy = self._hover_pos.x(), self._hover_pos.y()
+                painter.setPen(QPen(QColor(255, 255, 255, 210), 1.4, Qt.PenStyle.DashLine))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.drawEllipse(QPointF(hx, hy), rad_px, rad_px)
+            if self.editor.active_tool == "clone" and self._clone_source_base is not None:
+                sp = self._base_to_widget_pt(self._clone_source_base[0], self._clone_source_base[1])
+                sx_w, sy_w = int(round(sp.x())), int(round(sp.y()))
+                painter.setPen(QPen(QColor("#38bdf8"), 2.0))
+                painter.drawLine(sx_w - 8, sy_w, sx_w + 8, sy_w)
+                painter.drawLine(sx_w, sy_w - 8, sx_w, sy_w + 8)
+                painter.drawEllipse(QPointF(sx_w, sy_w), 6.0, 6.0)
+
         # Non-destructive overlay guides (thirds / grid / 16:9 safe zone) (#24)
         if self._overlay_guide_mode != "none":
             w, h = self.width(), self.height()
@@ -761,7 +793,22 @@ class _ImageCanvas(QWidget):
             self.editor.apply_text_at((bx, by))
             return
 
-        if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "ai_mask"):
+        if self.editor.active_tool == "clone":
+            self.editor.set_selected_item(None)
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            if event.modifiers() & Qt.KeyboardModifier.AltModifier:
+                self._clone_source_base = (bx, by)
+                self.editor._toast(f"クローン元を設定しました ({bx}, {by}) — ドラッグでコピー")
+                self.update()
+                return
+            if self._clone_source_base is None:
+                self.editor._toast("先に Alt + クリック でコピー元を指定してください")
+                return
+            self._freehand_points = [(bx, by)]
+            self.update()
+            return
+
+        if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "ai_mask", "retouch_brush"):
             self.editor.set_selected_item(None)
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             self._freehand_points = [(bx, by)]
@@ -780,7 +827,7 @@ class _ImageCanvas(QWidget):
             self.update()
             event.accept()
             return
-        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick") and not self._panning:
+        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick", "clone", "retouch_brush") and not self._panning:
             self.update()
         if self._panning and self._pan_last_global is not None:
             delta = event.globalPosition() - self._pan_last_global
@@ -1010,6 +1057,15 @@ class _ImageCanvas(QWidget):
                 self._ai_mask_strokes.append((pts, bw))
                 self.update()
                 return
+            if self.editor.active_tool == "clone":
+                self.update()
+                if self._clone_source_base is not None:
+                    self.editor.commit_clone_stroke(pts, self._clone_source_base)
+                return
+            if self.editor.active_tool == "retouch_brush":
+                self.update()
+                self.editor.commit_retouch_stroke(pts)
+                return
             self.update()
             self.editor.commit_freehand_action(pts)
             return
@@ -1028,7 +1084,7 @@ class _ImageCanvas(QWidget):
 
     def leaveEvent(self, event) -> None:
         self._hover_pos = None
-        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick"):
+        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick", "clone", "retouch_brush"):
             self.update()
         super().leaveEvent(event)
 

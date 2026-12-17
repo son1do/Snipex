@@ -374,6 +374,53 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     editor.brush_mode_combo.currentIndexChanged.connect(editor._on_brush_mode_changed)
     c_privacy.addWidget(editor.brush_mode_combo)
 
+    # Local Retouch Card (Clone Stamp, Dodge/Burn/Sponge, Local Blur/Sharpen #7, #8, #9)
+    c_retouch = _card(tab_annot, "部分レタッチ（クローン・覆い焼き等）")
+    ret_btn_row = QHBoxLayout()
+    ret_btn_row.setSpacing(4)
+    editor.btn_retouch_clone = QPushButton("クローン")
+    editor.btn_retouch_clone.setObjectName("compactBtn")
+    editor.btn_retouch_clone.setCheckable(True)
+    editor.btn_retouch_clone.setMinimumWidth(0)
+    editor.btn_retouch_clone.setToolTip("Alt+クリックでコピー元を指定し、ドラッグで自然な複製塗り (#7)")
+    editor.btn_retouch_clone.clicked.connect(lambda: editor.select_tool("clone"))
+
+    editor.btn_retouch_brush = QPushButton("部分ブラシ")
+    editor.btn_retouch_brush.setObjectName("compactBtn")
+    editor.btn_retouch_brush.setCheckable(True)
+    editor.btn_retouch_brush.setMinimumWidth(0)
+    editor.btn_retouch_brush.setToolTip("下のモードで覆い焼き・焼き込み・スポンジ・部分ぼかし/シャープを適用 (#8, #9)")
+    editor.btn_retouch_brush.clicked.connect(lambda: editor.select_tool("retouch_brush"))
+
+    ret_btn_row.addWidget(editor.btn_retouch_clone, 1)
+    ret_btn_row.addWidget(editor.btn_retouch_brush, 1)
+    c_retouch.addLayout(ret_btn_row)
+
+    editor.retouch_mode_combo = QComboBox()
+    editor.retouch_mode_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.retouch_mode_combo.setMinimumContentsLength(6)
+    editor.retouch_mode_combo.setFixedHeight(25)
+    for rlbl, rval in (
+        ("覆い焼き (明るく)", "dodge"),
+        ("焼き込み (暗く)", "burn"),
+        ("スポンジ (彩度アップ)", "sponge_up"),
+        ("スポンジ (彩度ダウン)", "sponge_down"),
+        ("部分ぼかし", "local_blur"),
+        ("部分シャープ", "local_sharpen"),
+    ):
+        editor.retouch_mode_combo.addItem(rlbl, rval)
+    editor.retouch_mode_combo.currentIndexChanged.connect(editor._on_retouch_mode_changed)
+    c_retouch.addWidget(editor.retouch_mode_combo)
+
+    editor.retouch_rad_lbl, editor.retouch_rad_slider = _make_slider_row(
+        c_retouch, "ブラシ径: 28px", 8, 120, 28,
+        editor._on_retouch_radius_changed, lambda: None, unit="px",
+    )
+    editor.retouch_str_lbl, editor.retouch_str_slider = _make_slider_row(
+        c_retouch, "強さ: 60%", 10, 100, 60,
+        editor._on_retouch_strength_changed, lambda: None, unit="%",
+    )
+
     # Layer List Card (#25)
     c_layers = _card(tab_annot, "レイヤー一覧（表示・ロック・順序）")
     editor._layer_list_lay = QVBoxLayout()

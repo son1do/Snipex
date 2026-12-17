@@ -720,3 +720,25 @@ def test_hsl_mixer_auto_wb_denoise_and_clipping_overlay():
     assert ov.getpixel((5, 5))[0] > 200 and ov.getpixel((5, 5))[3] > 100
     assert ov.getpixel((50, 5))[2] > 200 and ov.getpixel((50, 5))[3] > 100
     assert ov.getpixel((30, 5))[3] == 0
+
+
+def test_clone_stamp_and_local_retouch_brushes():
+    from snipex.retouch import apply_clone_stroke, apply_local_brush_stroke
+
+    # Left half bright red, right half dark gray
+    img = Image.new("RGB", (120, 80), (40, 40, 40))
+    ImageDraw.Draw(img).rectangle((0, 0, 55, 80), fill=(230, 50, 50))
+
+    # Clone from (25, 40) [red] onto (90, 40) [dark gray]
+    cloned = apply_clone_stroke(img, [(90, 40)], src_point=(25, 40), radius=14, strength=1.0)
+    assert cloned.getpixel((90, 40))[0] > 170
+
+    # Dodge brightens, burn darkens, sponge_up saturates, local_blur & local_sharpen run cleanly
+    mid = Image.new("RGB", (100, 80), (110, 120, 140))
+    dodged = apply_local_brush_stroke(mid, [(50, 40)], "dodge", radius=16, strength=0.8)
+    assert dodged.getpixel((50, 40))[0] > 115
+    burned = apply_local_brush_stroke(mid, [(50, 40)], "burn", radius=16, strength=0.8)
+    assert burned.getpixel((50, 40))[0] < 105
+    for m in ("sponge_up", "sponge_down", "local_blur", "local_sharpen"):
+        res = apply_local_brush_stroke(mid, [(30, 40), (70, 40)], m, radius=12, strength=0.6)
+        assert res.size == mid.size
