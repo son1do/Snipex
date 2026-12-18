@@ -494,6 +494,16 @@ def test_launcher_close_hides_when_editor_open(tmp_path: Path):
     assert win.isVisible() is False
     assert win._editors[0].isVisible() is True
 
-    win._editors[0].close()
+    # Explorer context-menu CLI image open path works cleanly
+    sample_png = tmp_path / "cli_open.png"
+    Image.new("RGB", (80, 60), (40, 80, 120)).save(sample_png)
+    import main as app_main
+    assert app_main._extract_cli_image_paths(["Snipex.exe", "--flag", str(sample_png)]) == [str(sample_png.resolve())]
+    assert win.open_image_path(str(sample_png)) is True
+    app.processEvents()
+    assert len(win._editors) == 2
+
+    for ed in list(win._editors):
+        ed.close()
     app.processEvents()
     _cleanup_launcher(win, app)

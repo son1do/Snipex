@@ -607,6 +607,19 @@ class LauncherWindow(QMainWindow):
             except Exception as exc:
                 QMessageBox.warning(self, "画像読込エラー", str(exc))
 
+    def open_image_path(self, path_str: str) -> bool:
+        """Open a single image file path directly in an EditorWindow (e.g. from Explorer context menu)."""
+        p = Path(path_str)
+        if not p.is_file():
+            return False
+        try:
+            img = load_image_for_editor(p)
+            self._open_editor(img, p.stem)
+            return True
+        except Exception as exc:
+            QMessageBox.warning(self, "画像読込エラー", f"{p.name} を開けませんでした:\n{exc}")
+            return False
+
     def open_image_file(self) -> None:
         start_dir = str(self.config.get("last_open_dir", "") or self.config.get("save_dir", ""))
         paths, _ = QFileDialog.getOpenFileNames(

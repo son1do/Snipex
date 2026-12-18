@@ -117,19 +117,33 @@ def release_single_instance_mutex(handle: int) -> None:
             pass
 
 
+def _extract_cli_image_paths(argv: list[str]) -> list[str]:
+    """Return existing file paths passed on the command line (e.g. Explorer 'Edit with Snipex')."""
+    out: list[str] = []
+    for arg in argv[1:]:
+        if not arg or arg.startswith("-"):
+            continue
+        p = Path(arg)
+        if p.is_file():
+            out.append(str(p.resolve()))
+    return out
+
+
 def notify_existing_instance(
     server_name: str = SINGLE_INSTANCE_KEY,
     retries: int = 8,
     retry_delay_sec: float = 0.15,
+    payload: str = "SHOW",
 ) -> bool:
-    """Signal an already-running Snipex instance to raise its launcher window."""
+    """Signal an already-running Snipex instance to raise its window or open an image path."""
     from PySide6.QtNetwork import QLocalSocket
 
+    data = payload.encode("utf-8")
     for attempt in range(max(1, retries)):
         sock = QLocalSocket()
         sock.connectToServer(server_name)
         if sock.waitForConnected(250):
-            sock.write(b"SHOW")
+            sock.write(data)
             sock.flush()
             sock.waitForBytesWritten(250)
             sock.disconnectFromServer()
@@ -139,8 +153,8 @@ def notify_existing_instance(
     return False
 
 
-def start_single_instance_server(on_activate, server_name: str = SINGLE_INSTANCE_KEY):
-    """Start a QLocalServer that brings the existing launcher window to front on re-launch."""
+def start_single_instance_server(on_activate, on_open_file=None, server_name: str = SINGLE_INSTANCE_KEY):
+    """Start a QLocalServer that brings the existing launcher to front or opens a passed file."""
     from PySide6.QtNetwork import QLocalServer
 
     QLocalServer.removeServer(server_name)
@@ -148,12 +162,18 @@ def start_single_instance_server(on_activate, server_name: str = SINGLE_INSTANCE
 
     def _on_conn():
         client = server.nextPendingConnection()
+        msg = ""
         if client is not None:
             client.waitForReadyRead(100)
-            client.readAll()
+            msg = bytes(client.readAll()).decode("utf-8", errors="ignore").strip()
             client.close()
             client.deleteLater()
-        on_activate()
+        if msg.startswith("OPEN:") and callable(on_open_file):
+            for path_line in msg[5:].splitlines():
+                if path_line.strip():
+                    on_open_file(path_line.strip())
+        else:
+            on_activate()
 
     server.newConnection.connect(_on_conn)
     server.listen(server_name)
@@ -161,11 +181,13 @@ def start_single_instance_server(on_activate, server_name: str = SINGLE_INSTANCE
 
 
 def main() -> int:
+    cli_paths = _extract_cli_image_paths(sys.argv)
     # Atomic OS-level single-instance guard before heavy Qt/PySide6 startup
     mutex_handle, already_running = acquire_single_instance_mutex()
     if already_running:
         try:
-            notify_existing_instance()
+            payload = ("OPEN:" + "\n".join(cli_paths)) if cli_paths else "SHOW"
+            notify_existing_instance(payload=payload)
         except Exception:
             pass
         return 0
@@ -176,7 +198,7 @@ def main() -> int:
         cleanup_clipboard_temp_files()
         os.environ.setdefault("QT_ENABLE_HIGHDPI_SCALING", "1")
 
-        from PySide6.QtCore import Qt
+        from PySide6.QtCore import Qt, QTimer
         from PySide6.QtWidgets import QApplication
 
         from snipex.ui.main_window import LauncherWindow, create_app_icon
@@ -194,8 +216,10 @@ def main() -> int:
         apply_app_tone(str(config.get("ui_tone", "clear_dark")))
 
         win = LauncherWindow(config)
-        server = start_single_instance_server(win.show_and_raise)
+        server = start_single_instance_server(win.show_and_raise, on_open_file=win.open_image_path)
         win.show()
+        if cli_paths:
+            QTimer.singleShot(0, lambda: [win.open_image_path(p) for p in cli_paths])
 
         exit_code = app.exec()
         server.close()
