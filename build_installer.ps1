@@ -51,4 +51,4 @@ if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
 
-Write-Host "Installer build completed: dist\Snipex-Setup-v$appVersion.exe"
+Write-Host "Installer build completed: dist\Snipex-Installer-v$appVersion.exe"

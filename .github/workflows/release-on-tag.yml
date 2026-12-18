@@ -80,8 +80,11 @@ jobs:
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
           $version = $tag -replace '^v', ''
+          if (Test-Path "dist/Snipex.exe") {
+            Copy-Item "dist/Snipex.exe" "dist/Snipex-Portable-v$version.exe" -Force
+          }
           $assets = @(
-            Get-Item "dist/Snipex-Setup-v$version.exe", "dist/Snipex.exe" -ErrorAction SilentlyContinue |
+            Get-Item "dist/Snipex-Installer-v$version.exe", "dist/Snipex-Portable-v$version.exe" -ErrorAction SilentlyContinue |
               ForEach-Object { $_.FullName }
           )
 

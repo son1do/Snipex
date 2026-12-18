@@ -160,7 +160,8 @@ jobs:
           $tag = "${{ steps.version.outputs.tag }}"
           $latestTag = "${{ steps.check.outputs.latest_tag }}"
           $repo = $env:GITHUB_REPOSITORY
-          $assets = @("dist/Snipex-Setup-v$version.exe", "dist/Snipex.exe")
+          Copy-Item "dist/Snipex.exe" "dist/Snipex-Portable-v$version.exe" -Force
+          $assets = @("dist/Snipex-Installer-v$version.exe", "dist/Snipex-Portable-v$version.exe")
 
           $range = if ([string]::IsNullOrWhiteSpace($latestTag)) { "HEAD~1" } else { "$latestTag..HEAD~1" }
           $rawCommits = @(git log --no-merges --first-parent --format="%H%x09%h%x09%an%x09%ae%x09%s" $range 2>$null)
