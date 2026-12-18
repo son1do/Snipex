@@ -296,10 +296,10 @@ def trim_video_ffmpeg(
         "-y",
         "-ss",
         f"{s0:.2f}",
-        "-to",
-        f"{s1:.2f}",
         "-i",
         str(src),
+        "-t",
+        f"{(s1 - s0):.2f}",
         "-c",
         "copy",
         "-movflags",
@@ -309,6 +309,7 @@ def trim_video_ffmpeg(
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     res = subprocess.run(cmd, capture_output=True, text=True, timeout=60, creationflags=flags)
     if res.returncode != 0 or not out_path.is_file():
+        out_path.unlink(missing_ok=True)
         detail = (res.stderr or "").strip()[:240]
         raise RuntimeError(f"動画トリミングに失敗しました: {detail or 'ffmpeg error'}")
     return out_path
@@ -413,6 +414,7 @@ def compress_video_to_target_mb(
         ]
         res = subprocess.run(cmd, capture_output=True, text=True, timeout=180, creationflags=flags)
         if res.returncode != 0 or not out_path.is_file():
+            out_path.unlink(missing_ok=True)
             detail = (res.stderr or "").strip()[:240]
             raise RuntimeError(f"動画のサイズ圧縮に失敗しました: {detail or 'ffmpeg error'}")
         if out_path.stat().st_size <= target_bytes:
