@@ -94,14 +94,26 @@ jobs:
           "tag=$newTag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
           Write-Host "Prepared release version: $newTag"
 
-      - name: Verify and build Snipex.exe
+      - name: Verify and build Snipex.exe & Installer
         if: steps.check.outputs.has_changes == 'true'
         env:
           QT_QPA_PLATFORM: offscreen
+        shell: pwsh
         run: |
+          $version = "${{ steps.version.outputs.version }}"
           python -m compileall -q snipex main.py tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pyinstaller --clean --noconfirm Snipex.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pyinstaller --clean --noconfirm snipex_onedir.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup 6 (ISCC.exe) not found on runner." }
+          & $iscc "/DMyAppVersion=$version" "installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Push release branch, tag, and open auto-merge PR
         if: steps.check.outputs.has_changes == 'true'
@@ -144,10 +156,11 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
+          $version = "${{ steps.version.outputs.version }}"
           $tag = "${{ steps.version.outputs.tag }}"
           $latestTag = "${{ steps.check.outputs.latest_tag }}"
           $repo = $env:GITHUB_REPOSITORY
-          $assets = @("dist/Snipex.exe")
+          $assets = @("dist/Snipex-Setup-v$version.exe", "dist/Snipex.exe")
 
           $range = if ([string]::IsNullOrWhiteSpace($latestTag)) { "HEAD~1" } else { "$latestTag..HEAD~1" }
           $rawCommits = @(git log --no-merges --first-parent --format="%H%x09%h%x09%an%x09%ae%x09%s" $range 2>$null)

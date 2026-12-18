@@ -52,24 +52,41 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Verify and build Snipex.exe
+      - name: Verify and build Snipex.exe & Installer
         env:
           QT_QPA_PLATFORM: offscreen
+        shell: pwsh
         run: |
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $version = $tag -replace '^v', ''
           python -m compileall -q snipex main.py tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pytest -v
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pyinstaller --clean --noconfirm Snipex.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          pyinstaller --clean --noconfirm snipex_onedir.spec
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+          if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup 6 (ISCC.exe) not found on runner." }
+          & $iscc "/DMyAppVersion=$version" "installer.iss"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Create or update GitHub Release with Snipex.exe
+      - name: Create or update GitHub Release with Installer & Portable exe
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: pwsh
         run: |
           $tag = "${{ steps.meta.outputs.tag }}"
-          $assets = @(Get-Item "dist/Snipex.exe" -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+          $version = $tag -replace '^v', ''
+          $assets = @(
+            Get-Item "dist/Snipex-Setup-v$version.exe", "dist/Snipex.exe" -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.FullName }
+          )
 
           if ($assets.Count -eq 0) {
-            throw "Expected release artifact dist/Snipex.exe was not found."
+            throw "Expected release artifacts were not found in dist/."
           }
 
           gh release view $tag *> $null

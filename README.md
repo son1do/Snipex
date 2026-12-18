@@ -90,7 +90,14 @@
 | QR コード即時デコード | `Ctrl+Shift+Q` |
 | インスタントリプレイ保存（直近 N 分） | `Ctrl+Shift+F10` |
 
-## 開発・テスト・`.exe` ビルド手順
+## ダウンロード・インストール
+
+GitHub の [Releases](https://github.com/son1do/Snipex/releases) から用途に合わせて 2 種類から選べます：
+
+- **インストーラー版 (`Snipex-Setup-vX.Y.Z.exe` / おすすめ)**: 展開済み (`--onedir`) のため起動が非常に高速。スタートメニュー登録・アンインストール対応・画像の右クリックメニュー **「Snipex で編集」** 追加（任意）・ログイン時自動起動（任意）に対応。
+- **ポータブル版 (`Snipex.exe`)**: インストール不要の単一実行ファイル。ダウンロードしてすぐ試したい場合や持ち運び向け。
+
+## 開発・テスト・ビルド手順
 
 ```powershell
 # 仮想環境と依存パッケージのセットアップ
@@ -103,9 +110,14 @@ python -m venv .venv
 # 単体テスト実行
 .\.venv\Scripts\python.exe -m pytest -v
 
-# 単一ファイル Snipex.exe のビルド
+# ポータブル版 (単一 Snipex.exe) のビルド
 .\build_exe.ps1
 # 出力先: dist\Snipex.exe
+
+# インストーラー版 (高速起動 --onedir + Inno Setup) のビルド
+# ※初回のみ Inno Setup 6 が必要: winget install JRSoftware.InnoSetup
+.\build_installer.ps1
+# 出力先: dist\Snipex-Setup-vX.Y.Z.exe
 ```
 
 ## 設定ファイル・環境変数
@@ -119,4 +131,4 @@ python -m venv .venv
 - **CI Auto-Fix (`ci-autofix.yml` / `scripts/ci_autofix.py`)**: `main` の CI 失敗時に Gemini が原因を解析して修正パッチを作成し、全検証通過後に `autofix` PR ＆レビュー依頼を自動作成。
 - **Dependabot (`.github/dependabot.yml` / `dependabot-auto-merge.yml`)**: 毎日 09:00 JST（3 日間クールダウン）で `pip` / `github-actions` の更新 PR を作成し、CI 通過済みの minor/patch 更新を自動マージ。
 - **セキュリティスキャン (`secret-scan.yml` / `codeql.yml` / `dependency-review.yml`)**: Gitleaks シークレット検出、CodeQL（Python / `security-extended`）、PR 時の `pip-audit` 依存脆弱性監査を実行。
-- **週次自動リリース＆タグ連動ビルド (`weekly-release.yml` / `release-on-tag.yml`)**: 毎週月曜 09:17 JST（前回タグ以降に変更がある場合のみ）に `snipex/__init__.py` のパッチバージョンを更新し、`Snipex.exe` をビルドして GitHub Release へ自動公開。手動 `v*` タグ push 時も自動で `Snipex.exe` をビルド・添付。
+- **週次自動リリース＆タグ連動ビルド (`weekly-release.yml` / `release-on-tag.yml`)**: 毎週月曜 09:17 JST（前回タグ以降に変更がある場合のみ）に `snipex/__init__.py` のパッチバージョンを更新し、**インストーラー版 (`Snipex-Setup-vX.Y.Z.exe`)** と **ポータブル版 (`Snipex.exe`)** の両方を自動ビルドして GitHub Release へ公開。手動 `v*` タグ push 時も自動で両方をビルド・添付。
