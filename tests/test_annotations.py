@@ -733,6 +733,13 @@ def test_clone_stamp_and_local_retouch_brushes():
     cloned = apply_clone_stroke(img, [(90, 40)], src_point=(25, 40), radius=14, strength=1.0)
     assert cloned.getpixel((90, 40))[0] > 170
 
+    # Clone on RGBA image copies alpha channel onto transparent pixels as well
+    rgba = Image.new("RGBA", (120, 80), (0, 0, 0, 0))
+    ImageDraw.Draw(rgba).rectangle((0, 0, 50, 80), fill=(240, 60, 60, 255))
+    cloned_rgba = apply_clone_stroke(rgba, [(90, 40)], src_point=(25, 40), radius=14, strength=1.0)
+    assert cloned_rgba.mode == "RGBA"
+    assert cloned_rgba.getpixel((90, 40))[3] > 200 and cloned_rgba.getpixel((90, 40))[0] > 170
+
     # Dodge brightens, burn darkens, sponge_up saturates, local_blur & local_sharpen run cleanly
     mid = Image.new("RGB", (100, 80), (110, 120, 140))
     dodged = apply_local_brush_stroke(mid, [(50, 40)], "dodge", radius=16, strength=0.8)

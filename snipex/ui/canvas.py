@@ -544,18 +544,31 @@ class _ImageCanvas(QWidget):
             bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             if self.editor.active_tool == "color_pop_pick":
                 src_raw = self.editor.doc.active_base_image
-                if abs(self.editor.doc.state.free_angle) >= 0.05:
-                    from ..image_effects import apply_free_rotate
+                ang = float(self.editor.doc.state.free_angle)
+                mode = str(self.editor.doc.state.free_angle_mode)
+                if abs(ang) >= 0.05:
+                    cache_key = (id(src_raw), round(ang, 2), mode)
+                    cached = getattr(self, "_color_pop_rot_cache", None)
+                    if cached is not None and cached[0] == cache_key:
+                        src = cached[1]
+                    else:
+                        from ..image_effects import apply_free_rotate
 
-                    src_raw = apply_free_rotate(src_raw, self.editor.doc.state.free_angle)
-                src = src_raw.convert("RGB")
+                        src = apply_free_rotate(src_raw, ang, mode=mode)
+                        self._color_pop_rot_cache = (cache_key, src)
+                else:
+                    src = src_raw
             elif self.editor.active_tool == "color_key":
-                src = self.editor.doc.active_base_image.convert("RGB")
+                src = self.editor.doc.active_base_image
             else:
-                src = self.editor.doc.enhanced_base_image.convert("RGB")
+                src = self.editor.doc.enhanced_base_image
             sx = max(0, min(src.width - 1, bx))
             sy = max(0, min(src.height - 1, by))
-            r, g, b = src.getpixel((sx, sy))
+            px_val = src.getpixel((sx, sy))
+            if isinstance(px_val, int):
+                r = g = b = px_val
+            else:
+                r, g, b = int(px_val[0]), int(px_val[1]), int(px_val[2])
             hx = f"#{r:02X}{g:02X}{b:02X}"
             px_c, py_c = self._hover_pos.x(), self._hover_pos.y()
             bx_c = min(max(8, px_c + 16), max(8, self.width() - 96))

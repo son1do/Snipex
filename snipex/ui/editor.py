@@ -1319,10 +1319,12 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
 
     def pick_wb_gray_at(self, pos: tuple[int, int]) -> None:
         src = self.doc.active_base_image.convert("RGB")
-        x0 = max(0, pos[0] - 2)
-        y0 = max(0, pos[1] - 2)
-        x1 = min(src.width, pos[0] + 3)
-        y1 = min(src.height, pos[1] + 3)
+        cx = max(0, min(src.width - 1, int(pos[0])))
+        cy = max(0, min(src.height - 1, int(pos[1])))
+        x0 = max(0, cx - 2)
+        y0 = max(0, cy - 2)
+        x1 = min(src.width, cx + 3)
+        y1 = min(src.height, cy + 3)
         patch = src.crop((x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)))
         import numpy as np
 
@@ -1418,7 +1420,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
 
         img = self.doc.active_base_image
         if abs(self.doc.state.free_angle) >= 0.05:
-            img = apply_free_rotate(img, self.doc.state.free_angle)
+            img = apply_free_rotate(img, self.doc.state.free_angle, mode=self.doc.state.free_angle_mode)
         rgb_img = img.convert("RGB")
         x = max(0, min(rgb_img.width - 1, pos[0]))
         y = max(0, min(rgb_img.height - 1, pos[1]))

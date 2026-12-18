@@ -457,6 +457,13 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     rdlg.close()
     rdlg.deleteLater()
 
+    # Out-of-bounds pick_wb_gray_at clamps safely instead of sampling black pixels
+    ed.pick_wb_gray_at((9999, 9999))
+    # Color pop pick respects free_angle_mode='fit' without crashing
+    ed.doc.set_photo_grading(free_angle=25.0, free_angle_mode="fit")
+    ed.pick_color_pop_at((120, 80))
+    assert ed.doc.state.color_pop_enabled is True
+
     # Left & right inspector tabs fit within viewport width without horizontal overflow (#31)
     from PySide6.QtWidgets import QScrollArea
     for sc in ed.findChildren(QScrollArea):

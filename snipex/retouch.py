@@ -44,8 +44,7 @@ def apply_clone_stroke(
         return img.copy()
 
     has_alpha = img.mode == "RGBA"
-    alpha_band = img.getchannel("A") if has_alpha else None
-    arr = np.asarray(img.convert("RGB"), dtype=np.float32)
+    arr = np.asarray(img.convert("RGBA") if has_alpha else img.convert("RGB"), dtype=np.float32)
     h, w = arr.shape[:2]
 
     dx = int(src_point[0]) - int(points[0][0])
@@ -57,11 +56,7 @@ def apply_clone_stroke(
 
     mask = _build_soft_stroke_mask(w, h, points, radius=radius, hardness=0.45) * max(0.05, min(1.0, float(strength)))
     blended = arr * (1.0 - mask[..., None]) + shifted * mask[..., None]
-    out = Image.fromarray(np.clip(blended, 0, 255).astype(np.uint8), mode="RGB")
-    if has_alpha and alpha_band is not None:
-        out = out.convert("RGBA")
-        out.putalpha(alpha_band)
-    return out
+    return Image.fromarray(np.clip(blended, 0, 255).astype(np.uint8), mode="RGBA" if has_alpha else "RGB")
 
 
 def apply_local_brush_stroke(
