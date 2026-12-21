@@ -131,4 +131,4 @@ python -m venv .venv
 - **CI Auto-Fix (`ci-autofix.yml` / `scripts/ci_autofix.py`)**: `main` の CI 失敗時に Gemini が原因を解析して修正パッチを作成し、全検証通過後に `autofix` PR ＆レビュー依頼を自動作成。
 - **Dependabot (`.github/dependabot.yml` / `dependabot-auto-merge.yml`)**: 毎日 09:00 JST（3 日間クールダウン）で `pip` / `github-actions` の更新 PR を作成し、CI 通過済みの minor/patch 更新を自動マージ。
 - **セキュリティスキャン (`secret-scan.yml` / `codeql.yml` / `dependency-review.yml`)**: Gitleaks シークレット検出、CodeQL（Python / `security-extended`）、PR 時の `pip-audit` 依存脆弱性監査を実行。
-- **週次自動リリース＆タグ連動ビルド (`weekly-release.yml` / `release-on-tag.yml`)**: 毎週月曜 09:17 JST（前回タグ以降に変更がある場合のみ）に `snipex/__init__.py` のパッチバージョンを更新し、**インストーラー版 (`Snipex-Installer-vX.Y.Z.exe`)** と **ポータブル版 (`Snipex-Portable-vX.Y.Z.exe`)** の両方を自動ビルドして GitHub Release へ公開。手動 `v*` タグ push 時も自動で両方をビルド・添付。
+- **週次自動リリース＆タグ連動ビルド (`weekly-release.yml` / `release-on-tag.yml`)**: 毎週月曜 12:37 JST（予備 18:37 JST・前回タグ以降に変更がある場合のみ）に `snipex/__init__.py` のパッチバージョンを更新し、**インストーラー版 (`Snipex-Installer-vX.Y.Z.exe`)** と **ポータブル版 (`Snipex-Portable-vX.Y.Z.exe`)** の両方を自動ビルドして GitHub Release へ公開。手動 `v*` タグ push 時も自動で両方をビルド・添付。

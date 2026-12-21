@@ -2,8 +2,10 @@ name: Weekly Release
 
 on:
   schedule:
-    # Every Monday at 09:17 JST (00:17 UTC) — offset from 00:00 UTC peak
-    - cron: '17 0 * * 1'
+    # Every Monday at 12:37 JST (03:37 UTC) — avoids Monday 00:xx UTC scheduler drops
+    - cron: '37 3 * * 1'
+    # Fallback slot: Monday at 18:37 JST (09:37 UTC) — skipped automatically if tag already created
+    - cron: '37 9 * * 1'
   workflow_dispatch:
     inputs:
       force:
