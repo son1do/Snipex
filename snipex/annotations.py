@@ -15,6 +15,7 @@ from .annotation_renderers import (
     draw_callout_pil,
     draw_dashed_ellipse_pil,
     draw_dashed_rect_pil,
+    draw_deco_stamp_pil,
     draw_freehand_pil,
     draw_image_stamp_pil,
     draw_logo_watermark_pil,
@@ -35,6 +36,8 @@ from .image_effects import (
     apply_levels_adjustment,
     apply_photo_adjustments,
     apply_shape_cutout,
+    apply_soft_glamour,
+    apply_sparkle_overlay,
     apply_spotlight,
     apply_sticker_outline,
     compute_beautify_layout,
@@ -70,6 +73,10 @@ class AnnotationItem:
     outline: bool = True
     outline_color: str = ""  # custom outline color hex (e.g. "#FF5CA8") for outlined pen & text
     outline_width: int = 3  # outline thickness in px (1..8)
+    pen_style: str = "normal"  # "normal"|"double_outline"|"neon"|"rainbow"|"sparkle"|"pearl"
+    font_path: str = ""  # custom font file path (#6)
+    double_outline: bool = False  # 3-layer puffy text outline (#7)
+    deco_kind: str = ""  # "heart"|"sparkle"|"ribbon"|"crown"|"wing"|"cat_ears"|"bang"|"star" (#8)
     intensity: int = 12  # block_size for mosaic / radius for blur
     brush_mode: str = "mosaic"  # "mosaic" | "blur" | "black" (for mosaic_brush)
     tail_dir: str = "bl"  # "bl" | "br" | "tl" | "tr" (for callout)
@@ -95,7 +102,7 @@ class AnnotationItem:
                 max(12, max(ys) - min(ys) + pad * 2),
             )
         if self.kind == "text":
-            return measure_text_bounds(self.x0, self.y0, self.text, self.font_size, self.bold)
+            return measure_text_bounds(self.x0, self.y0, self.text, self.font_size, self.bold, font_path=self.font_path)
         lx0, ly0 = min(self.x0, self.x1), min(self.y0, self.y1)
         lx1, ly1 = max(self.x0, self.x1), max(self.y0, self.y1)
         return Rect(lx0, ly0, max(6, lx1 - lx0), max(6, ly1 - ly0))
@@ -245,6 +252,9 @@ class _DocState:
     dehaze: float = 0.0  # -1.0 .. 1.0
     bloom: float = 0.0  # 0.0 .. 1.0
     denoise: float = 0.0  # 0.0 .. 1.0 (#6)
+    soft_glamour: float = 0.0  # 0.0 .. 1.0 Purikura soft skin + glow (#13)
+    deco_overlay_mode: str = "none"  # "none"|"sparkle"|"heart_bokeh"|"pastel_dream" (#12)
+    deco_overlay_strength: float = 0.55  # 0.0 .. 1.0 (#12)
     hsl_adjustments: dict[str, tuple[float, float, float]] = field(default_factory=dict)  # band -> (h,s,l) (#1)
     vignette: float = 0.0  # 0.0 .. 1.0
     grain: float = 0.0  # 0.0 .. 1.0
@@ -413,7 +423,7 @@ class AnnotationDocument:
 
         for r, g, b, tol in self.state.color_keys:
             img = apply_color_key_transparency(img, (r, g, b), tolerance=tol)
-        if self.state.cutout_shape in ("circle", "rounded"):
+        if self.state.cutout_shape in ("circle", "rounded", "heart", "star", "scallop"):
             img = apply_shape_cutout(img, shape=self.state.cutout_shape, radius=self.state.cutout_radius)
 
         if img.mode == "RGBA" and self.state.sticker_enabled:
@@ -474,6 +484,9 @@ class AnnotationDocument:
                     for k, v in (self._effective("hsl_adjustments") or {}).items()
                 )
             ),
+            round(float(self._effective("soft_glamour")), 3),
+            str(self._effective("deco_overlay_mode")),
+            round(float(self._effective("deco_overlay_strength")), 3),
         )
         if self._enh_cache is not None and self._enh_cache[0] == enh_key:
             return self._enh_cache[1]
@@ -483,6 +496,8 @@ class AnnotationDocument:
             out = apply_free_rotate(out, enh_key[16], mode=enh_key[24])
         if enh_key[25] > 0.005:
             out = apply_denoise(out, strength=enh_key[25])
+        if enh_key[27] > 0.005:
+            out = apply_soft_glamour(out, amount=enh_key[27])
         out = apply_levels_adjustment(
             out,
             black_point=enh_key[17],
@@ -517,6 +532,8 @@ class AnnotationDocument:
         if enh_key[26]:
             hsl_dict = {k: (h, s, l) for k, h, s, l in enh_key[26]}
             out = apply_hsl_adjustments(out, hsl_dict)
+        if enh_key[28] != "none" and enh_key[29] > 0.01:
+            out = apply_sparkle_overlay(out, mode=enh_key[28], strength=enh_key[29])
         self._enh_cache = (enh_key, out)
         return out
 
@@ -639,6 +656,9 @@ class AnnotationDocument:
         shadow: bool | None = None,
         outline_color: str | None = None,
         outline_width: int | None = None,
+        pen_style: str | None = None,
+        font_path: str | None = None,
+        double_outline: bool | None = None,
     ) -> bool:
         if not (0 <= index < len(self.items)) or self.items[index].locked:
             return False
@@ -689,6 +709,15 @@ class AnnotationDocument:
             if ow != cur.outline_width:
                 it.outline_width = ow
                 changed = True
+        if pen_style is not None and str(pen_style) != cur.pen_style:
+            it.pen_style = str(pen_style)
+            changed = True
+        if font_path is not None and str(font_path) != cur.font_path:
+            it.font_path = str(font_path)
+            changed = True
+        if double_outline is not None and bool(double_outline) != cur.double_outline:
+            it.double_outline = bool(double_outline)
+            changed = True
         if changed:
             self._push_state(nxt, "スタイル変更")
         return changed
@@ -1122,6 +1151,9 @@ class AnnotationDocument:
         dehaze: float | None = None,
         bloom: float | None = None,
         denoise: float | None = None,
+        soft_glamour: float | None = None,
+        deco_overlay_mode: str | None = None,
+        deco_overlay_strength: float | None = None,
         vignette: float | None = None,
         grain: float | None = None,
         fade: float | None = None,
@@ -1194,6 +1226,21 @@ class AnnotationDocument:
             if abs(nxt.denoise - v) >= 1e-3:
                 nxt.denoise = v
                 changed = True
+        if soft_glamour is not None:
+            v = round(max(0.0, min(1.0, float(soft_glamour))), 2)
+            if abs(nxt.soft_glamour - v) >= 1e-3:
+                nxt.soft_glamour = v
+                changed = True
+        if deco_overlay_mode is not None:
+            m = str(deco_overlay_mode) if str(deco_overlay_mode) in ("none", "sparkle", "heart_bokeh", "pastel_dream") else "none"
+            if nxt.deco_overlay_mode != m:
+                nxt.deco_overlay_mode = m
+                changed = True
+        if deco_overlay_strength is not None:
+            v = round(max(0.0, min(1.0, float(deco_overlay_strength))), 2)
+            if abs(nxt.deco_overlay_strength - v) >= 1e-3:
+                nxt.deco_overlay_strength = v
+                changed = True
         if color_pop_enabled is not None and nxt.color_pop_enabled != bool(color_pop_enabled):
             nxt.color_pop_enabled = bool(color_pop_enabled)
             changed = True
@@ -1241,14 +1288,21 @@ class AnnotationDocument:
         self._push_state(nxt, f"背景透過 (#{rgb[0]:02X}{rgb[1]:02X}{rgb[2]:02X})")
 
     def set_shape_cutout(self, shape: str, radius: int = 40) -> bool:
-        s = shape if shape in ("none", "circle", "rounded") else "none"
+        s = shape if shape in ("none", "circle", "rounded", "heart", "star", "scallop") else "none"
         r = max(4, min(300, int(radius)))
         if self.state.cutout_shape == s and self.state.cutout_radius == r:
             return False
         nxt = self._clone_state()
         nxt.cutout_shape = s
         nxt.cutout_radius = r
-        lbl = {"circle": "円形切り抜き", "rounded": "角丸切り抜き", "none": "切り抜き解除"}[s]
+        lbl = {
+            "circle": "円形切り抜き",
+            "rounded": "角丸切り抜き",
+            "heart": "ハート型切り抜き",
+            "star": "星型切り抜き",
+            "scallop": "波型切り抜き",
+            "none": "切り抜き解除",
+        }[s]
         self._push_state(nxt, lbl)
         return True
 
@@ -1274,6 +1328,8 @@ class AnnotationDocument:
             and s.dehaze == 0.0
             and s.bloom == 0.0
             and s.denoise == 0.0
+            and s.soft_glamour == 0.0
+            and s.deco_overlay_mode == "none"
             and not s.hsl_adjustments
             and s.color_pop_enabled is False
             and s.free_angle == 0.0
@@ -1308,6 +1364,9 @@ class AnnotationDocument:
         nxt.dehaze = 0.0
         nxt.bloom = 0.0
         nxt.denoise = 0.0
+        nxt.soft_glamour = 0.0
+        nxt.deco_overlay_mode = "none"
+        nxt.deco_overlay_strength = 0.55
         nxt.hsl_adjustments = {}
         nxt.color_pop_enabled = False
         nxt.free_angle = 0.0
@@ -1346,6 +1405,10 @@ class AnnotationDocument:
         nxt.dehaze = float(preset.get("dehaze", 0.0))
         nxt.bloom = float(preset.get("bloom", 0.0))
         nxt.denoise = float(preset.get("denoise", 0.0))
+        nxt.soft_glamour = float(preset.get("soft_glamour", 0.0))
+        ov_m = str(preset.get("deco_overlay_mode", "none"))
+        nxt.deco_overlay_mode = ov_m if ov_m in ("none", "sparkle", "heart_bokeh", "pastel_dream") else "none"
+        nxt.deco_overlay_strength = float(preset.get("deco_overlay_strength", 0.55))
         raw_hsl = preset.get("hsl_adjustments") or {}
         nxt.hsl_adjustments = {
             str(k): (float(v[0]), float(v[1]), float(v[2]))
@@ -1389,6 +1452,9 @@ class AnnotationDocument:
             "dehaze": s.dehaze,
             "bloom": s.bloom,
             "denoise": s.denoise,
+            "soft_glamour": s.soft_glamour,
+            "deco_overlay_mode": s.deco_overlay_mode,
+            "deco_overlay_strength": s.deco_overlay_strength,
             "hsl_adjustments": {k: list(v) for k, v in s.hsl_adjustments.items()},
             "color_pop_enabled": s.color_pop_enabled,
             "color_pop_color": s.color_pop_color,
@@ -1439,6 +1505,16 @@ class AnnotationDocument:
         rgb = hex_to_rgb(item.color)
         if item.kind == "image_stamp" and item.stamp_bytes:
             return draw_image_stamp_pil(canvas, item.bounds(), item.stamp_bytes)
+        if item.kind == "deco_stamp" and item.deco_kind:
+            oc = hex_to_rgb(item.outline_color) if item.outline_color else (255, 92, 168)
+            return draw_deco_stamp_pil(
+                canvas,
+                item.bounds(),
+                item.deco_kind,
+                rgb,
+                outline_color=oc,
+                outline_width=item.outline_width,
+            )
         if item.kind == "pen" and item.points:
             oc = hex_to_rgb(item.outline_color) if item.outline_color else None
             return draw_freehand_pil(
@@ -1449,6 +1525,7 @@ class AnnotationDocument:
                 translucent=False,
                 outline_color=oc,
                 outline_width=item.outline_width,
+                pen_style=item.pen_style,
             )
         if item.kind == "arrow":
             return draw_arrow_pil(
@@ -1491,7 +1568,7 @@ class AnnotationDocument:
             draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
             if item.text.strip():
                 oc = hex_to_rgb(item.outline_color) if item.outline_color else None
-                ow = item.outline_width if item.outline_color else None
+                ow = item.outline_width if (item.outline_color or item.double_outline) else None
                 return draw_plain_text_pil(
                     canvas,
                     (b.x, max(2, b.y - item.font_size - 8)),
@@ -1502,11 +1579,13 @@ class AnnotationDocument:
                     outline=item.outline,
                     outline_color=oc,
                     outline_width=ow,
+                    font_path=item.font_path,
+                    double_outline=item.double_outline,
                 )
             return canvas
         if item.kind == "text" and item.text.strip():
             oc = hex_to_rgb(item.outline_color) if item.outline_color else None
-            ow = item.outline_width if item.outline_color else None
+            ow = item.outline_width if (item.outline_color or item.double_outline) else None
             return draw_plain_text_pil(
                 canvas,
                 (item.x0, item.y0),
@@ -1517,6 +1596,8 @@ class AnnotationDocument:
                 outline=item.outline,
                 outline_color=oc,
                 outline_width=ow,
+                font_path=item.font_path,
+                double_outline=item.double_outline,
             )
         return canvas
 
@@ -1549,7 +1630,7 @@ class AnnotationDocument:
                 out = draw_freehand_pil(out, item.points, hex_to_rgb(item.color), item.width, translucent=True)
 
         # 4. Vector drawings & image stamps (with optional opacity #5 and drop shadow #6)
-        vector_kinds = ("image_stamp", "pen", "arrow", "rect", "ellipse", "callout", "rect_text", "text")
+        vector_kinds = ("image_stamp", "deco_stamp", "pen", "arrow", "rect", "ellipse", "callout", "rect_text", "text")
         for item in visible_items:
             if item.kind not in vector_kinds:
                 continue

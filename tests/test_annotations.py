@@ -849,3 +849,84 @@ def test_outlined_pen_and_custom_color_outlined_text():
     assert doc.items[pen_idx].outline_color == "#38BDF8" and doc.items[pen_idx].outline_width == 3
     assert doc.resize_base_image(520, 280) is True
     assert doc.items[txt_idx].outline_width == 6
+
+
+def test_gal_deco_pens_stamps_cutouts_and_glamour_effects():
+    from snipex.annotation_renderers import DECO_STAMP_TYPES, PEN_STYLE_OPTIONS, list_available_cute_fonts
+
+    assert len(list_available_cute_fonts()) >= 1
+    base = Image.new("RGB", (240, 180), (24, 28, 42))
+    base_arr = np.asarray(base)
+
+    # All deco pen styles render visibly
+    for pstyle, _lbl in PEN_STYLE_OPTIONS:
+        doc = AnnotationDocument(base)
+        doc.add_item(
+            AnnotationItem(
+                kind="pen",
+                x0=20,
+                y0=40,
+                x1=210,
+                y1=120,
+                color="#FFFFFF",
+                width=5,
+                outline_color="#FF5CA8",
+                outline_width=3,
+                pen_style=pstyle,
+                points=[(20, 40), (110, 90), (210, 120)],
+            )
+        )
+        out = doc.render()
+        assert not np.array_equal(np.asarray(out), base_arr), f"pen_style={pstyle} produced no change"
+
+    # Double-outline puffy text + all 8 vector deco stamps
+    doc_s = AnnotationDocument(base)
+    doc_s.add_item(
+        AnnotationItem(
+            kind="text",
+            x0=20,
+            y0=15,
+            x1=20,
+            y1=15,
+            color="#FFFFFF",
+            font_size=26,
+            text="ギャル盛り!",
+            outline=True,
+            outline_color="#FF5CA8",
+            outline_width=3,
+            double_outline=True,
+        )
+    )
+    for idx, (dkind, _dlbl) in enumerate(DECO_STAMP_TYPES):
+        cx = 20 + (idx % 4) * 50
+        cy = 60 + (idx // 4) * 55
+        doc_s.add_item(
+            AnnotationItem(
+                kind="deco_stamp",
+                x0=cx,
+                y0=cy,
+                x1=cx + 42,
+                y1=cy + 42,
+                color="#FFFFFF",
+                outline_color="#FF5CA8",
+                outline_width=3,
+                deco_kind=dkind,
+            )
+        )
+    assert not np.array_equal(np.asarray(doc_s.render()), base_arr)
+
+    # Heart / star / scallop cutouts produce RGBA transparent corners
+    for shape in ("heart", "star", "scallop"):
+        doc_c = AnnotationDocument(base)
+        assert doc_c.set_shape_cutout(shape) is True
+        cut = doc_c.render()
+        assert cut.mode == "RGBA"
+        assert cut.getpixel((0, 0))[3] == 0
+        assert cut.getpixel((cut.width // 2, cut.height // 2))[3] == 255
+
+    # Soft glamour + sparkle/heart_bokeh/pastel_dream overlay + reset_style
+    doc_g = AnnotationDocument(base)
+    assert doc_g.set_photo_grading(soft_glamour=0.65, deco_overlay_mode="pastel_dream", deco_overlay_strength=0.7) is True
+    assert not np.array_equal(np.asarray(doc_g.render()), base_arr)
+    assert doc_g.reset_style() is True
+    assert np.array_equal(np.asarray(doc_g.render()), base_arr)

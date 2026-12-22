@@ -473,17 +473,49 @@ def apply_shape_cutout(
     shape: str = "circle",
     radius: int = 40,
 ) -> Image.Image:
-    """Cut out image into a transparent PNG circle (centered square) or rounded rectangle."""
+    """Cut out image into a transparent PNG circle, rounded rect, heart, star, or scallop (#11)."""
     rgba = img.convert("RGBA")
     w, h = rgba.size
-    if shape == "circle":
+    if shape in ("circle", "heart", "star", "scallop"):
         side = min(w, h)
         x0 = (w - side) // 2
         y0 = (h - side) // 2
         rgba = rgba.crop((x0, y0, x0 + side, y0 + side))
         w, h = side, side
-        mask = Image.new("L", (w * 2, h * 2), 0)
-        ImageDraw.Draw(mask).ellipse((0, 0, w * 2 - 1, h * 2 - 1), fill=255)
+        sw, sh = w * 2, h * 2
+        mask = Image.new("L", (sw, sh), 0)
+        md = ImageDraw.Draw(mask)
+        cx, cy = sw / 2.0, sh / 2.0
+        if shape == "circle":
+            md.ellipse((0, 0, sw - 1, sh - 1), fill=255)
+        elif shape == "heart":
+            pts = []
+            scale = (sw * 0.46) / 16.0
+            for i in range(64):
+                th = (2.0 * math.pi * i) / 64
+                hx = 16.0 * (math.sin(th) ** 3)
+                hy = -(13.0 * math.cos(th) - 5.0 * math.cos(2 * th) - 2.0 * math.cos(3 * th) - math.cos(4 * th))
+                pts.append((cx + hx * scale, cy + hy * scale + sw * 0.04))
+            md.polygon(pts, fill=255)
+        elif shape == "star":
+            pts = []
+            r_out = sw * 0.48
+            r_in = sw * 0.22
+            for i in range(10):
+                ang = i * (math.pi / 5.0) - math.pi / 2.0
+                r = r_out if i % 2 == 0 else r_in
+                pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+            md.polygon(pts, fill=255)
+        else:  # "scallop" (fluffy cloud / flower wave border)
+            petals = 12
+            r_base = sw * 0.37
+            r_bump = sw * 0.115
+            md.ellipse((cx - r_base, cy - r_base, cx + r_base, cy + r_base), fill=255)
+            for i in range(petals):
+                ang = (2.0 * math.pi * i) / petals
+                px = cx + math.cos(ang) * r_base
+                py = cy + math.sin(ang) * r_base
+                md.ellipse((px - r_bump, py - r_bump, px + r_bump, py + r_bump), fill=255)
         mask = mask.resize((w, h), Image.Resampling.LANCZOS)
     else:
         r = max(4, min(min(w, h) // 2, int(radius)))
@@ -740,3 +772,130 @@ def apply_perspective_correction(
         borderMode=cv2.BORDER_REPLICATE,
     )
     return Image.fromarray(warped, mode="RGBA" if has_alpha else "RGB")
+
+
+def apply_soft_glamour(img: Image.Image, amount: float = 0.0) -> Image.Image:
+    """Apply Purikura-style soft skin smoothing + dreamy high-key pink glow (#13)."""
+    amt = max(0.0, min(1.0, float(amount)))
+    if amt <= 0.005:
+        return img
+    import cv2
+
+    has_alpha = img.mode == "RGBA"
+    alpha_band = img.getchannel("A") if has_alpha else None
+    rgb = np.asarray(img.convert("RGB"), dtype=np.uint8)
+    bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
+    # Edge-preserving bilateral smooth for skin/avatar softness
+    d = 7 if amt < 0.55 else 9
+    sigma = 24.0 + 52.0 * amt
+    smooth = cv2.bilateralFilter(bgr, d=d, sigmaColor=sigma, sigmaSpace=sigma * 0.7)
+    smooth_rgb = cv2.cvtColor(smooth, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+    orig_f = rgb.astype(np.float32) / 255.0
+
+    # Dreamy soft-focus screen glow
+    glow = cv2.GaussianBlur(smooth_rgb, (0, 0), sigmaX=max(2.0, 9.0 * amt), sigmaY=max(2.0, 9.0 * amt))
+    screened = 1.0 - (1.0 - smooth_rgb) * (1.0 - glow * (0.28 * amt))
+
+    # Subtle rosy high-key lift
+    screened[..., 0] = np.clip(screened[..., 0] + 0.035 * amt, 0.0, 1.0)
+    screened[..., 1] = np.clip(screened[..., 1] + 0.015 * amt, 0.0, 1.0)
+    screened[..., 2] = np.clip(screened[..., 2] + 0.025 * amt, 0.0, 1.0)
+
+    blended = orig_f * (1.0 - 0.85 * amt) + screened * (0.85 * amt)
+    out = Image.fromarray((np.clip(blended, 0.0, 1.0) * 255.0).astype(np.uint8), mode="RGB")
+    if has_alpha and alpha_band is not None:
+        out = out.convert("RGBA")
+        out.putalpha(alpha_band)
+    return out
+
+
+def apply_sparkle_overlay(
+    img: Image.Image,
+    mode: str = "none",
+    strength: float = 0.55,
+) -> Image.Image:
+    """Overlay deterministic dreamy sparkles and/or pastel heart bokeh onto `img` (#12)."""
+    if mode not in ("sparkle", "heart_bokeh", "pastel_dream"):
+        return img
+    st = max(0.0, min(1.0, float(strength)))
+    if st <= 0.01:
+        return img
+
+    has_alpha = img.mode == "RGBA"
+    base = img.convert("RGBA")
+    w, h = base.size
+    m = min(w, h)
+    rng = np.random.default_rng(20261222)
+    layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer, "RGBA")
+
+    palette = [
+        (255, 255, 255),
+        (255, 182, 222),
+        (216, 180, 254),
+        (165, 243, 252),
+        (254, 240, 138),
+    ]
+
+    if mode in ("heart_bokeh", "pastel_dream"):
+        n_hearts = 14 if mode == "heart_bokeh" else 9
+        bokeh_layer = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+        bd = ImageDraw.Draw(bokeh_layer, "RGBA")
+        for i in range(n_hearts):
+            # Bias gently toward outer frame/corners so center subject stays clear
+            edge_pick = i % 4
+            if edge_pick == 0:
+                cx = float(rng.uniform(0.04, 0.30) * w)
+                cy = float(rng.uniform(0.05, 0.95) * h)
+            elif edge_pick == 1:
+                cx = float(rng.uniform(0.70, 0.96) * w)
+                cy = float(rng.uniform(0.05, 0.95) * h)
+            elif edge_pick == 2:
+                cx = float(rng.uniform(0.10, 0.90) * w)
+                cy = float(rng.uniform(0.04, 0.26) * h)
+            else:
+                cx = float(rng.uniform(0.10, 0.90) * w)
+                cy = float(rng.uniform(0.74, 0.96) * h)
+            sz = float(rng.uniform(0.025, 0.065) * m)
+            col = palette[1 + (i % 3)]
+            alpha = int(round((55 + rng.uniform(0, 70)) * st))
+            pts = []
+            sc = sz / 16.0
+            for k in range(28):
+                th = (2.0 * math.pi * k) / 28
+                hx = 16.0 * (math.sin(th) ** 3)
+                hy = -(13.0 * math.cos(th) - 5.0 * math.cos(2 * th) - 2.0 * math.cos(3 * th) - math.cos(4 * th))
+                pts.append((cx + hx * sc, cy + hy * sc))
+            bd.polygon(pts, fill=(*col, alpha))
+        bokeh_layer = bokeh_layer.filter(ImageFilter.GaussianBlur(radius=max(1.5, m * 0.008)))
+        layer.alpha_composite(bokeh_layer)
+
+    if mode in ("sparkle", "pastel_dream"):
+        n_stars = 26 if mode == "sparkle" else 18
+        for i in range(n_stars):
+            cx = float(rng.uniform(0.04, 0.96) * w)
+            cy = float(rng.uniform(0.04, 0.96) * h)
+            r_out = float(rng.uniform(0.012, 0.036) * m)
+            r_in = r_out * 0.26
+            col = palette[i % len(palette)]
+            alpha = int(round((130 + rng.uniform(0, 110)) * st))
+            # Soft halo behind sparkle
+            hr = r_out * 0.72
+            draw.ellipse((cx - hr, cy - hr, cx + hr, cy + hr), fill=(*col, max(10, alpha // 4)))
+            pts = []
+            for k in range(8):
+                ang = k * (math.pi / 4.0) - math.pi / 2.0
+                r = r_out if k % 2 == 0 else r_in
+                pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+            draw.polygon(pts, fill=(*col, min(255, alpha)))
+            # Tiny floating light dot nearby
+            dr = max(1.5, r_out * 0.16)
+            dx = cx + r_out * 1.15
+            dy = cy - r_out * 0.75
+            draw.ellipse((dx - dr, dy - dr, dx + dr, dy + dr), fill=(255, 255, 255, min(255, alpha)))
+
+    merged = Image.alpha_composite(base, layer)
+    if has_alpha:
+        merged.putalpha(base.getchannel("A"))
+        return merged
+    return merged.convert("RGB")
