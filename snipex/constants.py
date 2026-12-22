@@ -39,6 +39,7 @@ TOOL_LABELS: dict[str, str] = {
     "pen": "ペン",
     "highlighter": "蛍光ペン",
     "text": "テキスト",
+    "deco_stamp": "デコスタンプ",
     "mosaic": "モザイク",
     "mosaic_brush": "塗モザイク",
     "blur": "ぼかし",

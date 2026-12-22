@@ -11,9 +11,71 @@ from .privacy_redact import apply_redaction
 from .win32_utils import Rect
 
 _MEASURE_DRAW = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+_CUTE_FONTS_CACHE: list[tuple[str, str]] | None = None
+
+DECO_STAMP_TYPES: tuple[tuple[str, str], ...] = (
+    ("heart", "♡ ハート"),
+    ("sparkle", "✦ キラキラ"),
+    ("ribbon", "🎀 リボン"),
+    ("crown", "👑 王冠"),
+    ("wing", "🪽 羽"),
+    ("cat_ears", "🐱 ねこ耳"),
+    ("bang", "‼ びっくり"),
+    ("star", "★ 星"),
+)
+
+PEN_STYLE_OPTIONS: tuple[tuple[str, str], ...] = (
+    ("normal", "ペン: 通常 / フチ"),
+    ("double_outline", "ペン: 2重フチ(ぷっくり)"),
+    ("neon", "ペン: ネオン発光"),
+    ("rainbow", "ペン: パステル虹"),
+    ("sparkle", "ペン: キラキラ散布"),
+    ("pearl", "ペン: パールチェーン"),
+)
 
 
-def load_pil_font(size: int, bold: bool = True) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+def list_available_cute_fonts() -> list[tuple[str, str]]:
+    """Return available (label, path) font choices installed on Windows for text tool (#6)."""
+    global _CUTE_FONTS_CACHE
+    if _CUTE_FONTS_CACHE is not None:
+        return list(_CUTE_FONTS_CACHE)
+    fonts_dir = Path("C:/Windows/Fonts")
+    known: list[tuple[str, tuple[str, ...]]] = [
+        ("標準 (メイリオ)", ("meiryob.ttc", "meiryo.ttc")),
+        ("丸ゴシック (HG丸)", ("HGRSMP.TTF", "HGRGM.TTC", "HGRSGU.TTC")),
+        ("教科書体 (手書き風)", ("UDDigiKyokashoN-B.ttc", "UDDigiKyokashoN-R.ttc")),
+        ("游ゴシック", ("YuGothB.ttc", "YuGothM.ttc")),
+        ("游明朝", ("yuminb.ttf", "yumin.ttf")),
+        ("BIZ UDゴシック", ("BIZ-UDGothicB.ttc", "BIZ-UDGothicR.ttc")),
+        ("手書き英字 (Segoe Print)", ("segoeprb.ttf", "segoepr.ttf")),
+        ("筆記体 (Segoe Script)", ("segoescb.ttf", "segoesc.ttf")),
+        ("ポップ英字 (Comic)", ("comicbd.ttf", "comic.ttf")),
+    ]
+    out: list[tuple[str, str]] = [("標準 (メイリオ)", "")]
+    seen_paths: set[str] = set()
+    for label, files in known[1:]:
+        for fname in files:
+            p = fonts_dir / fname
+            if p.exists():
+                sp = str(p)
+                if sp not in seen_paths:
+                    out.append((label, sp))
+                    seen_paths.add(sp)
+                break
+    _CUTE_FONTS_CACHE = out
+    return list(out)
+
+
+def load_pil_font(
+    size: int,
+    bold: bool = True,
+    font_path: str = "",
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    if font_path and Path(font_path).exists():
+        try:
+            return ImageFont.truetype(font_path, size=size)
+        except Exception:
+            pass
     candidates = (
         ["C:/Windows/Fonts/meiryob.ttc", "C:/Windows/Fonts/YuGothB.ttc", "C:/Windows/Fonts/arialbd.ttf"]
         if bold
@@ -38,8 +100,15 @@ def hex_to_rgb(color_hex: str) -> tuple[int, int, int]:
     return (255, 59, 48)
 
 
-def measure_text_bounds(x0: int, y0: int, text: str, font_size: int, bold: bool) -> Rect:
-    font = load_pil_font(font_size, bold=bold)
+def measure_text_bounds(
+    x0: int,
+    y0: int,
+    text: str,
+    font_size: int,
+    bold: bool,
+    font_path: str = "",
+) -> Rect:
+    font = load_pil_font(font_size, bold=bold, font_path=font_path)
     sample = text.strip() or "Text"
     bbox = _MEASURE_DRAW.multiline_textbbox((0, 0), sample, font=font)
     tw = max(12, int(bbox[2] - bbox[0])) + 6
@@ -236,26 +305,43 @@ def draw_plain_text_pil(
     outline: bool = True,
     outline_color: tuple[int, int, int] | None = None,
     outline_width: int | None = None,
+    font_path: str = "",
+    double_outline: bool = False,
 ) -> Image.Image:
     out = img.copy()
     draw = ImageDraw.Draw(out)
-    font = load_pil_font(font_size, bold=bold)
+    font = load_pil_font(font_size, bold=bold, font_path=font_path)
     sw = 0
+    outer_sw = 0
     if outline:
         sw = max(1, min(10, int(outline_width))) if outline_width is not None else max(1, min(3, font_size // 10))
-    bbox = draw.multiline_textbbox((0, 0), text, font=font, stroke_width=sw)
+        if double_outline:
+            outer_sw = sw + max(2, sw // 2 + 1)
+    max_sw = outer_sw if double_outline and outline else sw
+    bbox = draw.multiline_textbbox((0, 0), text, font=font, stroke_width=max_sw)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
     x = max(2, min(max(2, out.width - tw - 2), pos[0]))
     y = max(2, min(max(2, out.height - th - 2), pos[1]))
+    tx, ty = x - bbox[0], y - bbox[1]
     if outline:
         if outline_color is not None:
             stroke_fill = outline_color
         else:
             luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
             stroke_fill = (15, 20, 30) if luma >= 120 else (255, 255, 255)
+        if double_outline:
+            outer_col = (255, 255, 255) if (0.299 * stroke_fill[0] + 0.587 * stroke_fill[1] + 0.114 * stroke_fill[2]) < 210 else (25, 25, 35)
+            draw.multiline_text(
+                (tx, ty),
+                text,
+                font=font,
+                fill=outer_col,
+                stroke_width=outer_sw,
+                stroke_fill=outer_col,
+            )
         draw.multiline_text(
-            (x - bbox[0], y - bbox[1]),
+            (tx, ty),
             text,
             font=font,
             fill=color,
@@ -263,7 +349,79 @@ def draw_plain_text_pil(
             stroke_fill=stroke_fill,
         )
     else:
-        draw.multiline_text((x - bbox[0], y - bbox[1]), text, font=font, fill=color)
+        draw.multiline_text((tx, ty), text, font=font, fill=color)
+    return out
+
+
+_PASTEL_RAINBOW_STOPS: tuple[tuple[int, int, int], ...] = (
+    (255, 92, 168),   # hot pastel pink
+    (192, 132, 252),  # lavender
+    (56, 189, 248),   # sky cyan
+    (110, 231, 183),  # pastel mint
+    (253, 224, 71),   # pastel yellow
+    (255, 92, 168),   # loop back to pink
+)
+
+
+def _sample_pastel_rainbow(t: float) -> tuple[int, int, int]:
+    u = (t % 1.0) * (len(_PASTEL_RAINBOW_STOPS) - 1)
+    idx = int(u)
+    frac = u - idx
+    c0 = _PASTEL_RAINBOW_STOPS[idx]
+    c1 = _PASTEL_RAINBOW_STOPS[min(idx + 1, len(_PASTEL_RAINBOW_STOPS) - 1)]
+    return (
+        int(round(c0[0] + (c1[0] - c0[0]) * frac)),
+        int(round(c0[1] + (c1[1] - c0[1]) * frac)),
+        int(round(c0[2] + (c1[2] - c0[2]) * frac)),
+    )
+
+
+def _heart_polygon(cx: float, cy: float, size: float, steps: int = 24) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    scale = size / 16.0
+    for i in range(steps):
+        th = (2.0 * math.pi * i) / steps
+        hx = 16.0 * (math.sin(th) ** 3)
+        hy = -(13.0 * math.cos(th) - 5.0 * math.cos(2 * th) - 2.0 * math.cos(3 * th) - math.cos(4 * th))
+        pts.append((cx + hx * scale, cy + hy * scale))
+    return pts
+
+
+def _four_point_star(cx: float, cy: float, r_out: float, r_in: float) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for i in range(8):
+        ang = i * (math.pi / 4.0) - math.pi / 2.0
+        r = r_out if i % 2 == 0 else r_in
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def _five_point_star(cx: float, cy: float, r_out: float, r_in: float) -> list[tuple[float, float]]:
+    pts: list[tuple[float, float]] = []
+    for i in range(10):
+        ang = i * (math.pi / 5.0) - math.pi / 2.0
+        r = r_out if i % 2 == 0 else r_in
+        pts.append((cx + math.cos(ang) * r, cy + math.sin(ang) * r))
+    return pts
+
+
+def _sample_polyline_spaced(points: list[tuple[int, int]], spacing: float) -> list[tuple[float, float]]:
+    if not points:
+        return []
+    out: list[tuple[float, float]] = [(float(points[0][0]), float(points[0][1]))]
+    carry = 0.0
+    for i in range(1, len(points)):
+        x0, y0 = float(points[i - 1][0]), float(points[i - 1][1])
+        x1, y1 = float(points[i][0]), float(points[i][1])
+        seg = math.hypot(x1 - x0, y1 - y0)
+        if seg < 1e-3:
+            continue
+        dist = spacing - carry
+        while dist <= seg:
+            u = dist / seg
+            out.append((x0 + (x1 - x0) * u, y0 + (y1 - y0) * u))
+            dist += spacing
+        carry = seg - (dist - spacing)
     return out
 
 
@@ -275,6 +433,7 @@ def draw_freehand_pil(
     translucent: bool = False,
     outline_color: tuple[int, int, int] | None = None,
     outline_width: int = 3,
+    pen_style: str = "normal",
 ) -> Image.Image:
     if len(points) < 2:
         return img
@@ -290,11 +449,153 @@ def draw_freehand_pil(
             draw.ellipse((px - r, py - r, px + r, py + r), fill=(*color, 95))
         merged = Image.alpha_composite(base, overlay)
         return merged if has_alpha else merged.convert("RGB")
+
+    inner_w = max(1, int(width))
+    ow = max(1, int(outline_width))
+
+    # Neon glow pen (#2)
+    if pen_style == "neon":
+        has_alpha = img.mode == "RGBA"
+        base = img.convert("RGBA")
+        glow_col = outline_color or color
+        glow_wide = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        gd1 = ImageDraw.Draw(glow_wide)
+        gw1 = inner_w + ow * 4 + 6
+        gd1.line(points, fill=(*glow_col, 210), width=gw1, joint="curve")
+        r1 = gw1 // 2
+        for px, py in (points[0], points[-1]):
+            gd1.ellipse((px - r1, py - r1, px + r1, py + r1), fill=(*glow_col, 210))
+        glow_wide = glow_wide.filter(ImageFilter.GaussianBlur(radius=max(3.0, ow * 2.2)))
+
+        glow_mid = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        gd2 = ImageDraw.Draw(glow_mid)
+        gw2 = inner_w + ow * 2
+        gd2.line(points, fill=(*glow_col, 245), width=gw2, joint="curve")
+        r2 = gw2 // 2
+        for px, py in (points[0], points[-1]):
+            gd2.ellipse((px - r2, py - r2, px + r2, py + r2), fill=(*glow_col, 245))
+        glow_mid = glow_mid.filter(ImageFilter.GaussianBlur(radius=max(1.2, ow * 0.7)))
+
+        core = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        cd = ImageDraw.Draw(core)
+        core_col = (
+            min(255, int(color[0] * 0.35 + 255 * 0.65)),
+            min(255, int(color[1] * 0.35 + 255 * 0.65)),
+            min(255, int(color[2] * 0.35 + 255 * 0.65)),
+            255,
+        )
+        cd.line(points, fill=core_col, width=max(2, inner_w), joint="curve")
+        rc = max(1, inner_w // 2)
+        for px, py in (points[0], points[-1]):
+            cd.ellipse((px - rc, py - rc, px + rc, py + rc), fill=core_col)
+
+        merged = Image.alpha_composite(base, glow_wide)
+        merged = Image.alpha_composite(merged, glow_mid)
+        merged = Image.alpha_composite(merged, core)
+        return merged if has_alpha else merged.convert("RGB")
+
+    # Sparkle / heart scatter brush (#1)
+    if pen_style == "sparkle":
+        has_alpha = img.mode == "RGBA"
+        base = img.convert("RGBA")
+        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        ld = ImageDraw.Draw(layer)
+        step = max(14.0, inner_w * 3.4)
+        samples = _sample_polyline_spaced(points, step)
+        border_c = (*outline_color, 255) if outline_color else (255, 92, 168, 255)
+        fill_c = (*color, 255)
+        for idx, (sx, sy) in enumerate(samples):
+            # Deterministic scatter jitter around stroke
+            ang = (idx * 2.39996) % (2.0 * math.pi)
+            rad_off = ((idx * 17) % 10) * 0.1 * max(4.0, inner_w * 1.4)
+            cx = sx + math.cos(ang) * rad_off
+            cy = sy + math.sin(ang) * rad_off
+            sz = max(6.0, inner_w * (1.25 + (idx % 3) * 0.35))
+            kind = idx % 4
+            if kind == 0:
+                ld.polygon(_four_point_star(cx, cy, sz + ow, (sz + ow) * 0.30), fill=border_c)
+                ld.polygon(_four_point_star(cx, cy, sz, sz * 0.26), fill=fill_c)
+            elif kind == 1:
+                ld.polygon(_heart_polygon(cx, cy, sz * 0.95 + ow * 0.7), fill=border_c)
+                ld.polygon(_heart_polygon(cx, cy, sz * 0.80), fill=fill_c)
+            elif kind == 2:
+                ld.polygon(_five_point_star(cx, cy, sz * 0.95 + ow * 0.7, sz * 0.42), fill=border_c)
+                ld.polygon(_five_point_star(cx, cy, sz * 0.78, sz * 0.34), fill=fill_c)
+            else:
+                dr = max(2.5, sz * 0.32)
+                ld.ellipse((cx - dr - ow * 0.5, cy - dr - ow * 0.5, cx + dr + ow * 0.5, cy + dr + ow * 0.5), fill=border_c)
+                ld.ellipse((cx - dr, cy - dr, cx + dr, cy + dr), fill=fill_c)
+        merged = Image.alpha_composite(base, layer)
+        return merged if has_alpha else merged.convert("RGB")
+
+    # Pearl & mini-heart chain pen (#5)
+    if pen_style == "pearl":
+        has_alpha = img.mode == "RGBA"
+        base = img.convert("RGBA")
+        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        ld = ImageDraw.Draw(layer)
+        bead_r = max(4.0, inner_w * 1.05)
+        spacing = bead_r * 2.25
+        samples = _sample_polyline_spaced(points, spacing)
+        border_c = (*outline_color, 255) if outline_color else (255, 130, 190, 255)
+        pearl_fill = (*color, 255)
+        for idx, (cx, cy) in enumerate(samples):
+            if idx % 5 == 2:
+                # Occasional cute mini heart charm in pearl chain
+                ld.polygon(_heart_polygon(cx, cy, bead_r * 1.35 + ow * 0.6), fill=border_c)
+                ld.polygon(_heart_polygon(cx, cy, bead_r * 1.1), fill=pearl_fill)
+            else:
+                ro = bead_r + max(1.0, ow * 0.6)
+                ld.ellipse((cx - ro, cy - ro, cx + ro, cy + ro), fill=border_c)
+                ld.ellipse((cx - bead_r, cy - bead_r, cx + bead_r, cy + bead_r), fill=pearl_fill)
+                # Specular pearl highlight dot
+                hr = max(1.2, bead_r * 0.32)
+                hx, hy = cx - bead_r * 0.32, cy - bead_r * 0.32
+                ld.ellipse((hx - hr, hy - hr, hx + hr, hy + hr), fill=(255, 255, 255, 235))
+        merged = Image.alpha_composite(base, layer)
+        return merged if has_alpha else merged.convert("RGB")
+
+    # Pastel rainbow pen (#4)
+    if pen_style == "rainbow":
+        out = img.copy()
+        draw = ImageDraw.Draw(out)
+        if outline_color is not None:
+            outer_w = inner_w + ow * 2
+            draw.line(points, fill=outline_color, width=outer_w, joint="curve")
+            r_out = max(1, outer_w // 2)
+            for px, py in (points[0], points[-1]):
+                draw.ellipse((px - r_out, py - r_out, px + r_out, py + r_out), fill=outline_color)
+        cum = 0.0
+        cycle_px = max(160.0, inner_w * 28.0)
+        r_in = max(1, inner_w // 2)
+        for i in range(1, len(points)):
+            p0, p1 = points[i - 1], points[i]
+            seg = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+            col = _sample_pastel_rainbow(cum / cycle_px)
+            draw.line([p0, p1], fill=col, width=inner_w)
+            draw.ellipse((p1[0] - r_in, p1[1] - r_in, p1[0] + r_in, p1[1] + r_in), fill=col)
+            cum += seg
+        first_col = _sample_pastel_rainbow(0.0)
+        draw.ellipse((points[0][0] - r_in, points[0][1] - r_in, points[0][0] + r_in, points[0][1] + r_in), fill=first_col)
+        return out
+
+    # Normal or Double-outline (3-layer sticker style #3)
     out = img.copy()
     draw = ImageDraw.Draw(out)
-    inner_w = max(1, int(width))
-    if outline_color is not None:
-        ow = max(1, int(outline_width))
+    if pen_style == "double_outline":
+        mid_col = outline_color or (255, 92, 168)
+        outer_col = (255, 255, 255) if (0.299 * mid_col[0] + 0.587 * mid_col[1] + 0.114 * mid_col[2]) < 210 else (25, 25, 35)
+        mid_w = inner_w + ow * 2
+        outer_w = mid_w + max(2, ow) * 2
+        draw.line(points, fill=outer_col, width=outer_w, joint="curve")
+        r_ext = max(1, outer_w // 2)
+        for px, py in (points[0], points[-1]):
+            draw.ellipse((px - r_ext, py - r_ext, px + r_ext, py + r_ext), fill=outer_col)
+        draw.line(points, fill=mid_col, width=mid_w, joint="curve")
+        r_mid = max(1, mid_w // 2)
+        for px, py in (points[0], points[-1]):
+            draw.ellipse((px - r_mid, py - r_mid, px + r_mid, py + r_mid), fill=mid_col)
+    elif outline_color is not None:
         outer_w = inner_w + ow * 2
         draw.line(points, fill=outline_color, width=outer_w, joint="curve")
         r_out = max(1, outer_w // 2)
@@ -305,6 +606,114 @@ def draw_freehand_pil(
     for px, py in (points[0], points[-1]):
         draw.ellipse((px - r, py - r, px + r, py + r), fill=color)
     return out
+
+
+def draw_deco_stamp_pil(
+    img: Image.Image,
+    rect: Rect,
+    stamp_kind: str,
+    color: tuple[int, int, int],
+    outline_color: tuple[int, int, int] = (255, 92, 168),
+    outline_width: int = 3,
+) -> Image.Image:
+    """Draw a crisp 2x-supersampled Purikura-style vector deco stamp inside `rect` (#8)."""
+    if rect.w < 8 or rect.h < 8:
+        return img
+    sw, sh = rect.w * 2, rect.h * 2
+    stamp = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    d = ImageDraw.Draw(stamp)
+    cx, cy = sw / 2.0, sh / 2.0
+    m = min(sw, sh)
+    ow = max(4, int(outline_width) * 2)
+    fill_c = (*color, 255)
+    out_c = (*outline_color, 255)
+
+    if stamp_kind == "heart":
+        d.polygon(_heart_polygon(cx, cy + m * 0.03, m * 0.42 + ow), fill=out_c)
+        d.polygon(_heart_polygon(cx, cy + m * 0.03, m * 0.36), fill=fill_c)
+        # Cute glossy highlight
+        d.ellipse((cx - m * 0.20, cy - m * 0.17, cx - m * 0.08, cy - m * 0.07), fill=(255, 255, 255, 200))
+    elif stamp_kind == "sparkle":
+        d.polygon(_four_point_star(cx, cy, m * 0.44 + ow, m * 0.14 + ow * 0.4), fill=out_c)
+        d.polygon(_four_point_star(cx, cy, m * 0.40, m * 0.11), fill=fill_c)
+        # Companion mini sparkles
+        for ox, oy, r in ((-0.30, -0.28, 0.12), (0.31, 0.27, 0.10)):
+            d.polygon(_four_point_star(cx + m * ox, cy + m * oy, m * r + ow * 0.5, m * r * 0.35), fill=out_c)
+            d.polygon(_four_point_star(cx + m * ox, cy + m * oy, m * r, m * r * 0.28), fill=fill_c)
+    elif stamp_kind == "star":
+        d.polygon(_five_point_star(cx, cy, m * 0.44 + ow, m * 0.21 + ow * 0.5), fill=out_c)
+        d.polygon(_five_point_star(cx, cy, m * 0.39, m * 0.17), fill=fill_c)
+    elif stamp_kind == "ribbon":
+        # Left & right bow loops + tails + center knot
+        left_loop = [(cx, cy), (cx - m * 0.42, cy - m * 0.28), (cx - m * 0.44, cy + m * 0.18)]
+        right_loop = [(cx, cy), (cx + m * 0.42, cy - m * 0.28), (cx + m * 0.44, cy + m * 0.18)]
+        left_tail = [(cx - m * 0.06, cy + m * 0.04), (cx - m * 0.32, cy + m * 0.42), (cx - m * 0.14, cy + m * 0.40)]
+        right_tail = [(cx + m * 0.06, cy + m * 0.04), (cx + m * 0.32, cy + m * 0.42), (cx + m * 0.14, cy + m * 0.40)]
+        for poly in (left_tail, right_tail, left_loop, right_loop):
+            d.polygon(poly, fill=fill_c, outline=out_c, width=ow)
+        kr = m * 0.11
+        d.ellipse((cx - kr - ow * 0.5, cy - kr - ow * 0.5, cx + kr + ow * 0.5, cy + kr + ow * 0.5), fill=out_c)
+        d.ellipse((cx - kr, cy - kr, cx + kr, cy + kr), fill=fill_c)
+    elif stamp_kind == "crown":
+        pts = [
+            (cx - m * 0.38, cy + m * 0.30),
+            (cx - m * 0.42, cy - m * 0.18),
+            (cx - m * 0.18, cy + m * 0.02),
+            (cx, cy - m * 0.32),
+            (cx + m * 0.18, cy + m * 0.02),
+            (cx + m * 0.42, cy - m * 0.18),
+            (cx + m * 0.38, cy + m * 0.30),
+        ]
+        d.polygon(pts, fill=fill_c, outline=out_c, width=ow)
+        for px, py in ((cx - m * 0.42, cy - m * 0.20), (cx, cy - m * 0.34), (cx + m * 0.42, cy - m * 0.20)):
+            jr = m * 0.065
+            d.ellipse((px - jr, py - jr, px + jr, py + jr), fill=out_c)
+    elif stamp_kind == "wing":
+        # Cute pair of angel wings
+        for side in (-1.0, 1.0):
+            wpts = [
+                (cx + side * m * 0.06, cy + m * 0.16),
+                (cx + side * m * 0.44, cy - m * 0.28),
+                (cx + side * m * 0.42, cy - m * 0.04),
+                (cx + side * m * 0.34, cy + m * 0.14),
+                (cx + side * m * 0.22, cy + m * 0.28),
+            ]
+            d.polygon(wpts, fill=fill_c, outline=out_c, width=ow)
+    elif stamp_kind == "cat_ears":
+        for side in (-1.0, 1.0):
+            ear = [
+                (cx + side * m * 0.10, cy + m * 0.26),
+                (cx + side * m * 0.28, cy - m * 0.32),
+                (cx + side * m * 0.44, cy + m * 0.26),
+            ]
+            inner = [
+                (cx + side * m * 0.17, cy + m * 0.20),
+                (cx + side * m * 0.28, cy - m * 0.14),
+                (cx + side * m * 0.37, cy + m * 0.20),
+            ]
+            d.polygon(ear, fill=fill_c, outline=out_c, width=ow)
+            d.polygon(inner, fill=out_c)
+    else:  # "bang" (!!)
+        for offset in (-m * 0.16, m * 0.16):
+            bx = cx + offset
+            bar = [
+                (bx - m * 0.08, cy - m * 0.38),
+                (bx + m * 0.08, cy - m * 0.38),
+                (bx + m * 0.05, cy + m * 0.10),
+                (bx - m * 0.05, cy + m * 0.10),
+            ]
+            d.polygon(bar, fill=fill_c, outline=out_c, width=ow)
+            dr = m * 0.075
+            d.ellipse((bx - dr - ow * 0.4, cy + m * 0.24 - dr - ow * 0.4, bx + dr + ow * 0.4, cy + m * 0.24 + dr + ow * 0.4), fill=out_c)
+            d.ellipse((bx - dr, cy + m * 0.24 - dr, bx + dr, cy + m * 0.24 + dr), fill=fill_c)
+
+    stamp_small = stamp.resize((rect.w, rect.h), Image.Resampling.LANCZOS)
+    has_alpha = img.mode == "RGBA"
+    base = img.convert("RGBA")
+    layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    layer.paste(stamp_small, (rect.x, rect.y), stamp_small)
+    merged = Image.alpha_composite(base, layer)
+    return merged if has_alpha else merged.convert("RGB")
 
 
 def draw_callout_pil(
