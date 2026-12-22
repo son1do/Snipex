@@ -153,6 +153,10 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.font_size = int(config.get("editor_default_font_size", 20))
         self.font_bold = True
         self.text_outline = bool(config.get("editor_text_outline", True))
+        self.pen_outline_enabled = False
+        self.text_custom_outline = False
+        self.outline_color = "#FF5CA8"
+        self.outline_width = 2
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
         self.brush_mode = "mosaic"
         self.retouch_mode = "dodge"
@@ -1814,6 +1818,112 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             if self.doc.update_item_style(self.selected_item_idx, outline=checked):
                 self._refresh_canvas()
 
+    def _refresh_outline_color_btn(self) -> None:
+        if not hasattr(self, "outline_color_btn"):
+            return
+        c = QColor(self.outline_color)
+        luma = 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue()
+        fg = "#0f172a" if luma >= 150 else "#ffffff"
+        self.outline_color_btn.setStyleSheet(
+            f"background-color: {self.outline_color}; color: {fg}; font-weight: bold; "
+            f"font-size: 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,140); padding: 0;"
+        )
+
+    def _pick_outline_color(self) -> None:
+        col = QColorDialog.getColor(QColor(self.outline_color), self, "フチ取り色を選択")
+        if not col.isValid():
+            return
+        self.outline_color = col.name().upper()
+        self._refresh_outline_color_btn()
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind in ("pen", "text", "rect_text"):
+                if self.doc.update_item_style(
+                    self.selected_item_idx,
+                    outline=True,
+                    outline_color=self.outline_color,
+                    outline_width=self.outline_width,
+                ):
+                    self._refresh_canvas()
+
+    def _on_pen_outline_toggled(self, checked: bool) -> None:
+        self.pen_outline_enabled = bool(checked)
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind == "pen":
+                if self.doc.update_item_style(
+                    self.selected_item_idx,
+                    outline_color=(self.outline_color if self.pen_outline_enabled else ""),
+                    outline_width=self.outline_width,
+                ):
+                    self._refresh_canvas()
+
+    def _on_text_custom_outline_toggled(self, checked: bool) -> None:
+        self.text_custom_outline = bool(checked)
+        if self.text_custom_outline and not self.text_outline:
+            self.text_outline = True
+            if hasattr(self, "text_outline_chk"):
+                self.text_outline_chk.blockSignals(True)
+                self.text_outline_chk.setChecked(True)
+                self.text_outline_chk.blockSignals(False)
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind in ("text", "rect_text"):
+                if self.doc.update_item_style(
+                    self.selected_item_idx,
+                    outline=True,
+                    outline_color=(self.outline_color if self.text_custom_outline else ""),
+                    outline_width=self.outline_width,
+                ):
+                    self._refresh_canvas()
+
+    def _on_outline_width_preview(self, val: int) -> None:
+        self.outline_width = max(1, min(8, int(val)))
+        if hasattr(self, "outline_w_lbl"):
+            self.outline_w_lbl.setText(f"フチ幅: {self.outline_width} px")
+        if hasattr(self, "outline_w_slider") and not self.outline_w_slider.isSliderDown():
+            self._commit_outline_width_change()
+
+    def _commit_outline_width_change(self) -> None:
+        if hasattr(self, "outline_w_slider"):
+            self.outline_width = max(1, min(8, int(self.outline_w_slider.value())))
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind in ("pen", "text", "rect_text") and it.outline_color:
+                if self.doc.update_item_style(self.selected_item_idx, outline_width=self.outline_width):
+                    self._refresh_canvas()
+
+    def _apply_outline_preset(self, inner_hex: str, outer_hex: str) -> None:
+        self.outline_color = outer_hex.upper()
+        self.pen_outline_enabled = True
+        self.text_custom_outline = True
+        self.text_outline = True
+        self._refresh_outline_color_btn()
+        for chk, val in (
+            (getattr(self, "pen_outline_chk", None), True),
+            (getattr(self, "text_outline_chk", None), True),
+            (getattr(self, "text_custom_outline_chk", None), True),
+        ):
+            if chk is not None:
+                chk.blockSignals(True)
+                chk.setChecked(val)
+                chk.blockSignals(False)
+        self._apply_stroke_color(inner_hex)
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind in ("pen", "text", "rect_text"):
+                if self.doc.update_item_style(
+                    self.selected_item_idx,
+                    color=inner_hex.upper(),
+                    outline=True,
+                    outline_color=self.outline_color,
+                    outline_width=self.outline_width,
+                ):
+                    self._refresh_canvas()
+        if self.active_tool not in ("pen", "text"):
+            self.select_tool("pen")
+        self._toast(f"フチ取りスタイルを適用しました ({inner_hex} ＋ {outer_hex})")
+
     def _on_crop_aspect_changed(self) -> None:
         self.crop_aspect_ratio = self.crop_aspect_combo.currentData()
         if self.active_tool == "crop":
@@ -2396,6 +2506,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             font_size=self.font_size,
             bold=self.font_bold,
             outline=self.text_outline,
+            outline_color=(self.outline_color if (self.text_outline and self.text_custom_outline) else ""),
+            outline_width=self.outline_width,
             opacity=self.item_opacity,
             shadow=self.item_shadow,
         )
@@ -2468,6 +2580,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             y1=max(ys),
             color=self.stroke_color,
             width=self.stroke_width,
+            outline_color=(self.outline_color if (self.active_tool == "pen" and self.pen_outline_enabled) else ""),
+            outline_width=self.outline_width,
             intensity=self.redact_intensity,
             brush_mode=self.brush_mode,
             opacity=self.item_opacity,
@@ -2507,6 +2621,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             font_size=self.font_size,
             bold=self.font_bold,
             outline=self.text_outline,
+            outline_color=(self.outline_color if (tool == "rect_text" and self.text_outline and self.text_custom_outline) else ""),
+            outline_width=self.outline_width,
             intensity=self.redact_intensity,
             tail_dir=self.callout_tail_dir,
             arrow_style=self.arrow_style,

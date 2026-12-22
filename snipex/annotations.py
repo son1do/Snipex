@@ -68,6 +68,8 @@ class AnnotationItem:
     font_size: int = 20
     bold: bool = True
     outline: bool = True
+    outline_color: str = ""  # custom outline color hex (e.g. "#FF5CA8") for outlined pen & text
+    outline_width: int = 2  # outline thickness in px (1..8)
     intensity: int = 12  # block_size for mosaic / radius for blur
     brush_mode: str = "mosaic"  # "mosaic" | "blur" | "black" (for mosaic_brush)
     tail_dir: str = "bl"  # "bl" | "br" | "tl" | "tr" (for callout)
@@ -118,6 +120,7 @@ class AnnotationItem:
         self.width = max(1, int(round(self.width * s_avg)))
         self.font_size = max(8, int(round(self.font_size * s_avg)))
         self.intensity = max(2, int(round(self.intensity * s_avg)))
+        self.outline_width = max(1, int(round(self.outline_width * s_avg)))
 
     def transform_coords(self, op: str, w: int, h: int) -> None:
         """Transform item coordinates to match an image rotate/flip operation on (w, h)."""
@@ -634,6 +637,8 @@ class AnnotationDocument:
         line_style: str | None = None,
         opacity: float | None = None,
         shadow: bool | None = None,
+        outline_color: str | None = None,
+        outline_width: int | None = None,
     ) -> bool:
         if not (0 <= index < len(self.items)) or self.items[index].locked:
             return False
@@ -676,6 +681,14 @@ class AnnotationDocument:
         if line_style is not None and line_style != cur.line_style:
             it.line_style = str(line_style)
             changed = True
+        if outline_color is not None and outline_color != cur.outline_color:
+            it.outline_color = str(outline_color)
+            changed = True
+        if outline_width is not None:
+            ow = max(1, min(8, int(outline_width)))
+            if ow != cur.outline_width:
+                it.outline_width = ow
+                changed = True
         if changed:
             self._push_state(nxt, "スタイル変更")
         return changed
@@ -1427,7 +1440,16 @@ class AnnotationDocument:
         if item.kind == "image_stamp" and item.stamp_bytes:
             return draw_image_stamp_pil(canvas, item.bounds(), item.stamp_bytes)
         if item.kind == "pen" and item.points:
-            return draw_freehand_pil(canvas, item.points, rgb, item.width, translucent=False)
+            oc = hex_to_rgb(item.outline_color) if item.outline_color else None
+            return draw_freehand_pil(
+                canvas,
+                item.points,
+                rgb,
+                item.width,
+                translucent=False,
+                outline_color=oc,
+                outline_width=item.outline_width,
+            )
         if item.kind == "arrow":
             return draw_arrow_pil(
                 canvas,
@@ -1468,6 +1490,8 @@ class AnnotationDocument:
             draw = ImageDraw.Draw(canvas)
             draw.rectangle((b.x, b.y, b.right, b.bottom), outline=rgb, width=item.width)
             if item.text.strip():
+                oc = hex_to_rgb(item.outline_color) if item.outline_color else None
+                ow = item.outline_width if item.outline_color else None
                 return draw_plain_text_pil(
                     canvas,
                     (b.x, max(2, b.y - item.font_size - 8)),
@@ -1476,9 +1500,13 @@ class AnnotationDocument:
                     font_size=item.font_size,
                     bold=item.bold,
                     outline=item.outline,
+                    outline_color=oc,
+                    outline_width=ow,
                 )
             return canvas
         if item.kind == "text" and item.text.strip():
+            oc = hex_to_rgb(item.outline_color) if item.outline_color else None
+            ow = item.outline_width if item.outline_color else None
             return draw_plain_text_pil(
                 canvas,
                 (item.x0, item.y0),
@@ -1487,6 +1515,8 @@ class AnnotationDocument:
                 font_size=item.font_size,
                 bold=item.bold,
                 outline=item.outline,
+                outline_color=oc,
+                outline_width=ow,
             )
         return canvas
 

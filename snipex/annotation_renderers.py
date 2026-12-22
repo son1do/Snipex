@@ -234,24 +234,32 @@ def draw_plain_text_pil(
     font_size: int = 20,
     bold: bool = True,
     outline: bool = True,
+    outline_color: tuple[int, int, int] | None = None,
+    outline_width: int | None = None,
 ) -> Image.Image:
     out = img.copy()
     draw = ImageDraw.Draw(out)
     font = load_pil_font(font_size, bold=bold)
-    bbox = draw.multiline_textbbox((0, 0), text, font=font)
+    sw = 0
+    if outline:
+        sw = max(1, min(10, int(outline_width))) if outline_width is not None else max(1, min(3, font_size // 10))
+    bbox = draw.multiline_textbbox((0, 0), text, font=font, stroke_width=sw)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
     x = max(2, min(max(2, out.width - tw - 2), pos[0]))
     y = max(2, min(max(2, out.height - th - 2), pos[1]))
     if outline:
-        luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
-        stroke_fill = (15, 20, 30) if luma >= 120 else (255, 255, 255)
+        if outline_color is not None:
+            stroke_fill = outline_color
+        else:
+            luma = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
+            stroke_fill = (15, 20, 30) if luma >= 120 else (255, 255, 255)
         draw.multiline_text(
             (x - bbox[0], y - bbox[1]),
             text,
             font=font,
             fill=color,
-            stroke_width=max(1, min(3, font_size // 10)),
+            stroke_width=sw,
             stroke_fill=stroke_fill,
         )
     else:
@@ -265,6 +273,8 @@ def draw_freehand_pil(
     color: tuple[int, int, int],
     width: int,
     translucent: bool = False,
+    outline_color: tuple[int, int, int] | None = None,
+    outline_width: int = 2,
 ) -> Image.Image:
     if len(points) < 2:
         return img
@@ -282,8 +292,16 @@ def draw_freehand_pil(
         return merged if has_alpha else merged.convert("RGB")
     out = img.copy()
     draw = ImageDraw.Draw(out)
-    draw.line(points, fill=color, width=max(1, width), joint="curve")
-    r = max(1, width // 2)
+    inner_w = max(1, int(width))
+    if outline_color is not None:
+        ow = max(1, int(outline_width))
+        outer_w = inner_w + ow * 2
+        draw.line(points, fill=outline_color, width=outer_w, joint="curve")
+        r_out = max(1, outer_w // 2)
+        for px, py in (points[0], points[-1]):
+            draw.ellipse((px - r_out, py - r_out, px + r_out, py + r_out), fill=outline_color)
+    draw.line(points, fill=color, width=inner_w, joint="curve")
+    r = max(1, inner_w // 2)
     for px, py in (points[0], points[-1]):
         draw.ellipse((px - r, py - r, px + r, py + r), fill=color)
     return out

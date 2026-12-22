@@ -464,6 +464,13 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     ed.pick_color_pop_at((120, 80))
     assert ed.doc.state.color_pop_enabled is True
 
+    # Outlined pen / text preset (white core + pink border) activates pen tool cleanly
+    ed._apply_outline_preset("#FFFFFF", "#FF5CA8")
+    assert ed.active_tool == "pen"
+    assert ed.pen_outline_enabled is True
+    assert ed.text_custom_outline is True
+    assert ed.stroke_color == "#FFFFFF" and ed.outline_color == "#FF5CA8"
+
     # Left & right inspector tabs fit within viewport width without horizontal overflow (#31)
     from PySide6.QtWidgets import QScrollArea
     for sc in ed.findChildren(QScrollArea):

@@ -507,10 +507,17 @@ class _ImageCanvas(QWidget):
             else:
                 color = QColor(self.editor.stroke_color)
                 pen_w = max(1.5, self.editor.stroke_width * self.zoom)
+            wpts = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points]
+            if tool == "pen" and getattr(self.editor, "pen_outline_enabled", False) and getattr(self.editor, "outline_color", ""):
+                out_w = max(2.5, (self.editor.stroke_width + max(1, int(getattr(self.editor, "outline_width", 2))) * 2) * self.zoom)
+                out_pen = QPen(QColor(self.editor.outline_color), out_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+                painter.setPen(out_pen)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                for i in range(1, len(wpts)):
+                    painter.drawLine(wpts[i - 1], wpts[i])
             pen = QPen(color, pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            wpts = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points]
             for i in range(1, len(wpts)):
                 painter.drawLine(wpts[i - 1], wpts[i])
         elif self.drag_start is not None and self.drag_end is not None:

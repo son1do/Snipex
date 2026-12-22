@@ -799,3 +799,53 @@ def test_resize_base_image_scales_annotations_and_retouch_preserves_alpha_fx():
     assert doc.undo() is True
     assert doc.active_base_image.size == (200, 100)
     assert (doc.items[0].x0, doc.items[0].y0, doc.items[0].x1, doc.items[0].y1) == (20, 10, 100, 50)
+
+
+def test_outlined_pen_and_custom_color_outlined_text():
+    base = Image.new("RGB", (260, 140), (20, 24, 36))
+    doc = AnnotationDocument(base)
+    pen_idx = doc.add_item(
+        AnnotationItem(
+            kind="pen",
+            x0=30,
+            y0=40,
+            x1=200,
+            y1=40,
+            color="#FFFFFF",
+            width=6,
+            outline_color="#FF5CA8",
+            outline_width=4,
+            points=[(30, 40), (200, 40)],
+        )
+    )
+    txt_idx = doc.add_item(
+        AnnotationItem(
+            kind="text",
+            x0=30,
+            y0=75,
+            x1=30,
+            y1=75,
+            color="#FFFFFF",
+            font_size=28,
+            text="Snipex!",
+            outline=True,
+            outline_color="#FF5CA8",
+            outline_width=3,
+        )
+    )
+    out = doc.render()
+    # Center of outlined pen stroke is white; 5px vertically away from center is pink outline
+    assert out.getpixel((115, 40)) == (255, 255, 255)
+    r_o, g_o, b_o = out.getpixel((115, 45))
+    assert r_o > 220 and g_o < 120 and b_o > 130
+
+    # Custom color outline on text produces pink border pixels around the white glyphs
+    arr = np.asarray(out.crop((20, 65, 240, 130)))
+    pink_mask = (arr[..., 0] > 210) & (arr[..., 1] < 130) & (arr[..., 2] > 130)
+    assert int(pink_mask.sum()) > 20
+
+    # Style update & resize scale outline_width properly
+    assert doc.update_item_style(pen_idx, outline_color="#38BDF8", outline_width=3) is True
+    assert doc.items[pen_idx].outline_color == "#38BDF8" and doc.items[pen_idx].outline_width == 3
+    assert doc.resize_base_image(520, 280) is True
+    assert doc.items[txt_idx].outline_width == 6

@@ -322,6 +322,56 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     editor.item_shadow_chk.toggled.connect(editor._on_item_shadow_toggled)
     c_stroke.addWidget(editor.item_shadow_chk)
 
+    # Outlined pen (white core + colored border, Purikura/neon style)
+    out_row = QHBoxLayout()
+    out_row.setSpacing(4)
+    editor.pen_outline_chk = QCheckBox("フチ取りペン")
+    editor.pen_outline_chk.setChecked(editor.pen_outline_enabled)
+    editor.pen_outline_chk.setToolTip("手書きペンを白芯＋カラー縁取り（袋文字・プリクラ風）にします")
+    editor.pen_outline_chk.toggled.connect(editor._on_pen_outline_toggled)
+
+    editor.outline_color_btn = QPushButton("フチ色")
+    editor.outline_color_btn.setFixedSize(48, 24)
+    editor.outline_color_btn.setToolTip("ペン・文字のフチ取り色を選択")
+    editor.outline_color_btn.clicked.connect(editor._pick_outline_color)
+    editor._refresh_outline_color_btn()
+
+    out_row.addWidget(editor.pen_outline_chk, 1)
+    out_row.addWidget(editor.outline_color_btn)
+    c_stroke.addLayout(out_row)
+
+    editor.outline_w_lbl, editor.outline_w_slider = _make_slider_row(
+        c_stroke,
+        f"フチ幅: {editor.outline_width} px",
+        1,
+        8,
+        editor.outline_width,
+        editor._on_outline_width_preview,
+        editor._commit_outline_width_change,
+        unit="px",
+    )
+
+    out_pre_row = QHBoxLayout()
+    out_pre_row.setSpacing(3)
+    for plbl, inner_c, outer_c in (
+        ("白×桃", "#FFFFFF", "#FF5CA8"),
+        ("白×水", "#FFFFFF", "#38BDF8"),
+        ("白×紫", "#FFFFFF", "#A855F7"),
+        ("黄×赤", "#FFF3B0", "#EF4444"),
+    ):
+        pb = QPushButton(plbl)
+        pb.setObjectName("compactBtn")
+        pb.setMinimumWidth(0)
+        pb.setFixedHeight(22)
+        pb.setToolTip(f"内側 {inner_c} ＋ フチ {outer_c} を即適用（ペン・文字両対応）")
+        pb.setStyleSheet(
+            f"QPushButton {{ background-color: {outer_c}; color: {inner_c}; font-weight: 700; "
+            f"font-size: 10px; border: 1px solid rgba(255,255,255,140); border-radius: 6px; padding: 0 2px; }}"
+        )
+        pb.clicked.connect(lambda _c=False, ic=inner_c, oc=outer_c: editor._apply_outline_preset(ic, oc))
+        out_pre_row.addWidget(pb, 1)
+    c_stroke.addLayout(out_pre_row)
+
     c_text = _card(tab_annot, "文字・吹き出し")
     font_row = QHBoxLayout()
     font_row.setSpacing(6)
@@ -342,6 +392,12 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     editor.text_outline_chk.setChecked(editor.text_outline)
     editor.text_outline_chk.toggled.connect(editor._on_text_outline_toggled)
     c_text.addWidget(editor.text_outline_chk)
+
+    editor.text_custom_outline_chk = QCheckBox("文字にも上のフチ色を使う")
+    editor.text_custom_outline_chk.setChecked(editor.text_custom_outline)
+    editor.text_custom_outline_chk.setToolTip("ON にするとテキストの縁取りに選択中のフチ色・フチ幅を使用します")
+    editor.text_custom_outline_chk.toggled.connect(editor._on_text_custom_outline_toggled)
+    c_text.addWidget(editor.text_custom_outline_chk)
 
     editor.tail_dir_combo = QComboBox()
     editor.tail_dir_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
