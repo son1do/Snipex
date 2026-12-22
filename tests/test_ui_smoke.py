@@ -471,6 +471,13 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     assert ed.text_custom_outline is True
     assert ed.stroke_color == "#FFFFFF" and ed.outline_color == "#FF5CA8"
 
+    # Deco stamp & heart cutout work cleanly from UI handlers
+    ed.insert_deco_stamp("heart")
+    assert any(it.kind == "deco_stamp" and it.deco_kind == "heart" for it in ed.doc.items)
+    ed._apply_shape_cutout("heart")
+    assert ed.doc.state.cutout_shape == "heart"
+    ed._apply_shape_cutout("none")
+
     # Left & right inspector tabs fit within viewport width without horizontal overflow (#31)
     from PySide6.QtWidgets import QScrollArea
     for sc in ed.findChildren(QScrollArea):

@@ -508,14 +508,40 @@ class _ImageCanvas(QWidget):
                 color = QColor(self.editor.stroke_color)
                 pen_w = max(1.5, self.editor.stroke_width * self.zoom)
             wpts = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points]
-            if tool == "pen" and getattr(self.editor, "pen_outline_enabled", False) and getattr(self.editor, "outline_color", ""):
+            pstyle = str(getattr(self.editor, "pen_style", "normal")) if tool == "pen" else "normal"
+            if tool == "pen" and pstyle == "neon":
+                glow_col = QColor(getattr(self.editor, "outline_color", "") or self.editor.stroke_color)
+                glow_col.setAlpha(95)
+                ow_val = max(1, int(getattr(self.editor, "outline_width", 3)))
+                painter.setPen(QPen(glow_col, max(4.0, (self.editor.stroke_width + ow_val * 4) * self.zoom), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                for i in range(1, len(wpts)):
+                    painter.drawLine(wpts[i - 1], wpts[i])
+                color = QColor("#FFFFFF")
+            elif tool == "pen" and pstyle == "double_outline":
+                ow_val = max(1, int(getattr(self.editor, "outline_width", 3)))
+                mid_col = QColor(getattr(self.editor, "outline_color", "") or "#FF5CA8")
+                ext_w = max(4.0, (self.editor.stroke_width + ow_val * 4) * self.zoom)
+                mid_w = max(2.5, (self.editor.stroke_width + ow_val * 2) * self.zoom)
+                painter.setBrush(Qt.BrushStyle.NoBrush)
+                painter.setPen(QPen(QColor("#FFFFFF"), ext_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                for i in range(1, len(wpts)):
+                    painter.drawLine(wpts[i - 1], wpts[i])
+                painter.setPen(QPen(mid_col, mid_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                for i in range(1, len(wpts)):
+                    painter.drawLine(wpts[i - 1], wpts[i])
+            elif tool == "pen" and getattr(self.editor, "pen_outline_enabled", False) and getattr(self.editor, "outline_color", ""):
                 out_w = max(2.5, (self.editor.stroke_width + max(1, int(getattr(self.editor, "outline_width", 3))) * 2) * self.zoom)
                 out_pen = QPen(QColor(self.editor.outline_color), out_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
                 painter.setPen(out_pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 for i in range(1, len(wpts)):
                     painter.drawLine(wpts[i - 1], wpts[i])
-            pen = QPen(color, pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            if tool == "pen" and pstyle in ("sparkle", "pearl"):
+                color = QColor(getattr(self.editor, "outline_color", "") or self.editor.stroke_color)
+                pen = QPen(color, max(2.0, pen_w * 0.8), Qt.PenStyle.DotLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            else:
+                pen = QPen(color, pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
             painter.setPen(pen)
             painter.setBrush(Qt.BrushStyle.NoBrush)
             for i in range(1, len(wpts)):

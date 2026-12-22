@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..annotation_renderers import DECO_STAMP_TYPES, PEN_STYLE_OPTIONS, list_available_cute_fonts
 from ..image_effects import GRADIENT_PRESETS, HSL_BANDS
 from .icons import svg_icon
 from .widgets import attach_slider_value_bubble
@@ -340,6 +341,17 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     out_row.addWidget(editor.outline_color_btn)
     c_stroke.addLayout(out_row)
 
+    editor.pen_style_combo = QComboBox()
+    editor.pen_style_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.pen_style_combo.setMinimumContentsLength(2)
+    editor.pen_style_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    editor.pen_style_combo.setFixedHeight(25)
+    editor.pen_style_combo.setToolTip("手書きペンのデコ種類（2重フチ・ネオン・虹・キラキラ・パール）")
+    for pval, plbl in PEN_STYLE_OPTIONS:
+        editor.pen_style_combo.addItem(plbl, pval)
+    editor.pen_style_combo.currentIndexChanged.connect(editor._on_pen_style_changed)
+    c_stroke.addWidget(editor.pen_style_combo)
+
     editor.outline_w_lbl, editor.outline_w_slider = _make_slider_row(
         c_stroke,
         f"フチ幅: {editor.outline_width} px",
@@ -398,6 +410,37 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     editor.text_custom_outline_chk.setToolTip("ON にするとテキストの縁取りに選択中のフチ色・フチ幅を使用します")
     editor.text_custom_outline_chk.toggled.connect(editor._on_text_custom_outline_toggled)
     c_text.addWidget(editor.text_custom_outline_chk)
+
+    editor.text_double_outline_chk = QCheckBox("ぷっくり2重フチ文字")
+    editor.text_double_outline_chk.setChecked(editor.text_double_outline)
+    editor.text_double_outline_chk.setToolTip("文字を3層ステッカー風のぷっくり2重フチ取りにします (#7)")
+    editor.text_double_outline_chk.toggled.connect(editor._on_text_double_outline_toggled)
+    c_text.addWidget(editor.text_double_outline_chk)
+
+    editor.font_family_combo = QComboBox()
+    editor.font_family_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.font_family_combo.setMinimumContentsLength(2)
+    editor.font_family_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    editor.font_family_combo.setFixedHeight(25)
+    editor.font_family_combo.setToolTip("テキストのフォント（丸文字・手書き風など #6）")
+    for flbl, fpath in list_available_cute_fonts():
+        editor.font_family_combo.addItem(flbl, fpath)
+    editor.font_family_combo.currentIndexChanged.connect(editor._on_font_family_changed)
+    c_text.addWidget(editor.font_family_combo)
+
+    # Purikura-style vector deco stamps (#8)
+    c_deco = _card(tab_annot, "プリクラ風デコスタンプ（1クリック貼付）")
+    deco_grid = QGridLayout()
+    deco_grid.setSpacing(3)
+    for di, (dkind, dlbl) in enumerate(DECO_STAMP_TYPES):
+        db = QPushButton(dlbl)
+        db.setObjectName("compactBtn")
+        db.setMinimumWidth(0)
+        db.setFixedHeight(24)
+        db.setToolTip(f"{dlbl} を現在の描画色＋フチ色でキャンバス中央に配置（移動・リサイズ可）")
+        db.clicked.connect(lambda _c=False, k=dkind: editor.insert_deco_stamp(k))
+        deco_grid.addWidget(db, di // 2, di % 2)
+    c_deco.addLayout(deco_grid)
 
     editor.tail_dir_combo = QComboBox()
     editor.tail_dir_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
@@ -659,6 +702,31 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         lambda v: editor._on_photo_slider_preview("denoise", v),
         lambda: editor._commit_photo_slider("denoise"), unit="%",
     )
+    editor.photo_glamour_lbl, editor.photo_glamour_slider = _make_slider_row(
+        c_photo, "美肌盛り: 0%", 0, 100, 0,
+        lambda v: editor._on_photo_slider_preview("soft_glamour", v),
+        lambda: editor._commit_photo_slider("soft_glamour"), unit="%",
+    )
+    editor.deco_overlay_combo = QComboBox()
+    editor.deco_overlay_combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+    editor.deco_overlay_combo.setMinimumContentsLength(2)
+    editor.deco_overlay_combo.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
+    editor.deco_overlay_combo.setFixedHeight(25)
+    editor.deco_overlay_combo.setToolTip("画面全体にキラキラ光粒やハート玉ボケを非破壊で重ねます (#12)")
+    for olbl, oval in (
+        ("キラキラ装飾: なし", "none"),
+        ("キラキラ光粒", "sparkle"),
+        ("ハート玉ボケ", "heart_bokeh"),
+        ("夢かわMIX (星＋♡)", "pastel_dream"),
+    ):
+        editor.deco_overlay_combo.addItem(olbl, oval)
+    editor.deco_overlay_combo.currentIndexChanged.connect(editor._on_deco_overlay_changed)
+    c_photo.addWidget(editor.deco_overlay_combo)
+    editor.deco_ov_str_lbl, editor.deco_ov_str_slider = _make_slider_row(
+        c_photo, "装飾強さ: 55%", 10, 100, 55,
+        lambda v: editor._on_photo_slider_preview("deco_overlay_strength", v),
+        lambda: editor._commit_photo_slider("deco_overlay_strength"), unit="%",
+    )
     editor.photo_vig_lbl, editor.photo_vig_slider = _make_slider_row(
         c_photo, "ビネット: 0%", 0, 100, 0,
         lambda v: editor._on_photo_slider_preview("vignette", v),
@@ -875,6 +943,21 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     cutout_row.addWidget(btn_cut_round, 1)
     cutout_row.addWidget(btn_cut_clear)
     c_cut.addLayout(cutout_row)
+
+    cutout_cute_row = QHBoxLayout()
+    cutout_cute_row.setSpacing(4)
+    for clbl, cshape, ctip in (
+        ("♡ ハート", "heart", "ハート型に透過切り抜き（ステッカー白フチ対応 #11）"),
+        ("★ 星型", "star", "星型に透過切り抜き（ステッカー白フチ対応 #11）"),
+        ("☁ 波型", "scallop", "もこもこスカラップ波型に透過切り抜き（ステッカー白フチ対応 #11）"),
+    ):
+        cb = QPushButton(clbl)
+        cb.setObjectName("compactBtn")
+        cb.setMinimumWidth(0)
+        cb.setToolTip(ctip)
+        cb.clicked.connect(lambda _c=False, sh=cshape: editor._apply_shape_cutout(sh))
+        cutout_cute_row.addWidget(cb, 1)
+    c_cut.addLayout(cutout_cute_row)
 
     editor.cutout_rad_lbl, editor.cutout_rad_slider = _make_slider_row(
         c_cut, "切抜角丸: 40px", 8, 200, editor.cutout_radius,

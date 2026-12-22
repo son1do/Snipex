@@ -154,7 +154,10 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.font_bold = True
         self.text_outline = bool(config.get("editor_text_outline", True))
         self.pen_outline_enabled = False
+        self.pen_style = "normal"
         self.text_custom_outline = False
+        self.text_double_outline = False
+        self.font_path = ""
         self.outline_color = "#FF5CA8"
         self.outline_width = 3
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
@@ -375,12 +378,19 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 (self.photo_deh_slider, self.photo_deh_lbl, int(round(s.dehaze * 100)), "かすみ除去", ""),
                 (self.photo_blm_slider, self.photo_blm_lbl, int(round(s.bloom * 100)), "ブルーム", "%"),
                 (self.photo_denoise_slider, self.photo_denoise_lbl, int(round(s.denoise * 100)), "ノイズ除去", "%"),
+                (self.photo_glamour_slider, self.photo_glamour_lbl, int(round(s.soft_glamour * 100)), "美肌盛り", "%"),
+                (self.deco_ov_str_slider, self.deco_ov_str_lbl, int(round(s.deco_overlay_strength * 100)), "装飾強さ", "%"),
                 (self.color_pop_tol_slider, self.color_pop_tol_lbl, int(round(s.color_pop_tolerance)), "許容幅", ""),
             ):
                 sl.blockSignals(True)
                 sl.setValue(val)
                 sl.blockSignals(False)
                 lbl.setText(f"{prefix}: {val}{unit}")
+            if hasattr(self, "deco_overlay_combo"):
+                self.deco_overlay_combo.blockSignals(True)
+                oidx = self.deco_overlay_combo.findData(s.deco_overlay_mode)
+                self.deco_overlay_combo.setCurrentIndex(oidx if oidx >= 0 else 0)
+                self.deco_overlay_combo.blockSignals(False)
             if hasattr(self, "photo_ang_slider"):
                 self.photo_ang_slider.blockSignals(True)
                 self.photo_ang_slider.setValue(int(round(s.free_angle * 2.0)))
@@ -1237,6 +1247,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             "dehaze": (self.photo_deh_lbl, self.photo_deh_slider, "かすみ除去", "", 0.01),
             "bloom": (self.photo_blm_lbl, self.photo_blm_slider, "ブルーム", "%", 0.01),
             "denoise": (self.photo_denoise_lbl, self.photo_denoise_slider, "ノイズ除去", "%", 0.01),
+            "soft_glamour": (self.photo_glamour_lbl, self.photo_glamour_slider, "美肌盛り", "%", 0.01),
+            "deco_overlay_strength": (self.deco_ov_str_lbl, self.deco_ov_str_slider, "装飾強さ", "%", 0.01),
             "color_pop_tolerance": (self.color_pop_tol_lbl, self.color_pop_tol_slider, "許容幅", "", 1.0),
         }
         lbl, sl, prefix, unit, scale = spec[field_name]
@@ -1261,6 +1273,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             "dehaze": (self.photo_deh_slider, 0.01),
             "bloom": (self.photo_blm_slider, 0.01),
             "denoise": (self.photo_denoise_slider, 0.01),
+            "soft_glamour": (self.photo_glamour_slider, 0.01),
+            "deco_overlay_strength": (self.deco_ov_str_slider, 0.01),
             "color_pop_tolerance": (self.color_pop_tol_slider, 1.0),
         }
         sl, scale = sl_map[field_name]
@@ -1478,8 +1492,96 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def _apply_shape_cutout(self, shape: str) -> None:
         if self.doc.set_shape_cutout(shape, radius=self.cutout_radius):
             self._refresh_canvas()
-            msg = {"circle": "円形切り抜きを適用しました（PNG保存で透過維持）", "rounded": f"角丸切り抜き ({self.cutout_radius}px) を適用しました", "none": "円形/角丸切り抜きを解除しました"}[shape]
+            msg = {
+                "circle": "円形切り抜きを適用しました（PNG保存で透過維持）",
+                "rounded": f"角丸切り抜き ({self.cutout_radius}px) を適用しました",
+                "heart": "ハート型切り抜きを適用しました（ステッカー白フチも併用可）",
+                "star": "星型切り抜きを適用しました（ステッカー白フチも併用可）",
+                "scallop": "波型切り抜きを適用しました（ステッカー白フチも併用可）",
+                "none": "切り抜きを解除しました",
+            }.get(shape, "切り抜きを適用しました")
             self._toast(msg)
+
+    def _on_deco_overlay_changed(self) -> None:
+        mode = str(self.deco_overlay_combo.currentData() or "none")
+        st = (self.deco_ov_str_slider.value() * 0.01) if hasattr(self, "deco_ov_str_slider") else 0.55
+        if self.doc.set_photo_grading(deco_overlay_mode=mode, deco_overlay_strength=st):
+            self._refresh_canvas()
+
+    def _on_pen_style_changed(self) -> None:
+        self.pen_style = str(self.pen_style_combo.currentData() or "normal")
+        if self.pen_style != "normal" and not self.pen_outline_enabled:
+            self.pen_outline_enabled = True
+            if hasattr(self, "pen_outline_chk"):
+                self.pen_outline_chk.blockSignals(True)
+                self.pen_outline_chk.setChecked(True)
+                self.pen_outline_chk.blockSignals(False)
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind == "pen":
+                if self.doc.update_item_style(
+                    self.selected_item_idx,
+                    pen_style=self.pen_style,
+                    outline_color=(self.outline_color if self.pen_outline_enabled else it.outline_color),
+                ):
+                    self._refresh_canvas()
+        if self.active_tool != "pen":
+            self.select_tool("pen")
+
+    def _on_font_family_changed(self) -> None:
+        self.font_path = str(self.font_family_combo.currentData() or "")
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind in ("text", "rect_text"):
+                if self.doc.update_item_style(self.selected_item_idx, font_path=self.font_path):
+                    self._refresh_canvas()
+
+    def _on_text_double_outline_toggled(self, checked: bool) -> None:
+        self.text_double_outline = bool(checked)
+        if self.text_double_outline:
+            self.text_outline = True
+            self.text_custom_outline = True
+            for chk in (getattr(self, "text_outline_chk", None), getattr(self, "text_custom_outline_chk", None)):
+                if chk is not None:
+                    chk.blockSignals(True)
+                    chk.setChecked(True)
+                    chk.blockSignals(False)
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind in ("text", "rect_text"):
+                if self.doc.update_item_style(
+                    self.selected_item_idx,
+                    outline=True,
+                    outline_color=(self.outline_color if self.text_custom_outline else it.outline_color),
+                    double_outline=self.text_double_outline,
+                ):
+                    self._refresh_canvas()
+
+    def insert_deco_stamp(self, stamp_kind: str) -> None:
+        bw, bh = self.doc.active_base_image.size
+        sz = max(44, min(160, int(min(bw, bh) * 0.22)))
+        # Offset slightly per existing stamp so multiple stamps don't overlap identically
+        offset = (len(self.doc.items) % 5) * 18 - 36
+        x0 = max(4, min(max(4, bw - sz - 4), (bw - sz) // 2 + offset))
+        y0 = max(4, min(max(4, bh - sz - 4), (bh - sz) // 2 + offset))
+        item = AnnotationItem(
+            kind="deco_stamp",
+            x0=x0,
+            y0=y0,
+            x1=x0 + sz,
+            y1=y0 + sz,
+            color=self.stroke_color,
+            outline_color=self.outline_color or "#FF5CA8",
+            outline_width=self.outline_width,
+            deco_kind=stamp_kind,
+            opacity=self.item_opacity,
+            shadow=self.item_shadow,
+        )
+        idx = self.doc.add_item(item)
+        self.select_tool("select")
+        self.set_selected_item(idx)
+        self._refresh_canvas()
+        self._toast("デコスタンプを配置しました（ドラッグで移動・四隅でリサイズ可）")
 
     def insert_image_stamp(self) -> None:
         stamp_img = read_clipboard_pil_image()
@@ -2508,6 +2610,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             outline=self.text_outline,
             outline_color=(self.outline_color if (self.text_outline and self.text_custom_outline) else ""),
             outline_width=self.outline_width,
+            font_path=self.font_path,
+            double_outline=self.text_double_outline,
             opacity=self.item_opacity,
             shadow=self.item_shadow,
         )
@@ -2582,6 +2686,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             width=self.stroke_width,
             outline_color=(self.outline_color if (self.active_tool == "pen" and self.pen_outline_enabled) else ""),
             outline_width=self.outline_width,
+            pen_style=(self.pen_style if self.active_tool == "pen" else "normal"),
             intensity=self.redact_intensity,
             brush_mode=self.brush_mode,
             opacity=self.item_opacity,
@@ -2623,6 +2728,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             outline=self.text_outline,
             outline_color=(self.outline_color if (tool == "rect_text" and self.text_outline and self.text_custom_outline) else ""),
             outline_width=self.outline_width,
+            font_path=self.font_path,
+            double_outline=self.text_double_outline,
             intensity=self.redact_intensity,
             tail_dir=self.callout_tail_dir,
             arrow_style=self.arrow_style,
