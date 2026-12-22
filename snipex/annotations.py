@@ -69,7 +69,7 @@ class AnnotationItem:
     bold: bool = True
     outline: bool = True
     outline_color: str = ""  # custom outline color hex (e.g. "#FF5CA8") for outlined pen & text
-    outline_width: int = 2  # outline thickness in px (1..8)
+    outline_width: int = 3  # outline thickness in px (1..8)
     intensity: int = 12  # block_size for mosaic / radius for blur
     brush_mode: str = "mosaic"  # "mosaic" | "blur" | "black" (for mosaic_brush)
     tail_dir: str = "bl"  # "bl" | "br" | "tl" | "tr" (for callout)

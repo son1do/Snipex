@@ -509,7 +509,7 @@ class _ImageCanvas(QWidget):
                 pen_w = max(1.5, self.editor.stroke_width * self.zoom)
             wpts = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points]
             if tool == "pen" and getattr(self.editor, "pen_outline_enabled", False) and getattr(self.editor, "outline_color", ""):
-                out_w = max(2.5, (self.editor.stroke_width + max(1, int(getattr(self.editor, "outline_width", 2))) * 2) * self.zoom)
+                out_w = max(2.5, (self.editor.stroke_width + max(1, int(getattr(self.editor, "outline_width", 3))) * 2) * self.zoom)
                 out_pen = QPen(QColor(self.editor.outline_color), out_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
                 painter.setPen(out_pen)
                 painter.setBrush(Qt.BrushStyle.NoBrush)

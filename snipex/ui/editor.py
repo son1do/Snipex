@@ -156,7 +156,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.pen_outline_enabled = False
         self.text_custom_outline = False
         self.outline_color = "#FF5CA8"
-        self.outline_width = 2
+        self.outline_width = 3
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
         self.brush_mode = "mosaic"
         self.retouch_mode = "dodge"

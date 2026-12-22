@@ -274,7 +274,7 @@ def draw_freehand_pil(
     width: int,
     translucent: bool = False,
     outline_color: tuple[int, int, int] | None = None,
-    outline_width: int = 2,
+    outline_width: int = 3,
 ) -> Image.Image:
     if len(points) < 2:
         return img
