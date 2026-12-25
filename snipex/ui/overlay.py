@@ -296,6 +296,10 @@ class _MonitorOverlayWindow(QWidget):
             self.session.cancel()
             return
         if event.button() == Qt.MouseButton.LeftButton:
+            try:
+                self.grabMouse()
+            except Exception:
+                pass
             px, py = get_cursor_pos()
             self.session.on_mouse_down(px, py)
 
@@ -305,6 +309,10 @@ class _MonitorOverlayWindow(QWidget):
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            try:
+                self.releaseMouse()
+            except Exception:
+                pass
             px, py = get_cursor_pos()
             self.session.on_mouse_up(px, py)
 
@@ -396,7 +404,11 @@ class CaptureOverlaySession(QObject):
             self.windows.append(win)
 
         for win in self.windows:
+            geom = win.screen_obj.geometry()
+            win.setGeometry(geom)
             win.show()
+            # Re-apply exact monitor geometry after show() so Windows multi-monitor negative-origin placement never drifts
+            win.setGeometry(geom)
             win.raise_()
         if self.windows:
             # Focus the monitor window containing the cursor so Esc/C/F/W work immediately on sub-monitors (#28)
@@ -404,6 +416,24 @@ class CaptureOverlaySession(QObject):
             focus_win = next((w for w in self.windows if w.phys_rect.contains(cx, cy)), self.windows[0])
             focus_win.activateWindow()
             focus_win.setFocus()
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                hwnd = int(focus_win.winId())
+                if hwnd:
+                    ctypes.windll.user32.SetWindowPos(
+                        wintypes.HWND(hwnd),
+                        wintypes.HWND(-1),  # HWND_TOPMOST
+                        0,
+                        0,
+                        0,
+                        0,
+                        0x0001 | 0x0002 | 0x0040,  # SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+                    )
+                    ctypes.windll.user32.SetForegroundWindow(wintypes.HWND(hwnd))
+            except Exception:
+                pass
 
         self._update_snap()
         self._poll_timer.start()
@@ -556,6 +586,10 @@ class CaptureOverlaySession(QObject):
     def _close_all(self) -> None:
         self._poll_timer.stop()
         for w in self.windows:
+            try:
+                w.releaseMouse()
+            except Exception:
+                pass
             w.close()
         self.windows.clear()
 
@@ -567,6 +601,15 @@ class CaptureOverlaySession(QObject):
         try:
             cropped = crop_from_virtual_capture(self.vcap, region)
             self.captured.emit(cropped, region)
+            return
+        except Exception:
+            pass
+        # Fallback to direct screen grab if virtual-capture bounds differed
+        try:
+            from ..capture_engine import capture_region
+
+            direct = capture_region(region)
+            self.captured.emit(direct, region)
         except Exception:
             self.cancelled.emit()
 

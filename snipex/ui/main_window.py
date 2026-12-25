@@ -1007,8 +1007,19 @@ class LauncherWindow(QMainWindow):
         self._handle_captured_image(img, app_name, mode)
 
     def _launch_overlay(self) -> None:
-        vcap = capture_virtual_screen()
-        uia_snap = collect_ui_elements()
+        try:
+            vcap = capture_virtual_screen()
+        except Exception as exc:
+            self._restore_hidden_editor()
+            if not self._editors:
+                self.show_and_raise()
+            QMessageBox.warning(self, "キャプチャ開始エラー", f"画面の取得に失敗しました:\n{exc}")
+            return
+
+        try:
+            uia_snap = collect_ui_elements()
+        except Exception:
+            uia_snap = None
 
         hints = {
             "normal": "ドラッグで選択 / クリックでUI吸着 / F:画面全体 / W:ウィンドウ / Tab・ホイールで階層切替 / Cで色コピー / Escで中止",
@@ -1032,13 +1043,21 @@ class LauncherWindow(QMainWindow):
         session.cancelled.connect(self._on_overlay_cancelled)
         self._active_overlay = session
         session.start()
+        if not session.windows:
+            self._active_overlay = None
+            self._restore_hidden_editor()
+            self.show_and_raise()
+            QMessageBox.warning(self, "キャプチャ開始エラー", "キャプチャ対象のモニターを検出できませんでした。")
 
     def _on_overlay_cancelled(self) -> None:
         self._active_overlay = None
         self._pending_delay = 0
         self._pending_region = None
+        had_hidden_editor = self._hidden_editor_for_capture is not None
         self._restore_hidden_editor()
         self.status_lbl.setText("キャプチャをキャンセルしました。")
+        if not had_hidden_editor and not self._replay_manager.is_running:
+            self.show_and_raise()
 
     def _on_overlay_captured(self, img: Image.Image | None, region: Rect) -> None:
         self._active_overlay = None

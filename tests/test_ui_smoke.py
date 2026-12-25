@@ -502,6 +502,14 @@ def test_launcher_close_hides_when_editor_open(tmp_path: Path):
     app.processEvents()
     assert len(win._editors) == 1
 
+    # Cancelling capture from launcher restores launcher window when replay is off
+    win.trigger_capture("normal")
+    assert win.isVisible() is False
+    win._overlay_launch_timer.stop()
+    win._on_overlay_cancelled()
+    app.processEvents()
+    assert win.isVisible() is True
+
     # Closing launcher while an editor window is visible hides launcher without quitting (#29)
     win.close()
     app.processEvents()
