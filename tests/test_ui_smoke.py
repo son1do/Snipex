@@ -478,6 +478,25 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     assert ed.doc.state.cutout_shape == "heart"
     ed._apply_shape_cutout("none")
 
+    # Continuous pen handwriting merges strokes into one layer without selection box, supports 1-click dot & per-stroke Undo
+    ed.select_tool("pen")
+    ed.pen_smooth_slider.setValue(60)
+    ed._commit_pen_smoothing_change()
+    assert ed.pen_smoothing == 60
+    before_cnt = len(ed.doc.items)
+    ed.commit_freehand_action([(20, 20), (40, 25), (60, 20)])
+    assert len(ed.doc.items) == before_cnt + 1
+    assert ed.selected_item_idx is None
+    ed.commit_freehand_action([(70, 25)])  # single-click dot merges into same pen layer
+    assert len(ed.doc.items) == before_cnt + 1
+    assert len(ed.doc.items[-1].all_strokes()) == 2
+    ed.undo()
+    assert len(ed.doc.items) == before_cnt + 1
+    assert len(ed.doc.items[-1].all_strokes()) == 1
+    ed._apply_stroke_color("#38BDF8")
+    ed.commit_freehand_action([(30, 50), (60, 55)])  # new color starts a new layer
+    assert len(ed.doc.items) == before_cnt + 2
+
     # Left & right inspector tabs fit within viewport width without horizontal overflow (#31)
     from PySide6.QtWidgets import QScrollArea
     for sc in ed.findChildren(QScrollArea):

@@ -88,19 +88,29 @@ class AnnotationItem:
     visible: bool = True  # layer visibility (#25)
     locked: bool = False  # layer lock (#25)
     points: list[tuple[int, int]] = field(default_factory=list)
+    strokes: list[list[tuple[int, int]]] = field(default_factory=list)
     id: str = field(default_factory=lambda: uuid.uuid4().hex[:8])
 
+    def all_strokes(self) -> list[list[tuple[int, int]]]:
+        if self.strokes:
+            return [s for s in self.strokes if s]
+        if self.points:
+            return [self.points]
+        return []
+
     def bounds(self) -> Rect:
-        if self.kind in ("pen", "highlighter", "mosaic_brush") and self.points:
-            xs = [p[0] for p in self.points]
-            ys = [p[1] for p in self.points]
-            pad = max(6, self.width * (3 if self.kind == "mosaic_brush" else 1))
-            return Rect(
-                min(xs) - pad,
-                min(ys) - pad,
-                max(12, max(xs) - min(xs) + pad * 2),
-                max(12, max(ys) - min(ys) + pad * 2),
-            )
+        if self.kind in ("pen", "highlighter", "mosaic_brush"):
+            sts = self.all_strokes()
+            if sts:
+                xs = [p[0] for s in sts for p in s]
+                ys = [p[1] for s in sts for p in s]
+                pad = max(6, self.width * (3 if self.kind == "mosaic_brush" else 1) + (self.outline_width * 2 if self.outline_color else 0))
+                return Rect(
+                    min(xs) - pad,
+                    min(ys) - pad,
+                    max(12, max(xs) - min(xs) + pad * 2),
+                    max(12, max(ys) - min(ys) + pad * 2),
+                )
         if self.kind == "text":
             return measure_text_bounds(self.x0, self.y0, self.text, self.font_size, self.bold, font_path=self.font_path)
         lx0, ly0 = min(self.x0, self.x1), min(self.y0, self.y1)
@@ -114,6 +124,8 @@ class AnnotationItem:
         self.y1 += dy
         if self.points:
             self.points = [(px + dx, py + dy) for (px, py) in self.points]
+        if self.strokes:
+            self.strokes = [[(px + dx, py + dy) for (px, py) in s] for s in self.strokes]
 
     def scale_coords(self, sx: float, sy: float) -> None:
         """Scale coordinates and stroke/font sizes proportionally after an image resize (#26)."""
@@ -123,6 +135,11 @@ class AnnotationItem:
         self.y1 = int(round(self.y1 * sy))
         if self.points:
             self.points = [(int(round(px * sx)), int(round(py * sy))) for (px, py) in self.points]
+        if self.strokes:
+            self.strokes = [
+                [(int(round(px * sx)), int(round(py * sy))) for (px, py) in s]
+                for s in self.strokes
+            ]
         s_avg = (sx + sy) * 0.5
         self.width = max(1, int(round(self.width * s_avg)))
         self.font_size = max(8, int(round(self.font_size * s_avg)))
@@ -162,15 +179,24 @@ class AnnotationItem:
             self.x1, self.y1 = max(nx0, nx1), max(ny0, ny1)
         if self.points:
             self.points = [_xf(px, py) for (px, py) in self.points]
+        if self.strokes:
+            self.strokes = [[_xf(px, py) for (px, py) in s] for s in self.strokes]
 
     def hit_test(self, px: int, py: int, tolerance: int = 8) -> bool:
-        if self.kind in ("pen", "highlighter", "mosaic_brush") and len(self.points) >= 2:
-            tol = max(tolerance, self.width * (3 if self.kind == "mosaic_brush" else 1) + 6)
-            for i in range(len(self.points) - 1):
-                p0, p1 = self.points[i], self.points[i + 1]
-                if _point_to_segment_dist(px, py, p0[0], p0[1], p1[0], p1[1]) <= tol:
-                    return True
-            return False
+        if self.kind in ("pen", "highlighter", "mosaic_brush"):
+            sts = self.all_strokes()
+            if sts:
+                tol = max(tolerance, self.width * (3 if self.kind == "mosaic_brush" else 1) + 6)
+                for s in sts:
+                    if len(s) == 1:
+                        if math.hypot(px - s[0][0], py - s[0][1]) <= tol:
+                            return True
+                    else:
+                        for i in range(len(s) - 1):
+                            p0, p1 = s[i], s[i + 1]
+                            if _point_to_segment_dist(px, py, p0[0], p0[1], p1[0], p1[1]) <= tol:
+                                return True
+                return False
         if self.kind == "arrow":
             tol = max(tolerance, self.width + 6)
             if self.arrow_style == "curve":
@@ -617,6 +643,26 @@ class AnnotationDocument:
         nxt.items.append(item)
         self._push_state(nxt, f"注釈追加 ({item.kind})")
         return len(nxt.items) - 1
+
+    def append_stroke_to_item(self, index: int, stroke: list[tuple[int, int]]) -> int:
+        """Append a new stroke into an existing freehand item while keeping per-stroke Undo."""
+        if not stroke or not (0 <= index < len(self.items)):
+            return index
+        nxt = self._clone_state()
+        it = nxt.items[index]
+        if not it.strokes:
+            if it.points:
+                it.strokes = [list(it.points)]
+            else:
+                it.strokes = []
+        it.strokes.append(list(stroke))
+        if not it.points:
+            it.points = list(stroke)
+        xs = [p[0] for s in it.strokes for p in s]
+        ys = [p[1] for s in it.strokes for p in s]
+        it.x0, it.y0, it.x1, it.y1 = min(xs), min(ys), max(xs), max(ys)
+        self._push_state(nxt, f"ペン描画 ({len(it.strokes)}画)")
+        return index
 
     def add_items(self, new_items: list[AnnotationItem]) -> None:
         if not new_items:
@@ -1515,18 +1561,21 @@ class AnnotationDocument:
                 outline_color=oc,
                 outline_width=item.outline_width,
             )
-        if item.kind == "pen" and item.points:
-            oc = hex_to_rgb(item.outline_color) if item.outline_color else None
-            return draw_freehand_pil(
-                canvas,
-                item.points,
-                rgb,
-                item.width,
-                translucent=False,
-                outline_color=oc,
-                outline_width=item.outline_width,
-                pen_style=item.pen_style,
-            )
+        if item.kind == "pen":
+            sts = item.all_strokes()
+            if sts:
+                oc = hex_to_rgb(item.outline_color) if item.outline_color else None
+                return draw_freehand_pil(
+                    canvas,
+                    sts[0],
+                    rgb,
+                    item.width,
+                    translucent=False,
+                    outline_color=oc,
+                    outline_width=item.outline_width,
+                    pen_style=item.pen_style,
+                    strokes=sts,
+                )
         if item.kind == "arrow":
             return draw_arrow_pil(
                 canvas,
@@ -1601,60 +1650,28 @@ class AnnotationDocument:
             )
         return canvas
 
-    def render(self) -> Image.Image:
-        # Start from cached transformed + enhanced base image (#9)
-        out = self.enhanced_base_image.copy()
-        visible_items = [it for it in self.items if it.visible]
+    def _apply_vector_item_layer(self, out: Image.Image, item: AnnotationItem) -> Image.Image:
+        needs_layer = item.shadow or item.opacity < 0.995
+        if not needs_layer:
+            return self._draw_single_vector_item(out, item)
+        layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
+        layer = self._draw_single_vector_item(layer, item)
+        if item.opacity < 0.995:
+            alpha = layer.getchannel("A")
+            op = max(0.15, min(1.0, float(item.opacity)))
+            layer.putalpha(alpha.point(lambda a: int(round(a * op))))
+        has_alpha = out.mode == "RGBA"
+        base_rgba = out.convert("RGBA")
+        if item.shadow:
+            sh_a = layer.getchannel("A").filter(ImageFilter.GaussianBlur(radius=3.5))
+            sh_a = sh_a.point(lambda a: int(round(a * 0.48)))
+            sh_layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
+            sh_layer.putalpha(sh_a)
+            base_rgba.alpha_composite(sh_layer, (3, 4))
+        base_rgba.alpha_composite(layer)
+        return base_rgba if has_alpha else base_rgba.convert("RGB")
 
-        # 1. Privacy redactions (rectangles & freehand mosaic/blur/black brush)
-        for item in visible_items:
-            if item.kind in ("mosaic", "blur", "black"):
-                out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
-            elif item.kind == "mosaic_brush" and item.points:
-                out = draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
-
-        # 1.5 Portrait-style selective focus blur (#7)
-        focus_items = [item for item in visible_items if item.kind == "focus_blur"]
-        if focus_items:
-            avg_rad = int(round(sum(i.intensity for i in focus_items) / len(focus_items)))
-            out = apply_focus_blur_pil(out, [i.bounds() for i in focus_items], radius=avg_rad)
-
-        # 2. Spotlights combined
-        spotlights = [item.bounds() for item in visible_items if item.kind == "spotlight"]
-        if spotlights:
-            out = apply_spotlight(out, spotlights)
-
-        # 3. Freehand highlighters (behind crisp lines/text)
-        for item in visible_items:
-            if item.kind == "highlighter" and item.points:
-                out = draw_freehand_pil(out, item.points, hex_to_rgb(item.color), item.width, translucent=True)
-
-        # 4. Vector drawings & image stamps (with optional opacity #5 and drop shadow #6)
-        vector_kinds = ("image_stamp", "deco_stamp", "pen", "arrow", "rect", "ellipse", "callout", "rect_text", "text")
-        for item in visible_items:
-            if item.kind not in vector_kinds:
-                continue
-            needs_layer = item.shadow or item.opacity < 0.995
-            if not needs_layer:
-                out = self._draw_single_vector_item(out, item)
-                continue
-            layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
-            layer = self._draw_single_vector_item(layer, item)
-            if item.opacity < 0.995:
-                alpha = layer.getchannel("A")
-                op = max(0.15, min(1.0, float(item.opacity)))
-                layer.putalpha(alpha.point(lambda a: int(round(a * op))))
-            has_alpha = out.mode == "RGBA"
-            base_rgba = out.convert("RGBA")
-            if item.shadow:
-                sh_a = layer.getchannel("A").filter(ImageFilter.GaussianBlur(radius=3.5))
-                sh_a = sh_a.point(lambda a: int(round(a * 0.48)))
-                sh_layer = Image.new("RGBA", out.size, (0, 0, 0, 0))
-                sh_layer.putalpha(sh_a)
-                base_rgba.alpha_composite(sh_layer, (3, 4))
-            base_rgba.alpha_composite(layer)
-            out = base_rgba if has_alpha else base_rgba.convert("RGB")
-
+    def _apply_post_fx(self, out: Image.Image) -> Image.Image:
         # 5. Watermark (#19 position / opacity / size, #20 custom PNG logo)
         if self.state.watermark_enabled:
             if self.state.watermark_logo_bytes:
@@ -1686,5 +1703,54 @@ class AnnotationDocument:
                 inner_border=bool(self._effective("frame_border")),
                 aspect_fit=str(self._effective("frame_aspect")),
             )
-
         return out
+
+    def render_pre_postfx(self, exclude_index: int | None = None) -> Image.Image:
+        """Render base + all annotations (optionally skipping one item) before watermark/frame."""
+        out = self.enhanced_base_image.copy()
+        visible_items = [
+            it for idx, it in enumerate(self.items)
+            if it.visible and idx != exclude_index
+        ]
+
+        # 1. Privacy redactions (rectangles & freehand mosaic/blur/black brush)
+        for item in visible_items:
+            if item.kind in ("mosaic", "blur", "black"):
+                out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
+            elif item.kind == "mosaic_brush" and item.points:
+                out = draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
+
+        # 1.5 Portrait-style selective focus blur (#7)
+        focus_items = [item for item in visible_items if item.kind == "focus_blur"]
+        if focus_items:
+            avg_rad = int(round(sum(i.intensity for i in focus_items) / len(focus_items)))
+            out = apply_focus_blur_pil(out, [i.bounds() for i in focus_items], radius=avg_rad)
+
+        # 2. Spotlights combined
+        spotlights = [item.bounds() for item in visible_items if item.kind == "spotlight"]
+        if spotlights:
+            out = apply_spotlight(out, spotlights)
+
+        # 3. Freehand highlighters (behind crisp lines/text)
+        for item in visible_items:
+            if item.kind == "highlighter":
+                sts = item.all_strokes()
+                if sts:
+                    out = draw_freehand_pil(out, sts[0], hex_to_rgb(item.color), item.width, translucent=True, strokes=sts)
+
+        # 4. Vector drawings & image stamps (with optional opacity #5 and drop shadow #6)
+        vector_kinds = ("image_stamp", "deco_stamp", "pen", "arrow", "rect", "ellipse", "callout", "rect_text", "text")
+        for item in visible_items:
+            if item.kind not in vector_kinds:
+                continue
+            out = self._apply_vector_item_layer(out, item)
+        return out
+
+    def composite_pen_item(self, cached_pre_postfx: Image.Image, item: AnnotationItem) -> Image.Image:
+        """Fast incremental render: composite one active pen item onto cached base + post-fx."""
+        out = self._apply_vector_item_layer(cached_pre_postfx, item)
+        return self._apply_post_fx(out)
+
+    def render(self) -> Image.Image:
+        out = self.render_pre_postfx(exclude_index=None)
+        return self._apply_post_fx(out)

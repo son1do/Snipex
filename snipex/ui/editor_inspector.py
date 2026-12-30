@@ -363,6 +363,17 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         unit="px",
     )
 
+    editor.pen_smooth_lbl, editor.pen_smooth_slider = _make_slider_row(
+        c_stroke,
+        f"手ブレ補正: {editor.pen_smoothing}%",
+        0,
+        100,
+        editor.pen_smoothing,
+        editor._on_pen_smoothing_preview,
+        editor._commit_pen_smoothing_change,
+        unit="%",
+    )
+
     out_pre_row = QHBoxLayout()
     out_pre_row.setSpacing(3)
     for plbl, inner_c, outer_c in (

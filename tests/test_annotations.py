@@ -930,3 +930,63 @@ def test_gal_deco_pens_stamps_cutouts_and_glamour_effects():
     assert not np.array_equal(np.asarray(doc_g.render()), base_arr)
     assert doc_g.reset_style() is True
     assert np.array_equal(np.asarray(doc_g.render()), base_arr)
+
+
+def test_smooth_multi_stroke_pen_dot_and_per_stroke_undo():
+    from snipex.annotation_renderers import smooth_freehand_points
+
+    raw = [(10, 10), (40, 10), (40, 40)]
+    sm = smooth_freehand_points(raw, subdivisions=4)
+    assert len(sm) > len(raw)
+    assert sm[0] == (10.0, 10.0)
+    assert (40.0, 10.0) in sm
+    assert sm[-1] == (40.0, 40.0)
+
+    base = Image.new("RGB", (200, 160), (20, 24, 34))
+    doc = AnnotationDocument(base)
+
+    # First stroke: horizontal white core with pink outline
+    s1 = [(30, 80), (80, 80), (130, 80)]
+    idx = doc.add_item(
+        AnnotationItem(
+            kind="pen",
+            x0=30,
+            y0=80,
+            x1=130,
+            y1=80,
+            color="#FFFFFF",
+            width=6,
+            outline_color="#FF5CA8",
+            outline_width=3,
+            pen_style="normal",
+            points=list(s1),
+            strokes=[list(s1)],
+        )
+    )
+    # Second stroke crosses the first at (80, 80) — appended into the same layer
+    s2 = [(80, 30), (80, 80), (80, 130)]
+    doc.append_stroke_to_item(idx, s2)
+    # Third stroke: single-click dot at (160, 80)
+    doc.append_stroke_to_item(idx, [(160, 80)])
+
+    assert len(doc.items) == 1
+    assert len(doc.items[0].all_strokes()) == 3
+    assert doc.items[0].hit_test(160, 80) is True
+
+    rendered = doc.render()
+    # Intersection pixel (80, 80) must be bright white core (not cut by pink outline)
+    r_c, g_c, b_c = rendered.getpixel((80, 80))
+    assert r_c > 240 and g_c > 240 and b_c > 240
+    # Single-click dot pixel (160, 80) must also be painted white
+    r_d, g_d, b_d = rendered.getpixel((160, 80))
+    assert r_d > 240 and g_d > 240 and b_d > 240
+
+    # Incremental pen composite must match full render exactly
+    cached = doc.render_pre_postfx(exclude_index=idx)
+    fast = doc.composite_pen_item(cached, doc.items[idx])
+    assert np.array_equal(np.asarray(fast), np.asarray(rendered))
+
+    # Per-stroke Undo reverts only the dot, keeping the first two strokes in the same layer
+    assert doc.undo() is True
+    assert len(doc.items) == 1
+    assert len(doc.items[0].all_strokes()) == 2

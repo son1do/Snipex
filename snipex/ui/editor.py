@@ -160,6 +160,9 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.font_path = ""
         self.outline_color = "#FF5CA8"
         self.outline_width = 3
+        self.pen_smoothing = int(config.get("editor_pen_smoothing", 45))
+        self._active_pen_item_idx: int | None = None
+        self._pen_base_cache: Image.Image | None = None
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
         self.brush_mode = "mosaic"
         self.retouch_mode = "dodge"
@@ -201,6 +204,11 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self._hist_timer.setSingleShot(True)
         self._hist_timer.setInterval(80)
         self._hist_timer.timeout.connect(self._update_histogram_live)
+
+        self._pen_post_timer = QTimer(self)
+        self._pen_post_timer.setSingleShot(True)
+        self._pen_post_timer.setInterval(240)
+        self._pen_post_timer.timeout.connect(self._flush_pen_post_update)
 
         self._child_editors: list["EditorWindow"] = []
         self._themed_icon_buttons: list[tuple[QPushButton, str]] = []
@@ -257,7 +265,33 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         prefix = "● " if dirty else ""
         self.title_bar.set_title(f"{prefix}Snipex Editor — {self.app_name}")
 
+    def _reset_pen_session(self) -> None:
+        self._active_pen_item_idx = None
+        self._pen_base_cache = None
+
+    def _flush_pen_post_update(self) -> None:
+        self._update_dirty_indicator()
+        self._sync_inspector_controls()
+        self._update_status()
+        self._schedule_size_estimate()
+        if hasattr(self, "histogram_widget"):
+            self.histogram_widget.update_image(self._rendered_image)
+        self._update_clipping_overlay()
+        if hasattr(self, "_palette_timer"):
+            self._palette_timer.start()
+
+    def _refresh_canvas_fast_pen(self, pen_idx: int) -> None:
+        """Ultra-fast incremental canvas update during continuous pen handwriting."""
+        self._dirty_since_export = True
+        if self._pen_base_cache is None or not (0 <= pen_idx < len(self.doc.items)):
+            self._rendered_image = self.doc.render()
+        else:
+            self._rendered_image = self.doc.composite_pen_item(self._pen_base_cache, self.doc.items[pen_idx])
+        self.canvas.set_image(self._rendered_image)
+        self._pen_post_timer.start()
+
     def _refresh_canvas(self, mark_dirty: bool = True) -> None:
+        self._pen_base_cache = None
         if mark_dirty:
             self._dirty_since_export = True
         self._rendered_image = self.doc.render()
@@ -2383,7 +2417,19 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.select_tool(str(preset.get("tool", "arrow")))
         self._toast(f"プリセット [{preset.get('key')}] {preset.get('name')}")
 
+    def _on_pen_smoothing_preview(self, val: int) -> None:
+        self.pen_smoothing = max(0, min(100, int(val)))
+        if hasattr(self, "pen_smooth_lbl"):
+            self.pen_smooth_lbl.setText(f"手ブレ補正: {self.pen_smoothing}%")
+
+    def _commit_pen_smoothing_change(self) -> None:
+        if hasattr(self, "pen_smooth_slider"):
+            self.pen_smoothing = max(0, min(100, int(self.pen_smooth_slider.value())))
+        self.config.set("editor_pen_smoothing", self.pen_smoothing)
+
     def select_tool(self, tool_id: str) -> None:
+        if tool_id != "pen":
+            self._reset_pen_session()
         self.active_tool = tool_id
         for tid, btn in self._tool_buttons.items():
             is_sel = tid == tool_id
@@ -2548,10 +2594,14 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             self._chip_hist.setText(f"履歴 {self.doc.history_index + 1}/{self.doc.history_length}")
 
     def undo(self) -> None:
+        self._pen_base_cache = None
         if self.doc.undo():
+            if self._active_pen_item_idx is not None and self._active_pen_item_idx >= len(self.doc.items):
+                self._active_pen_item_idx = None
             self._refresh_canvas()
 
     def redo(self) -> None:
+        self._pen_base_cache = None
         if self.doc.redo():
             self._refresh_canvas()
 
@@ -2671,9 +2721,68 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         )
         self._refresh_canvas()
 
+    def _can_append_to_active_pen(self) -> bool:
+        idx = self._active_pen_item_idx
+        if idx is None or not (0 <= idx < len(self.doc.items)):
+            return False
+        it = self.doc.items[idx]
+        cur_outline = self.outline_color if self.pen_outline_enabled else ""
+        return (
+            it.kind == "pen"
+            and it.visible
+            and not it.locked
+            and it.color == self.stroke_color
+            and it.width == self.stroke_width
+            and it.outline_color == cur_outline
+            and it.outline_width == self.outline_width
+            and it.pen_style == self.pen_style
+            and abs(it.opacity - self.item_opacity) < 1e-3
+            and it.shadow == self.item_shadow
+        )
+
     def commit_freehand_action(self, points: list[tuple[int, int]]) -> None:
-        if len(points) < 2:
+        if not points:
             return
+        if self.active_tool == "pen":
+            if self._can_append_to_active_pen() and self._active_pen_item_idx is not None:
+                idx = self._active_pen_item_idx
+                if self._pen_base_cache is None:
+                    self._pen_base_cache = self.doc.render_pre_postfx(exclude_index=idx)
+                self.doc.append_stroke_to_item(idx, points)
+                self.selected_item_idx = None
+                self._refresh_canvas_fast_pen(idx)
+                return
+
+            xs = [p[0] for p in points]
+            ys = [p[1] for p in points]
+            item = AnnotationItem(
+                kind="pen",
+                x0=min(xs),
+                y0=min(ys),
+                x1=max(xs),
+                y1=max(ys),
+                color=self.stroke_color,
+                width=self.stroke_width,
+                outline_color=(self.outline_color if self.pen_outline_enabled else ""),
+                outline_width=self.outline_width,
+                pen_style=self.pen_style,
+                intensity=self.redact_intensity,
+                brush_mode=self.brush_mode,
+                opacity=self.item_opacity,
+                shadow=self.item_shadow,
+                points=list(points),
+                strokes=[list(points)],
+            )
+            self._pen_base_cache = self.doc.render_pre_postfx(exclude_index=None)
+            idx = self.doc.add_item(item)
+            self._active_pen_item_idx = idx
+            self.selected_item_idx = None
+            self._refresh_canvas_fast_pen(idx)
+            return
+
+        self._reset_pen_session()
+        if len(points) < 2 and self.active_tool == "mosaic_brush":
+            points = [points[0], (points[0][0] + 1, points[0][1])]
         xs = [p[0] for p in points]
         ys = [p[1] for p in points]
         item = AnnotationItem(
@@ -2684,17 +2793,18 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             y1=max(ys),
             color=self.stroke_color,
             width=self.stroke_width,
-            outline_color=(self.outline_color if (self.active_tool == "pen" and self.pen_outline_enabled) else ""),
+            outline_color="",
             outline_width=self.outline_width,
-            pen_style=(self.pen_style if self.active_tool == "pen" else "normal"),
+            pen_style="normal",
             intensity=self.redact_intensity,
             brush_mode=self.brush_mode,
             opacity=self.item_opacity,
             shadow=self.item_shadow,
-            points=points,
+            points=list(points),
+            strokes=[list(points)],
         )
-        idx = self.doc.add_item(item)
-        self.set_selected_item(idx)
+        self.doc.add_item(item)
+        self.selected_item_idx = None
         self._refresh_canvas()
 
     def commit_drag_action(self, p0: tuple[int, int], p1: tuple[int, int]) -> None:

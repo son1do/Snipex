@@ -425,6 +425,63 @@ def _sample_polyline_spaced(points: list[tuple[int, int]], spacing: float) -> li
     return out
 
 
+def smooth_freehand_points(
+    points: list[tuple[int, int]],
+    subdivisions: int = 4,
+) -> list[tuple[float, float]]:
+    """Interpolate a raw polyline with a Catmull-Rom spline passing through every control point."""
+    if len(points) <= 2 or subdivisions <= 1:
+        return [(float(p[0]), float(p[1])) for p in points]
+    pts: list[tuple[float, float]] = [(float(p[0]), float(p[1])) for p in points]
+    out: list[tuple[float, float]] = [pts[0]]
+    n = len(pts)
+    for i in range(n - 1):
+        p0 = pts[i - 1] if i > 0 else pts[0]
+        p1 = pts[i]
+        p2 = pts[i + 1]
+        p3 = pts[i + 2] if i + 2 < n else pts[-1]
+        seg_len = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        steps = 1 if seg_len < 2.0 else max(2, min(subdivisions, int(math.ceil(seg_len / 3.0))))
+        for s in range(1, steps + 1):
+            t = s / float(steps)
+            t2 = t * t
+            t3 = t2 * t
+            x = 0.5 * (
+                (2.0 * p1[0])
+                + (-p0[0] + p2[0]) * t
+                + (2.0 * p0[0] - 5.0 * p1[0] + 4.0 * p2[0] - p3[0]) * t2
+                + (-p0[0] + 3.0 * p1[0] - 3.0 * p2[0] + p3[0]) * t3
+            )
+            y = 0.5 * (
+                (2.0 * p1[1])
+                + (-p0[1] + p2[1]) * t
+                + (2.0 * p0[1] - 5.0 * p1[1] + 4.0 * p2[1] - p3[1]) * t2
+                + (-p0[1] + 3.0 * p1[1] - 3.0 * p2[1] + p3[1]) * t3
+            )
+            out.append((x, y))
+    return out
+
+
+def _draw_polyline_with_caps(
+    draw: ImageDraw.ImageDraw,
+    pts: list[tuple[float, float]],
+    fill: tuple[int, ...],
+    width: float,
+) -> None:
+    if not pts:
+        return
+    iw = max(1, int(round(width)))
+    r = width * 0.5
+    if len(pts) == 1:
+        cx, cy = pts[0]
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
+        return
+    ipts = [(int(round(x)), int(round(y))) for x, y in pts]
+    draw.line(ipts, fill=fill, width=iw, joint="curve")
+    for cx, cy in (pts[0], pts[-1]):
+        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
+
+
 def draw_freehand_pil(
     img: Image.Image,
     points: list[tuple[int, int]],
@@ -434,49 +491,93 @@ def draw_freehand_pil(
     outline_color: tuple[int, int, int] | None = None,
     outline_width: int = 3,
     pen_style: str = "normal",
+    strokes: list[list[tuple[int, int]]] | None = None,
 ) -> Image.Image:
-    if len(points) < 2:
+    raw_strokes = [s for s in (strokes if strokes is not None else [points]) if len(s) >= 1]
+    if not raw_strokes:
         return img
-    if translucent:
-        has_alpha = img.mode == "RGBA"
-        base = img.convert("RGBA")
-        overlay = Image.new("RGBA", base.size, (0, 0, 0, 0))
-        draw = ImageDraw.Draw(overlay)
-        w = max(10, width * 3)
-        draw.line(points, fill=(*color, 95), width=w, joint="curve")
-        r = w // 2
-        for px, py in (points[0], points[-1]):
-            draw.ellipse((px - r, py - r, px + r, py + r), fill=(*color, 95))
-        merged = Image.alpha_composite(base, overlay)
-        return merged if has_alpha else merged.convert("RGB")
 
+    smooth_strokes = [smooth_freehand_points(s, subdivisions=4) for s in raw_strokes]
     inner_w = max(1, int(width))
     ow = max(1, int(outline_width))
 
-    # Neon glow pen (#2)
+    # Compute tight bounding box for fast 2x supersampled anti-aliased rendering
+    all_xs = [p[0] for s in smooth_strokes for p in s]
+    all_ys = [p[1] for s in smooth_strokes for p in s]
+    if translucent:
+        max_rad = max(10, inner_w * 3) * 0.6 + 4.0
+    elif pen_style == "neon":
+        max_rad = (inner_w + ow * 4 + 6) * 0.5 + max(3.0, ow * 2.2) * 3.0 + 6.0
+    elif pen_style == "sparkle":
+        max_rad = max(10.0, inner_w * 3.6 + ow + 8.0)
+    elif pen_style == "pearl":
+        max_rad = max(8.0, inner_w * 2.2 + ow + 6.0)
+    elif pen_style == "double_outline":
+        max_rad = (inner_w + ow * 2 + max(2, ow) * 2) * 0.5 + 4.0
+    elif outline_color is not None:
+        max_rad = (inner_w + ow * 2) * 0.5 + 4.0
+    else:
+        max_rad = inner_w * 0.5 + 4.0
+
+    pad = int(math.ceil(max_rad)) + 2
+    bx0 = max(0, int(math.floor(min(all_xs))) - pad)
+    by0 = max(0, int(math.floor(min(all_ys))) - pad)
+    bx1 = min(img.width, int(math.ceil(max(all_xs))) + pad + 1)
+    by1 = min(img.height, int(math.ceil(max(all_ys))) + pad + 1)
+    crop_w = bx1 - bx0
+    crop_h = by1 - by0
+    if crop_w <= 0 or crop_h <= 0:
+        return img
+
+    scale = 2 if (crop_w * crop_h <= 2_500_000) else 1
+    sw, sh = crop_w * scale, crop_h * scale
+    local_strokes = [
+        [((px - bx0) * scale, (py - by0) * scale) for px, py in s]
+        for s in smooth_strokes
+    ]
+    s_inner_w = float(inner_w * scale)
+    s_ow = float(ow * scale)
+
+    has_alpha = img.mode == "RGBA"
+    base = img.convert("RGBA")
+
+    def _composite_local(layer_hi: Image.Image) -> Image.Image:
+        layer = (
+            layer_hi.resize((crop_w, crop_h), Image.Resampling.BILINEAR)
+            if scale > 1
+            else layer_hi
+        )
+        out_rgba = base.copy()
+        out_rgba.alpha_composite(layer, (bx0, by0))
+        return out_rgba if has_alpha else out_rgba.convert("RGB")
+
+    if translucent:
+        layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(layer)
+        w = max(10, inner_w * 3) * scale
+        fill_c = (*color, 95)
+        for s in local_strokes:
+            _draw_polyline_with_caps(draw, s, fill_c, float(w))
+        return _composite_local(layer)
+
+    # Neon glow pen (#2) — draw all strokes per layer so intersections merge cleanly
     if pen_style == "neon":
-        has_alpha = img.mode == "RGBA"
-        base = img.convert("RGBA")
         glow_col = outline_color or color
-        glow_wide = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        glow_wide = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         gd1 = ImageDraw.Draw(glow_wide)
-        gw1 = inner_w + ow * 4 + 6
-        gd1.line(points, fill=(*glow_col, 210), width=gw1, joint="curve")
-        r1 = gw1 // 2
-        for px, py in (points[0], points[-1]):
-            gd1.ellipse((px - r1, py - r1, px + r1, py + r1), fill=(*glow_col, 210))
-        glow_wide = glow_wide.filter(ImageFilter.GaussianBlur(radius=max(3.0, ow * 2.2)))
+        gw1 = (inner_w + ow * 4 + 6) * scale
+        for s in local_strokes:
+            _draw_polyline_with_caps(gd1, s, (*glow_col, 210), float(gw1))
+        glow_wide = glow_wide.filter(ImageFilter.GaussianBlur(radius=max(3.0, ow * 2.2) * scale))
 
-        glow_mid = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        glow_mid = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         gd2 = ImageDraw.Draw(glow_mid)
-        gw2 = inner_w + ow * 2
-        gd2.line(points, fill=(*glow_col, 245), width=gw2, joint="curve")
-        r2 = gw2 // 2
-        for px, py in (points[0], points[-1]):
-            gd2.ellipse((px - r2, py - r2, px + r2, py + r2), fill=(*glow_col, 245))
-        glow_mid = glow_mid.filter(ImageFilter.GaussianBlur(radius=max(1.2, ow * 0.7)))
+        gw2 = (inner_w + ow * 2) * scale
+        for s in local_strokes:
+            _draw_polyline_with_caps(gd2, s, (*glow_col, 245), float(gw2))
+        glow_mid = glow_mid.filter(ImageFilter.GaussianBlur(radius=max(1.2, ow * 0.7) * scale))
 
-        core = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        core = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         cd = ImageDraw.Draw(core)
         core_col = (
             min(255, int(color[0] * 0.35 + 255 * 0.65)),
@@ -484,128 +585,130 @@ def draw_freehand_pil(
             min(255, int(color[2] * 0.35 + 255 * 0.65)),
             255,
         )
-        cd.line(points, fill=core_col, width=max(2, inner_w), joint="curve")
-        rc = max(1, inner_w // 2)
-        for px, py in (points[0], points[-1]):
-            cd.ellipse((px - rc, py - rc, px + rc, py + rc), fill=core_col)
+        for s in local_strokes:
+            _draw_polyline_with_caps(cd, s, core_col, float(max(2, inner_w) * scale))
 
-        merged = Image.alpha_composite(base, glow_wide)
-        merged = Image.alpha_composite(merged, glow_mid)
-        merged = Image.alpha_composite(merged, core)
-        return merged if has_alpha else merged.convert("RGB")
+        combined = Image.alpha_composite(glow_wide, glow_mid)
+        combined = Image.alpha_composite(combined, core)
+        return _composite_local(combined)
 
     # Sparkle / heart scatter brush (#1)
     if pen_style == "sparkle":
-        has_alpha = img.mode == "RGBA"
-        base = img.convert("RGBA")
-        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         ld = ImageDraw.Draw(layer)
-        step = max(14.0, inner_w * 3.4)
-        samples = _sample_polyline_spaced(points, step)
+        step = max(14.0, inner_w * 3.4) * scale
         border_c = (*outline_color, 255) if outline_color else (255, 92, 168, 255)
         fill_c = (*color, 255)
-        for idx, (sx, sy) in enumerate(samples):
-            # Deterministic scatter jitter around stroke
-            ang = (idx * 2.39996) % (2.0 * math.pi)
-            rad_off = ((idx * 17) % 10) * 0.1 * max(4.0, inner_w * 1.4)
-            cx = sx + math.cos(ang) * rad_off
-            cy = sy + math.sin(ang) * rad_off
-            sz = max(6.0, inner_w * (1.25 + (idx % 3) * 0.35))
-            kind = idx % 4
-            if kind == 0:
-                ld.polygon(_four_point_star(cx, cy, sz + ow, (sz + ow) * 0.30), fill=border_c)
-                ld.polygon(_four_point_star(cx, cy, sz, sz * 0.26), fill=fill_c)
-            elif kind == 1:
-                ld.polygon(_heart_polygon(cx, cy, sz * 0.95 + ow * 0.7), fill=border_c)
-                ld.polygon(_heart_polygon(cx, cy, sz * 0.80), fill=fill_c)
-            elif kind == 2:
-                ld.polygon(_five_point_star(cx, cy, sz * 0.95 + ow * 0.7, sz * 0.42), fill=border_c)
-                ld.polygon(_five_point_star(cx, cy, sz * 0.78, sz * 0.34), fill=fill_c)
+        g_idx = 0
+        for s in local_strokes:
+            if len(s) == 1:
+                samples = [s[0]]
             else:
-                dr = max(2.5, sz * 0.32)
-                ld.ellipse((cx - dr - ow * 0.5, cy - dr - ow * 0.5, cx + dr + ow * 0.5, cy + dr + ow * 0.5), fill=border_c)
-                ld.ellipse((cx - dr, cy - dr, cx + dr, cy + dr), fill=fill_c)
-        merged = Image.alpha_composite(base, layer)
-        return merged if has_alpha else merged.convert("RGB")
+                samples = _sample_polyline_spaced([(int(round(x)), int(round(y))) for x, y in s], step)
+            for sx, sy in samples:
+                idx = g_idx
+                g_idx += 1
+                ang = (idx * 2.39996) % (2.0 * math.pi)
+                rad_off = ((idx * 17) % 10) * 0.1 * max(4.0, inner_w * 1.4) * scale if len(s) > 1 else 0.0
+                cx = sx + math.cos(ang) * rad_off
+                cy = sy + math.sin(ang) * rad_off
+                sz = max(6.0, inner_w * (1.25 + (idx % 3) * 0.35)) * scale
+                kind = idx % 4
+                if kind == 0:
+                    ld.polygon(_four_point_star(cx, cy, sz + s_ow, (sz + s_ow) * 0.30), fill=border_c)
+                    ld.polygon(_four_point_star(cx, cy, sz, sz * 0.26), fill=fill_c)
+                elif kind == 1:
+                    ld.polygon(_heart_polygon(cx, cy, sz * 0.95 + s_ow * 0.7), fill=border_c)
+                    ld.polygon(_heart_polygon(cx, cy, sz * 0.80), fill=fill_c)
+                elif kind == 2:
+                    ld.polygon(_five_point_star(cx, cy, sz * 0.95 + s_ow * 0.7, sz * 0.42), fill=border_c)
+                    ld.polygon(_five_point_star(cx, cy, sz * 0.78, sz * 0.34), fill=fill_c)
+                else:
+                    dr = max(2.5 * scale, sz * 0.32)
+                    ld.ellipse((cx - dr - s_ow * 0.5, cy - dr - s_ow * 0.5, cx + dr + s_ow * 0.5, cy + dr + s_ow * 0.5), fill=border_c)
+                    ld.ellipse((cx - dr, cy - dr, cx + dr, cy + dr), fill=fill_c)
+        return _composite_local(layer)
 
     # Pearl & mini-heart chain pen (#5)
     if pen_style == "pearl":
-        has_alpha = img.mode == "RGBA"
-        base = img.convert("RGBA")
-        layer = Image.new("RGBA", base.size, (0, 0, 0, 0))
+        layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         ld = ImageDraw.Draw(layer)
-        bead_r = max(4.0, inner_w * 1.05)
+        bead_r = max(4.0, inner_w * 1.05) * scale
         spacing = bead_r * 2.25
-        samples = _sample_polyline_spaced(points, spacing)
         border_c = (*outline_color, 255) if outline_color else (255, 130, 190, 255)
         pearl_fill = (*color, 255)
-        for idx, (cx, cy) in enumerate(samples):
-            if idx % 5 == 2:
-                # Occasional cute mini heart charm in pearl chain
-                ld.polygon(_heart_polygon(cx, cy, bead_r * 1.35 + ow * 0.6), fill=border_c)
-                ld.polygon(_heart_polygon(cx, cy, bead_r * 1.1), fill=pearl_fill)
+        g_idx = 0
+        for s in local_strokes:
+            if len(s) == 1:
+                samples = [s[0]]
             else:
-                ro = bead_r + max(1.0, ow * 0.6)
-                ld.ellipse((cx - ro, cy - ro, cx + ro, cy + ro), fill=border_c)
-                ld.ellipse((cx - bead_r, cy - bead_r, cx + bead_r, cy + bead_r), fill=pearl_fill)
-                # Specular pearl highlight dot
-                hr = max(1.2, bead_r * 0.32)
-                hx, hy = cx - bead_r * 0.32, cy - bead_r * 0.32
-                ld.ellipse((hx - hr, hy - hr, hx + hr, hy + hr), fill=(255, 255, 255, 235))
-        merged = Image.alpha_composite(base, layer)
-        return merged if has_alpha else merged.convert("RGB")
+                samples = _sample_polyline_spaced([(int(round(x)), int(round(y))) for x, y in s], spacing)
+            for cx, cy in samples:
+                idx = g_idx
+                g_idx += 1
+                if idx % 5 == 2:
+                    ld.polygon(_heart_polygon(cx, cy, bead_r * 1.35 + s_ow * 0.6), fill=border_c)
+                    ld.polygon(_heart_polygon(cx, cy, bead_r * 1.1), fill=pearl_fill)
+                else:
+                    ro = bead_r + max(1.0 * scale, s_ow * 0.6)
+                    ld.ellipse((cx - ro, cy - ro, cx + ro, cy + ro), fill=border_c)
+                    ld.ellipse((cx - bead_r, cy - bead_r, cx + bead_r, cy + bead_r), fill=pearl_fill)
+                    hr = max(1.2 * scale, bead_r * 0.32)
+                    hx, hy = cx - bead_r * 0.32, cy - bead_r * 0.32
+                    ld.ellipse((hx - hr, hy - hr, hx + hr, hy + hr), fill=(255, 255, 255, 235))
+        return _composite_local(layer)
 
     # Pastel rainbow pen (#4)
     if pen_style == "rainbow":
-        out = img.copy()
-        draw = ImageDraw.Draw(out)
+        layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(layer)
         if outline_color is not None:
-            outer_w = inner_w + ow * 2
-            draw.line(points, fill=outline_color, width=outer_w, joint="curve")
-            r_out = max(1, outer_w // 2)
-            for px, py in (points[0], points[-1]):
-                draw.ellipse((px - r_out, py - r_out, px + r_out, py + r_out), fill=outline_color)
+            outer_w = s_inner_w + s_ow * 2.0
+            out_c = (*outline_color, 255)
+            for s in local_strokes:
+                _draw_polyline_with_caps(draw, s, out_c, outer_w)
         cum = 0.0
-        cycle_px = max(160.0, inner_w * 28.0)
-        r_in = max(1, inner_w // 2)
-        for i in range(1, len(points)):
-            p0, p1 = points[i - 1], points[i]
-            seg = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-            col = _sample_pastel_rainbow(cum / cycle_px)
-            draw.line([p0, p1], fill=col, width=inner_w)
-            draw.ellipse((p1[0] - r_in, p1[1] - r_in, p1[0] + r_in, p1[1] + r_in), fill=col)
-            cum += seg
-        first_col = _sample_pastel_rainbow(0.0)
-        draw.ellipse((points[0][0] - r_in, points[0][1] - r_in, points[0][0] + r_in, points[0][1] + r_in), fill=first_col)
-        return out
+        cycle_px = max(160.0, inner_w * 28.0) * scale
+        r_in = s_inner_w * 0.5
+        iw = max(1, int(round(s_inner_w)))
+        for s in local_strokes:
+            if len(s) == 1:
+                col = (*_sample_pastel_rainbow(cum / cycle_px), 255)
+                cx, cy = s[0]
+                draw.ellipse((cx - r_in, cy - r_in, cx + r_in, cy + r_in), fill=col)
+                cum += cycle_px * 0.12
+                continue
+            first_col = (*_sample_pastel_rainbow(cum / cycle_px), 255)
+            draw.ellipse((s[0][0] - r_in, s[0][1] - r_in, s[0][0] + r_in, s[0][1] + r_in), fill=first_col)
+            for i in range(1, len(s)):
+                p0, p1 = s[i - 1], s[i]
+                seg = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
+                col = (*_sample_pastel_rainbow(cum / cycle_px), 255)
+                draw.line([(int(round(p0[0])), int(round(p0[1]))), (int(round(p1[0])), int(round(p1[1])))], fill=col, width=iw)
+                draw.ellipse((p1[0] - r_in, p1[1] - r_in, p1[0] + r_in, p1[1] + r_in), fill=col)
+                cum += seg
+        return _composite_local(layer)
 
     # Normal or Double-outline (3-layer sticker style #3)
-    out = img.copy()
-    draw = ImageDraw.Draw(out)
+    # Render all strokes per pass so overlapping strokes share a clean continuous outline!
+    layer = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
     if pen_style == "double_outline":
         mid_col = outline_color or (255, 92, 168)
         outer_col = (255, 255, 255) if (0.299 * mid_col[0] + 0.587 * mid_col[1] + 0.114 * mid_col[2]) < 210 else (25, 25, 35)
-        mid_w = inner_w + ow * 2
-        outer_w = mid_w + max(2, ow) * 2
-        draw.line(points, fill=outer_col, width=outer_w, joint="curve")
-        r_ext = max(1, outer_w // 2)
-        for px, py in (points[0], points[-1]):
-            draw.ellipse((px - r_ext, py - r_ext, px + r_ext, py + r_ext), fill=outer_col)
-        draw.line(points, fill=mid_col, width=mid_w, joint="curve")
-        r_mid = max(1, mid_w // 2)
-        for px, py in (points[0], points[-1]):
-            draw.ellipse((px - r_mid, py - r_mid, px + r_mid, py + r_mid), fill=mid_col)
+        mid_w = s_inner_w + s_ow * 2.0
+        outer_w = mid_w + max(2.0 * scale, s_ow) * 2.0
+        for s in local_strokes:
+            _draw_polyline_with_caps(draw, s, (*outer_col, 255), outer_w)
+        for s in local_strokes:
+            _draw_polyline_with_caps(draw, s, (*mid_col, 255), mid_w)
     elif outline_color is not None:
-        outer_w = inner_w + ow * 2
-        draw.line(points, fill=outline_color, width=outer_w, joint="curve")
-        r_out = max(1, outer_w // 2)
-        for px, py in (points[0], points[-1]):
-            draw.ellipse((px - r_out, py - r_out, px + r_out, py + r_out), fill=outline_color)
-    draw.line(points, fill=color, width=inner_w, joint="curve")
-    r = max(1, inner_w // 2)
-    for px, py in (points[0], points[-1]):
-        draw.ellipse((px - r, py - r, px + r, py + r), fill=color)
-    return out
+        outer_w = s_inner_w + s_ow * 2.0
+        for s in local_strokes:
+            _draw_polyline_with_caps(draw, s, (*outline_color, 255), outer_w)
+    for s in local_strokes:
+        _draw_polyline_with_caps(draw, s, (*color, 255), s_inner_w)
+    return _composite_local(layer)
 
 
 def draw_deco_stamp_pil(
