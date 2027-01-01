@@ -1717,8 +1717,10 @@ class AnnotationDocument:
         for item in visible_items:
             if item.kind in ("mosaic", "blur", "black"):
                 out = apply_redaction(out, item.bounds(), mode=item.kind, intensity=item.intensity)
-            elif item.kind == "mosaic_brush" and item.points:
-                out = draw_mosaic_brush_pil(out, item.points, item.width, item.intensity, mode=item.brush_mode)
+            elif item.kind == "mosaic_brush":
+                for st in item.all_strokes():
+                    if len(st) >= 2:
+                        out = draw_mosaic_brush_pil(out, st, item.width, item.intensity, mode=item.brush_mode)
 
         # 1.5 Portrait-style selective focus blur (#7)
         focus_items = [item for item in visible_items if item.kind == "focus_blur"]

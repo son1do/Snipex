@@ -501,6 +501,16 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     ed._apply_stroke_color("#38BDF8")
     ed.commit_freehand_action([(30, 50), (60, 55)])  # new color starts a new layer
     assert len(ed.doc.items) == before_cnt + 2
+    assert ed._pen_live_dirty is True
+    # Changing style while live pen is pending flushes immediately so prior stroke keeps its color (#33)
+    ed._apply_outline_preset("#FFFFFF", "#FF5CA8")
+    assert ed._pen_live_dirty is False
+    # Outlined pen: adding a second stroke after flush replays all strokes on live overlay (#38)
+    ed.commit_freehand_action([(20, 80), (80, 80)])
+    _ = ed.current_image  # force flush
+    assert ed._pen_live_dirty is False
+    ed.commit_freehand_action([(50, 60), (50, 100)])
+    assert len(ed.canvas._live_pen_strokes) == 2
 
     # Left & right inspector tabs fit within viewport width without horizontal overflow (#31)
     from PySide6.QtWidgets import QScrollArea
@@ -510,6 +520,7 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
             assert w.minimumSizeHint().width() <= sc.viewport().width()
 
     ed.close()
+    assert ed._pen_post_timer.isActive() is False  # timer stopped on close (#32)
     ed.deleteLater()
     app.processEvents()
 

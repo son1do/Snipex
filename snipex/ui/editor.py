@@ -268,9 +268,13 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         prefix = "● " if dirty else ""
         self.title_bar.set_title(f"{prefix}Snipex Editor — {self.app_name}")
 
-    def _reset_pen_session(self) -> None:
+    def _ensure_live_pen_flushed(self) -> None:
+        """Flush pending 0ms live pen strokes before changing pen styles so prior strokes keep their original look."""
         if getattr(self, "_pen_live_dirty", False):
             self._flush_pen_post_update()
+
+    def _reset_pen_session(self) -> None:
+        self._ensure_live_pen_flushed()
         if hasattr(self, "canvas"):
             self.canvas.clear_live_pen_strokes()
         self._active_pen_item_idx = None
@@ -1568,6 +1572,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             self._refresh_canvas()
 
     def _on_pen_style_changed(self) -> None:
+        self._ensure_live_pen_flushed()
         self.pen_style = str(self.pen_style_combo.currentData() or "normal")
         if self.pen_style != "normal" and not self.pen_outline_enabled:
             self.pen_outline_enabled = True
@@ -1909,6 +1914,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 self._refresh_canvas()
 
     def _on_item_opacity_preview(self, val: int) -> None:
+        self._ensure_live_pen_flushed()
         self.item_opacity = max(0.15, min(1.0, val / 100.0))
         if hasattr(self, "item_op_lbl"):
             self.item_op_lbl.setText(f"不透明度: {val}%")
@@ -1923,6 +1929,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 self._refresh_canvas()
 
     def _on_item_shadow_toggled(self, checked: bool) -> None:
+        self._ensure_live_pen_flushed()
         self.item_shadow = bool(checked)
         if self.selected_item_idx is not None:
             if self.doc.update_item_style(self.selected_item_idx, shadow=self.item_shadow):
@@ -1994,6 +2001,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         col = QColorDialog.getColor(QColor(self.outline_color), self, "フチ取り色を選択")
         if not col.isValid():
             return
+        self._ensure_live_pen_flushed()
         self.outline_color = col.name().upper()
         self._refresh_outline_color_btn()
         if self.selected_item_idx is not None:
@@ -2008,6 +2016,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                     self._refresh_canvas()
 
     def _on_pen_outline_toggled(self, checked: bool) -> None:
+        self._ensure_live_pen_flushed()
         self.pen_outline_enabled = bool(checked)
         if self.selected_item_idx is not None:
             it = self.doc.items[self.selected_item_idx]
@@ -2039,6 +2048,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                     self._refresh_canvas()
 
     def _on_outline_width_preview(self, val: int) -> None:
+        self._ensure_live_pen_flushed()
         self.outline_width = max(1, min(8, int(val)))
         if hasattr(self, "outline_w_lbl"):
             self.outline_w_lbl.setText(f"フチ幅: {self.outline_width} px")
@@ -2055,6 +2065,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                     self._refresh_canvas()
 
     def _apply_outline_preset(self, inner_hex: str, outer_hex: str) -> None:
+        self._ensure_live_pen_flushed()
         self.outline_color = outer_hex.upper()
         self.pen_outline_enabled = True
         self.text_custom_outline = True
@@ -2161,6 +2172,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self._commit_width_change()
 
     def _on_width_preview(self, val: int) -> None:
+        self._ensure_live_pen_flushed()
         self.stroke_width = val
         self.width_lbl.setText(f"太さ: {val} px")
         for px_val, btn in self._width_preset_btns.items():
@@ -2398,7 +2410,10 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self.canvas.space_held = False
-            self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+            if self.active_tool in ("pen", "highlighter", "mosaic_brush"):
+                self.canvas.setCursor(Qt.CursorShape.BlankCursor)
+            else:
+                self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
         elif event.key() == Qt.Key.Key_Backslash and not event.isAutoRepeat():
             self._set_compare_original(False)
         super().keyReleaseEvent(event)
@@ -2414,6 +2429,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             if ans != QMessageBox.StandardButton.Yes:
                 event.ignore()
                 return
+        self._pen_post_timer.stop()
+        self._pen_live_dirty = False
         self._ocr_pulse_timer.stop()
         self._est_size_timer.stop()
         self._palette_timer.stop()
@@ -2550,6 +2567,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         )
 
     def _apply_stroke_color(self, hex_color: str) -> None:
+        self._ensure_live_pen_flushed()
         self.stroke_color = hex_color.upper()
         self.config.set("editor_default_color", self.stroke_color)
         self._refresh_color_btn()
@@ -2786,10 +2804,20 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 idx = self._active_pen_item_idx
                 if self._pen_base_cache is None:
                     self._pen_base_cache = self.doc.render_pre_postfx(exclude_index=idx)
+                was_flushed = not self._pen_live_dirty
                 self.doc.append_stroke_to_item(idx, points)
                 self.selected_item_idx = None
                 if use_live_qt:
-                    # 0ms paint-app commit: keep stroke on Qt vector overlay until hand pauses
+                    # 0ms paint-app commit: if prior strokes were already baked and outline/glow is active,
+                    # restore the pre-pen base image and replay all layer strokes on the live vector overlay
+                    # so intersecting outlines never cut across earlier white cores (#38).
+                    has_outline_pass = self.pen_outline_enabled or self.pen_style in ("double_outline", "neon")
+                    if was_flushed and has_outline_pass:
+                        self.canvas.set_image(self._pen_base_cache)
+                        prev_strokes = self.doc.items[idx].all_strokes()[:-1]
+                        self.canvas._live_pen_strokes = [
+                            [(float(px), float(py)) for px, py in st] for st in prev_strokes
+                        ]
                     self._dirty_since_export = True
                     self._pen_live_dirty = True
                     self.canvas.append_live_pen_stroke(f_stroke)

@@ -990,3 +990,24 @@ def test_smooth_multi_stroke_pen_dot_and_per_stroke_undo():
     assert doc.undo() is True
     assert len(doc.items) == 1
     assert len(doc.items[0].all_strokes()) == 2
+
+    # Multi-stroke mosaic_brush renders all strokes (#36)
+    mb_base = Image.new("RGB", (160, 120), (220, 220, 220))
+    mb_doc = AnnotationDocument(mb_base)
+    mb_doc.add_item(
+        AnnotationItem(
+            kind="mosaic_brush",
+            x0=10,
+            y0=10,
+            x1=150,
+            y1=110,
+            width=6,
+            intensity=10,
+            brush_mode="black",
+            points=[(20, 20), (60, 20)],
+            strokes=[[(20, 20), (60, 20)], [(20, 90), (60, 90)]],
+        )
+    )
+    mb_out = mb_doc.render()
+    assert mb_out.getpixel((40, 20)) == (15, 15, 18)
+    assert mb_out.getpixel((40, 90)) == (15, 15, 18)
