@@ -522,14 +522,15 @@ class ReplayBufferManager:
                 if feeder is None and proc.stdin is not None:
                     proc.stdin.write(b"q\n")
                     proc.stdin.flush()
-                    proc.wait(timeout=2.0)
+                    proc.wait(timeout=1.5)
                 else:
-                    # When stdin is an audio pipe, gdigrab stays open after pipe EOF; wait briefly then terminate
-                    proc.wait(timeout=0.5)
+                    # When stdin is an audio pipe, gdigrab ignores pipe EOF; terminate immediately to avoid blocking UI
+                    proc.terminate()
+                    proc.wait(timeout=1.2)
             except Exception:
                 try:
                     proc.terminate()
-                    proc.wait(timeout=2.0)
+                    proc.wait(timeout=1.0)
                 except Exception:
                     try:
                         proc.kill()

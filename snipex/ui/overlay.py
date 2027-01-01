@@ -321,6 +321,13 @@ class _MonitorOverlayWindow(QWidget):
         if delta != 0:
             self.session.cycle_snap_level(1 if delta > 0 else -1)
 
+    def closeEvent(self, event) -> None:
+        try:
+            self.releaseMouse()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
     def keyPressEvent(self, event: QKeyEvent) -> None:
         key = event.key()
         if key == Qt.Key.Key_Escape:
@@ -590,6 +597,7 @@ class CaptureOverlaySession(QObject):
                 w.releaseMouse()
             except Exception:
                 pass
+            w.hide()
             w.close()
         self.windows.clear()
 
