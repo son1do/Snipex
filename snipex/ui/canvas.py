@@ -68,6 +68,11 @@ class _ImageCanvas(QWidget):
         self._live_pen_strokes: list[list[tuple[float, float]]] = []
         self._smooth_pos: tuple[float, float] | None = None
         self._prev_hover_pos: QPoint | None = None
+        self._hud_text: str = ""
+        self._hud_timer = QTimer(self)
+        self._hud_timer.setSingleShot(True)
+        self._hud_timer.setInterval(850)
+        self._hud_timer.timeout.connect(self._clear_hud)
 
         self.moving_item_idx: int | None = None
         self.move_start_base: tuple[int, int] | None = None
@@ -195,6 +200,19 @@ class _ImageCanvas(QWidget):
             self._live_pen_strokes.append(list(pts_f))
             self.update()
 
+    def show_hud(self, text: str) -> None:
+        """Briefly display a translucent floating HUD pill near the bottom of the canvas (#23)."""
+        self._hud_text = str(text).strip()
+        if self._hud_text:
+            self._hud_timer.start()
+        else:
+            self._hud_timer.stop()
+        self.update()
+
+    def _clear_hud(self) -> None:
+        self._hud_text = ""
+        self.update()
+
     def clear_live_pen_strokes(self) -> None:
         if self._live_pen_strokes:
             self._live_pen_strokes.clear()
@@ -225,6 +243,8 @@ class _ImageCanvas(QWidget):
 
     def _pen_max_widget_radius(self) -> float:
         tool = self.editor.active_tool
+        if tool == "eraser":
+            return max(10.0, max(8.0, self.editor.stroke_width * 2.5) * self.zoom) + 8.0
         if tool == "mosaic_brush":
             return max(10.0, self.editor.stroke_width * 2.5 * self.zoom) + 8.0
         if tool == "highlighter":
@@ -271,12 +291,15 @@ class _ImageCanvas(QWidget):
         self.editor._update_status()
 
     def fit_to_viewport(self) -> None:
+        """Fit image to viewport; gently zoom small captures up to 200% for easier editing (#5)."""
         vp = self.editor.scroll_area.viewport().size()
         if self.pixmap.width() <= 0 or self.pixmap.height() <= 0:
             return
         zx = (vp.width() - 36) / float(self.pixmap.width())
         zy = (vp.height() - 36) / float(self.pixmap.height())
-        self.set_zoom(min(1.0, max(0.15, min(zx, zy))))
+        fit = min(zx, zy)
+        max_auto = 2.0 if max(self.pixmap.width(), self.pixmap.height()) <= 420 else 1.0
+        self.set_zoom(min(max_auto, max(0.15, fit)))
 
     def fit_width_to_viewport(self) -> None:
         """Fit image width to viewport (ideal for tall scroll captures #19)."""
@@ -559,10 +582,13 @@ class _ImageCanvas(QWidget):
 
         # Live pen session vector overlay + active drag preview (0ms commit, unified outline passes)
         has_live_pen = bool(self._live_pen_strokes) and self.editor.active_tool == "pen"
-        has_active_freehand = bool(self._freehand_points_f) and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush")
+        has_active_freehand = bool(self._freehand_points_f) and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "eraser")
         if has_live_pen or has_active_freehand:
             tool = self.editor.active_tool
-            if tool == "mosaic_brush":
+            if tool == "eraser":
+                color = QColor(244, 114, 182, 140)
+                pen_w = max(12.0, max(8.0, self.editor.stroke_width * 2.5) * 2.0 * self.zoom)
+            elif tool == "mosaic_brush":
                 color = QColor(56, 189, 248, 130)
                 pen_w = max(12.0, self.editor.stroke_width * 4.5 * self.zoom)
             elif tool == "highlighter":
@@ -625,12 +651,20 @@ class _ImageCanvas(QWidget):
             self._hover_pos is not None
             and not self._freehand_points_f
             and not self._panning
-            and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush")
+            and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "eraser")
             and not self.pixmap.isNull()
         ):
             tool = self.editor.active_tool
             hp = QPointF(float(self._hover_pos.x()), float(self._hover_pos.y()))
-            if tool == "mosaic_brush":
+            if tool == "eraser":
+                rad = max(6.0, max(8.0, self.editor.stroke_width * 2.5) * self.zoom)
+                painter.setPen(QPen(QColor(255, 255, 255, 225), 1.5, Qt.PenStyle.DashLine))
+                painter.setBrush(QColor(244, 114, 182, 42))
+                painter.drawEllipse(hp, rad, rad)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(255, 255, 255, 210))
+                painter.drawEllipse(hp, 1.4, 1.4)
+            elif tool == "mosaic_brush":
                 rad = max(6.0, self.editor.stroke_width * 2.25 * self.zoom)
                 painter.setPen(QPen(QColor(56, 189, 248, 200), 1.4, Qt.PenStyle.DashLine))
                 painter.setBrush(QColor(56, 189, 248, 35))
@@ -899,6 +933,19 @@ class _ImageCanvas(QWidget):
             painter.setPen(QColor("#f5f3ff"))
             painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, "✨ Nano Banana 3 処理中...")
 
+        # Floating HUD toast pill (tool / width change feedback #23)
+        if self._hud_text:
+            fm = painter.fontMetrics()
+            tw = fm.horizontalAdvance(self._hud_text) + 26
+            th = fm.height() + 12
+            hx = max(8.0, (self.width() - tw) * 0.5)
+            hy = max(12.0, self.height() - th - 24.0)
+            painter.setPen(QPen(QColor(255, 255, 255, 95), 1.1))
+            painter.setBrush(QColor(15, 23, 42, 215))
+            painter.drawRoundedRect(QRectF(hx, hy, float(tw), float(th)), th * 0.5, th * 0.5)
+            painter.setPen(QColor("#f8fafc"))
+            painter.drawText(QRectF(hx, hy, float(tw), float(th)), Qt.AlignmentFlag.AlignCenter, self._hud_text)
+
         painter.end()
 
     def wheelEvent(self, event: QWheelEvent) -> None:
@@ -1029,7 +1076,13 @@ class _ImageCanvas(QWidget):
             self.update()
             return
 
-        if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "ai_mask", "retouch_brush"):
+        if self.editor.active_tool in ("pen", "highlighter") and (event.modifiers() & Qt.KeyboardModifier.AltModifier):
+            # Quick eyedropper while holding Alt in pen/highlighter mode (#3)
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            self.editor.pick_color_at((bx, by), quiet_pen_mode=True)
+            return
+
+        if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "eraser", "ai_mask", "retouch_brush"):
             if self.editor.selected_item_idx is not None:
                 self.editor.set_selected_item(None)
             # Pause deferred PIL flush while actively drawing next stroke
@@ -1070,7 +1123,7 @@ class _ImageCanvas(QWidget):
         if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick", "clone", "retouch_brush") and not self._panning:
             self.update()
         elif (
-            self.editor.active_tool in ("pen", "highlighter", "mosaic_brush")
+            self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "eraser")
             and not self._freehand_points_f
             and not self._panning
         ):
@@ -1156,6 +1209,24 @@ class _ImageCanvas(QWidget):
             return
 
         if self._freehand_points:
+            shift_held = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if self.editor.active_tool in ("pen", "highlighter") and shift_held:
+                # Shift-constrained straight line (snaps to 45-deg increments when close) (#13)
+                bxf, byf = self._to_base_pt_f(event.position())
+                x0f, y0f = self._freehand_points_f[0]
+                dx, dy = bxf - x0f, byf - y0f
+                dist = math.hypot(dx, dy)
+                if dist >= 1.0:
+                    ang = math.atan2(dy, dx)
+                    snap_ang = round(ang / (math.pi / 4.0)) * (math.pi / 4.0)
+                    if abs(ang - snap_ang) <= math.radians(10.0):
+                        bxf = x0f + math.cos(snap_ang) * dist
+                        byf = y0f + math.sin(snap_ang) * dist
+                self._freehand_points_f = [(x0f, y0f), (bxf, byf)]
+                self._freehand_points = [(int(round(x0f)), int(round(y0f))), (int(round(bxf)), int(round(byf)))]
+                self._smooth_pos = (bxf, byf)
+                self.update()
+                return
             if self.editor.active_tool == "pen":
                 bxf, byf = self._to_base_pt_f(event.position())
                 smooth_pct = max(0, min(100, int(getattr(self.editor, "pen_smoothing", 45))))
@@ -1190,7 +1261,11 @@ class _ImageCanvas(QWidget):
             return
 
         if self.drag_start is not None:
-            self.drag_end = event.position().toPoint()
+            raw_end = event.position().toPoint()
+            if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+                self.drag_end = self._constrain_drag_end(self.drag_start, raw_end, self.editor.active_tool)
+            else:
+                self.drag_end = raw_end
             self.update()
             return
 
@@ -1230,10 +1305,26 @@ class _ImageCanvas(QWidget):
             else:
                 self.setCursor(Qt.CursorShape.ArrowCursor)
             return
-        if tool in ("pen", "highlighter", "mosaic_brush"):
+        if tool in ("pen", "highlighter", "mosaic_brush", "eraser"):
             self.setCursor(Qt.CursorShape.BlankCursor)
             return
         self.setCursor(Qt.CursorShape.CrossCursor)
+
+    @staticmethod
+    def _constrain_drag_end(start: QPoint, end: QPoint, tool: str) -> QPoint:
+        """Apply Shift-key geometric constraints: 45-deg snap for arrows, 1:1 square/circle for shapes (#13)."""
+        dx = end.x() - start.x()
+        dy = end.y() - start.y()
+        if tool == "arrow":
+            dist = math.hypot(dx, dy)
+            if dist < 1.0:
+                return end
+            ang = round(math.atan2(dy, dx) / (math.pi / 4.0)) * (math.pi / 4.0)
+            return QPoint(int(round(start.x() + math.cos(ang) * dist)), int(round(start.y() + math.sin(ang) * dist)))
+        side = max(abs(dx), abs(dy))
+        sx = side if dx >= 0 else -side
+        sy = side if dy >= 0 else -side
+        return QPoint(start.x() + sx, start.y() + sy)
 
     def _compute_smart_align(self, item_idx: int, dx: int, dy: int, snap_px: int = 6) -> tuple[int, int, list[tuple[str, int]]]:
         """Snap moved item to canvas centerlines and sibling annotation edges (#21)."""
@@ -1359,12 +1450,18 @@ class _ImageCanvas(QWidget):
                 self.update()
                 self.editor.commit_retouch_stroke(pts)
                 return
+            if self.editor.active_tool == "eraser":
+                self.update()
+                self.editor.commit_eraser_stroke(pts)
+                return
             self.editor.commit_freehand_action(pts, pts_f=pts_f)
             return
 
         if event.button() != Qt.MouseButton.LeftButton or self.drag_start is None:
             return
         end_pt = event.position().toPoint()
+        if event.modifiers() & Qt.KeyboardModifier.ShiftModifier:
+            end_pt = self._constrain_drag_end(self.drag_start, end_pt, self.editor.active_tool)
         r0 = self._to_rendered_pt(self.drag_start)
         r1 = self._to_rendered_pt(end_pt)
         b0 = self.editor.doc.rendered_to_base_pt(*r0)
@@ -1395,7 +1492,7 @@ class _ImageCanvas(QWidget):
 
     def leaveEvent(self, event) -> None:
         self._hover_pos = None
-        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick", "clone", "retouch_brush", "pen", "highlighter", "mosaic_brush"):
+        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick", "clone", "retouch_brush", "pen", "highlighter", "mosaic_brush", "eraser"):
             self.update()
         super().leaveEvent(event)
 

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 import numpy as np
 from PIL import Image
-from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+from PySide6.QtCore import QPointF, QRectF, QSize, Qt
+from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -211,6 +212,95 @@ class _TabbedInspectorPanel(QFrame):
         return cur.viewport() if cur is not None else self
 
 
+class _PenStrokePreviewWidget(QWidget):
+    """Live wave-stroke preview of current pen color, width, outline, style, and taper (#24)."""
+
+    def __init__(self, editor: "EditorWindow", parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._editor = editor
+        self.setFixedHeight(34)
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setToolTip("現在のペン設定（色・太さ・フチ・デコ種類・入り抜き）のリアルタイムプレビュー")
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        r = QRectF(0.5, 0.5, max(1.0, self.width() - 1.0), max(1.0, self.height() - 1.0))
+        p.setPen(QPen(QColor(255, 255, 255, 38), 1.0))
+        p.setBrush(QColor(15, 20, 32, 185))
+        p.drawRoundedRect(r, 7.0, 7.0)
+
+        w, h = float(self.width()), float(self.height())
+        pad_x = 18.0
+        if w <= pad_x * 2 + 8.0:
+            p.end()
+            return
+
+        ed = self._editor
+        pts: list[QPointF] = []
+        steps = 28
+        for i in range(steps + 1):
+            t = i / float(steps)
+            x = pad_x + (w - pad_x * 2.0) * t
+            y = h * 0.5 + math.sin(t * math.pi * 2.0) * (h * 0.23)
+            pts.append(QPointF(x, y))
+
+        path = QPainterPath(pts[0])
+        for i in range(1, len(pts) - 1):
+            mid = QPointF((pts[i].x() + pts[i + 1].x()) * 0.5, (pts[i].y() + pts[i + 1].y()) * 0.5)
+            path.quadTo(pts[i], mid)
+        path.lineTo(pts[-1])
+
+        base_w = float(max(2, min(14, int(getattr(ed, "stroke_width", 4)))))
+        ow = float(max(1, min(6, int(getattr(ed, "outline_width", 3)))))
+        pstyle = str(getattr(ed, "pen_style", "normal"))
+        has_out = bool(getattr(ed, "pen_outline_enabled", False)) and bool(getattr(ed, "outline_color", ""))
+        out_col = QColor(getattr(ed, "outline_color", "") or "#FF5CA8")
+        core_col = QColor(getattr(ed, "stroke_color", "#FF3B30"))
+        taper = bool(getattr(ed, "pen_taper", False))
+
+        def _draw_wave(col: QColor, width: float, dot: bool = False) -> None:
+            if taper and not dot:
+                for i in range(len(pts) - 1):
+                    t = (i + 0.5) / float(len(pts) - 1)
+                    f = math.sin(t * math.pi)
+                    w_seg = max(1.2, width * (0.25 + 0.75 * min(1.0, f * 1.45)))
+                    p.setPen(QPen(col, w_seg, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                    p.drawLine(pts[i], pts[i + 1])
+                return
+            style = Qt.PenStyle.DotLine if dot else Qt.PenStyle.SolidLine
+            p.setPen(QPen(col, width, style, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+
+        if pstyle == "neon":
+            gc = QColor(out_col)
+            gc.setAlpha(95)
+            _draw_wave(gc, base_w + ow * 3.2)
+            _draw_wave(QColor("#FFFFFF"), max(2.0, base_w * 0.85))
+        elif pstyle == "double_outline":
+            _draw_wave(QColor("#FFFFFF"), base_w + ow * 3.2)
+            _draw_wave(out_col, base_w + ow * 1.7)
+            _draw_wave(core_col, base_w)
+        elif pstyle == "rainbow":
+            if has_out:
+                _draw_wave(out_col, base_w + ow * 1.8)
+            grad = QLinearGradient(pad_x, 0.0, w - pad_x, 0.0)
+            for stop, hx in ((0.0, "#FF99C8"), (0.25, "#FCF6BD"), (0.5, "#D0F4DE"), (0.75, "#A9DEF9"), (1.0, "#E4C1F9")):
+                grad.setColorAt(stop, QColor(hx))
+            p.setPen(QPen(grad, base_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(path)
+        elif pstyle in ("sparkle", "pearl"):
+            _draw_wave(out_col, max(2.5, base_w * 0.9), dot=True)
+        else:
+            if has_out:
+                _draw_wave(out_col, base_w + ow * 1.8)
+            _draw_wave(core_col, base_w)
+        p.end()
+
+
 def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel, _TabbedInspectorPanel]:
     """Build tabbed left (Annotation / Photo) and right (AI & Alpha / Frame / Transform & OCR + pinned Export) panels."""
     left_panel = _TabbedInspectorPanel(284)
@@ -373,6 +463,15 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
         editor._commit_pen_smoothing_change,
         unit="%",
     )
+
+    editor.pen_taper_chk = QCheckBox("入り抜き（筆圧風テーパー）")
+    editor.pen_taper_chk.setChecked(editor.pen_taper)
+    editor.pen_taper_chk.setToolTip("手書きペンの始点・終点を滑らかに細く抜きます")
+    editor.pen_taper_chk.toggled.connect(editor._on_pen_taper_toggled)
+    c_stroke.addWidget(editor.pen_taper_chk)
+
+    editor.pen_preview_widget = _PenStrokePreviewWidget(editor)
+    c_stroke.addWidget(editor.pen_preview_widget)
 
     out_pre_row = QHBoxLayout()
     out_pre_row.setSpacing(3)

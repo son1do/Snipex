@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import io
 import os
+import threading
 import time
 import webbrowser
 from pathlib import Path
@@ -123,6 +124,8 @@ class _EditorStatusBar(QFrame):
 
 
 class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
+    _est_size_ready = Signal(int, str)
+
     def __init__(
         self,
         image: Image.Image,
@@ -161,8 +164,11 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.outline_color = "#FF5CA8"
         self.outline_width = 3
         self.pen_smoothing = int(config.get("editor_pen_smoothing", 45))
+        self.pen_taper = bool(config.get("editor_pen_taper", False))
         self._active_pen_item_idx: int | None = None
         self._pen_base_cache: Image.Image | None = None
+        self._est_size_gen = 0
+        self._est_size_ready.connect(self._on_est_size_ready)
         self.redact_intensity = int(config.get("editor_default_intensity", 12))
         self.brush_mode = "mosaic"
         self.retouch_mode = "dodge"
@@ -662,8 +668,9 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             ("rect", "rect", "枠", "矩形枠を描画"),
             ("ellipse", "ellipse", "楕円", "丸囲み・楕円を描画"),
             ("callout", "callout", "吹出", "吹き出し注釈を描画"),
-            ("pen", "pen", "ペン", "フリーハンドペン"),
-            ("highlighter", "highlighter", "蛍光", "半透明蛍光ペン"),
+            ("pen", "pen", "ペン", "フリーハンドペン（Shiftで直線 / Alt+クリックでスポイト）"),
+            ("highlighter", "highlighter", "蛍光", "半透明蛍光ペン（Shiftで直線）"),
+            ("eraser", "eraser", "消", "消しゴム（手書きペン・蛍光ペン・塗モザイクを部分消去）"),
             ("text", "text", "文字", "テキストを配置"),
         ]
         privacy_tools = [
@@ -1513,13 +1520,18 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self._refresh_canvas()
         self._toast(f"カラーポップ抽出色: {hex_col}")
 
-    def pick_color_at(self, pos: tuple[int, int]) -> None:
+    def pick_color_at(self, pos: tuple[int, int], quiet_pen_mode: bool = False) -> None:
         img = self.doc.enhanced_base_image.convert("RGB")
         x = max(0, min(img.width - 1, pos[0]))
         y = max(0, min(img.height - 1, pos[1]))
         r, g, b = img.getpixel((x, y))
         hex_col = f"#{r:02X}{g:02X}{b:02X}"
         self._apply_stroke_color(hex_col)
+        if quiet_pen_mode:
+            if hasattr(self, "canvas"):
+                self.canvas.show_hud(f"スポイト: {hex_col}")
+            self._toast(f"ペン色を取得: {hex_col}")
+            return
         self.color_pop_color = hex_col
         self._refresh_color_pop_btn()
         if self.doc.state.color_pop_enabled:
@@ -1571,6 +1583,21 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         if self.doc.set_photo_grading(deco_overlay_mode=mode, deco_overlay_strength=st):
             self._refresh_canvas()
 
+    def _refresh_pen_preview(self) -> None:
+        if hasattr(self, "pen_preview_widget") and shiboken6.isValid(self.pen_preview_widget):
+            self.pen_preview_widget.update()
+
+    def _on_pen_taper_toggled(self, checked: bool) -> None:
+        self._ensure_live_pen_flushed()
+        self.pen_taper = bool(checked)
+        self.config.set("editor_pen_taper", self.pen_taper)
+        self._refresh_pen_preview()
+        if self.selected_item_idx is not None:
+            it = self.doc.items[self.selected_item_idx]
+            if it.kind == "pen":
+                if self.doc.update_item_style(self.selected_item_idx, pen_taper=self.pen_taper):
+                    self._refresh_canvas()
+
     def _on_pen_style_changed(self) -> None:
         self._ensure_live_pen_flushed()
         self.pen_style = str(self.pen_style_combo.currentData() or "normal")
@@ -1580,6 +1607,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 self.pen_outline_chk.blockSignals(True)
                 self.pen_outline_chk.setChecked(True)
                 self.pen_outline_chk.blockSignals(False)
+        self._refresh_pen_preview()
         if self.selected_item_idx is not None:
             it = self.doc.items[self.selected_item_idx]
             if it.kind == "pen":
@@ -1996,6 +2024,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             f"background-color: {self.outline_color}; color: {fg}; font-weight: bold; "
             f"font-size: 10px; border-radius: 6px; border: 1px solid rgba(255,255,255,140); padding: 0;"
         )
+        self._refresh_pen_preview()
 
     def _pick_outline_color(self) -> None:
         col = QColorDialog.getColor(QColor(self.outline_color), self, "フチ取り色を選択")
@@ -2018,6 +2047,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def _on_pen_outline_toggled(self, checked: bool) -> None:
         self._ensure_live_pen_flushed()
         self.pen_outline_enabled = bool(checked)
+        self._refresh_pen_preview()
         if self.selected_item_idx is not None:
             it = self.doc.items[self.selected_item_idx]
             if it.kind == "pen":
@@ -2052,6 +2082,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.outline_width = max(1, min(8, int(val)))
         if hasattr(self, "outline_w_lbl"):
             self.outline_w_lbl.setText(f"フチ幅: {self.outline_width} px")
+        self._refresh_pen_preview()
         if hasattr(self, "outline_w_slider") and not self.outline_w_slider.isSliderDown():
             self._commit_outline_width_change()
 
@@ -2128,26 +2159,41 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             self._est_size_timer.start()
 
     def _update_estimated_size(self) -> None:
+        """Compute export size estimate asynchronously to keep UI responsive on large images (#8)."""
         if not hasattr(self, "est_size_lbl") or not hasattr(self, "preset_combo"):
             return
         preset_key = self.preset_combo.currentData()
         presets = self.config.get("export_presets", {})
-        preset = presets.get(preset_key, {})
-        try:
-            data, resized, ext = compress_and_resize(
-                self.current_image,
-                max_edge=int(preset.get("max_edge", 0)),
-                fmt=str(preset.get("format", "png")),
-                max_mb=float(preset.get("max_mb", 0.0)),
-                quality=int(preset.get("quality", 88)),
-            )
-            kb = len(data) / 1024.0
-            size_str = f"{kb:.1f} KB" if kb < 1024 else f"{kb / 1024.0:.2f} MB"
-            self.est_size_lbl.setText(
-                f"推定出力: 約 {size_str} ({ext.upper()} · {resized.width}×{resized.height})"
-            )
-        except Exception:
-            self.est_size_lbl.setText("推定出力: —")
+        preset = dict(presets.get(preset_key, {}) or {})
+        img_copy = self.current_image.copy()
+        self._est_size_gen += 1
+        gen = self._est_size_gen
+
+        def _worker() -> None:
+            try:
+                data, resized, ext = compress_and_resize(
+                    img_copy,
+                    max_edge=int(preset.get("max_edge", 0)),
+                    fmt=str(preset.get("format", "png")),
+                    max_mb=float(preset.get("max_mb", 0.0)),
+                    quality=int(preset.get("quality", 88)),
+                )
+                kb = len(data) / 1024.0
+                size_str = f"{kb:.1f} KB" if kb < 1024 else f"{kb / 1024.0:.2f} MB"
+                txt = f"推定出力: 約 {size_str} ({ext.upper()} · {resized.width}×{resized.height})"
+            except Exception:
+                txt = "推定出力: —"
+            try:
+                if shiboken6.isValid(self):
+                    self._est_size_ready.emit(gen, txt)
+            except RuntimeError:
+                pass
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_est_size_ready(self, gen: int, text: str) -> None:
+        if gen == self._est_size_gen and hasattr(self, "est_size_lbl") and shiboken6.isValid(self.est_size_lbl):
+            self.est_size_lbl.setText(text)
 
     def open_save_folder(self) -> None:
         target = self._last_saved_path.parent if self._last_saved_path is not None else Path(
@@ -2177,6 +2223,9 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.width_lbl.setText(f"太さ: {val} px")
         for px_val, btn in self._width_preset_btns.items():
             btn.setChecked(px_val == val)
+        self._refresh_pen_preview()
+        if self.isVisible() and hasattr(self, "canvas"):
+            self.canvas.show_hud(f"{TOOL_LABELS.get(self.active_tool, self.active_tool)} · {val} px")
         if not self.width_slider.isSliderDown():
             self._commit_width_change()
 
@@ -2410,7 +2459,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def keyReleaseEvent(self, event: QKeyEvent) -> None:
         if event.key() == Qt.Key.Key_Space and not event.isAutoRepeat():
             self.canvas.space_held = False
-            if self.active_tool in ("pen", "highlighter", "mosaic_brush"):
+            if self.active_tool in ("pen", "highlighter", "mosaic_brush", "eraser"):
                 self.canvas.setCursor(Qt.CursorShape.BlankCursor)
             else:
                 self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
@@ -2437,6 +2486,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self._hist_timer.stop()
         if hasattr(self, "canvas") and shiboken6.isValid(self.canvas):
             self.canvas.set_ai_shimmer(False)
+            self.canvas._hud_timer.stop()
         self._ocr_runner.cleanup()
         if hasattr(self._ai_bg_runner.worker, "cancel_event"):
             self._ai_bg_runner.worker.cancel_event.set()
@@ -2519,8 +2569,16 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 self.canvas.clear_perspective_mode()
         if tool_id in ("eyedropper", "color_key", "color_pop_pick", "wb_pick"):
             self.canvas.setCursor(Qt.CursorShape.CrossCursor)
+        elif tool_id in ("pen", "highlighter", "mosaic_brush", "eraser"):
+            self.canvas.setCursor(Qt.CursorShape.BlankCursor)
         else:
             self.canvas.setCursor(Qt.CursorShape.ArrowCursor)
+        if self.isVisible() and hasattr(self, "canvas"):
+            tname = TOOL_LABELS.get(tool_id, tool_id)
+            if tool_id in ("pen", "highlighter", "mosaic_brush", "eraser", "arrow", "rect", "ellipse"):
+                self.canvas.show_hud(f"{tname} · {self.stroke_width} px")
+            else:
+                self.canvas.show_hud(tname)
         if tool_id != "select":
             self.set_selected_item(None)
         if tool_id == "crop":
@@ -2565,6 +2623,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             f"background-color: {self.stroke_color}; color: #ffffff; font-weight: bold; "
             f"border-radius: 8px; border: 1px solid rgba(255,255,255,120);"
         )
+        self._refresh_pen_preview()
 
     def _apply_stroke_color(self, hex_color: str) -> None:
         self._ensure_live_pen_flushed()
@@ -2779,9 +2838,20 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             and it.outline_color == cur_outline
             and it.outline_width == self.outline_width
             and it.pen_style == self.pen_style
+            and it.pen_taper == self.pen_taper
             and abs(it.opacity - self.item_opacity) < 1e-3
             and it.shadow == self.item_shadow
         )
+
+    def commit_eraser_stroke(self, points: list[tuple[int, int]]) -> None:
+        """Partially erase freehand strokes along the eraser drag path (#11)."""
+        if not points:
+            return
+        self._reset_pen_session()
+        rad = max(8.0, self.stroke_width * 2.5)
+        if self.doc.erase_strokes_along(points, rad):
+            self.selected_item_idx = None
+            self._refresh_canvas()
 
     def commit_freehand_action(
         self,
@@ -2793,6 +2863,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         if self.active_tool == "pen":
             use_live_qt = (
                 self.pen_style in ("normal", "double_outline", "neon")
+                and not self.pen_taper
                 and not self.item_shadow
                 and self.item_opacity >= 0.995
                 and not self.doc.frame_enabled
@@ -2842,6 +2913,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 outline_color=(self.outline_color if self.pen_outline_enabled else ""),
                 outline_width=self.outline_width,
                 pen_style=self.pen_style,
+                pen_taper=self.pen_taper,
                 intensity=self.redact_intensity,
                 brush_mode=self.brush_mode,
                 opacity=self.item_opacity,

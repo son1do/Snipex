@@ -512,6 +512,20 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     ed.commit_freehand_action([(50, 60), (50, 100)])
     assert len(ed.canvas._live_pen_strokes) == 2
 
+    # Pen taper toggle (#12), live stroke preview (#24), Alt-eyedropper (#3), Shift constraints (#13), eraser (#11), HUD (#23), smart zoom (#5)
+    ed.pen_taper_chk.setChecked(True)
+    assert ed.pen_taper is True
+    assert ed.pen_preview_widget.height() > 0
+    ed.pick_color_at((10, 10), quiet_pen_mode=True)
+    assert ed.canvas._hud_text.startswith("スポイト:")
+    from PySide6.QtCore import QPoint
+    assert ed.canvas._constrain_drag_end(QPoint(10, 10), QPoint(50, 25), "rect") == QPoint(50, 50)
+    assert ed.canvas._constrain_drag_end(QPoint(10, 10), QPoint(50, 12), "arrow").y() == 10
+    ed.select_tool("eraser")
+    ed.commit_eraser_stroke([(20, 80), (80, 80)])
+    ed.canvas.fit_to_viewport()
+    assert ed.canvas.zoom >= 1.0
+
     # Left & right inspector tabs fit within viewport width without horizontal overflow (#31)
     from PySide6.QtWidgets import QScrollArea
     for sc in ed.findChildren(QScrollArea):
