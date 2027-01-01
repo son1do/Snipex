@@ -487,9 +487,14 @@ def test_editor_guides_layer_list_and_ai_mask_builder(tmp_path: Path):
     ed.commit_freehand_action([(20, 20), (40, 25), (60, 20)])
     assert len(ed.doc.items) == before_cnt + 1
     assert ed.selected_item_idx is None
+    assert len(ed.canvas._live_pen_strokes) == 1
     ed.commit_freehand_action([(70, 25)])  # single-click dot merges into same pen layer
     assert len(ed.doc.items) == before_cnt + 1
     assert len(ed.doc.items[-1].all_strokes()) == 2
+    assert len(ed.canvas._live_pen_strokes) == 2
+    # Accessing current_image flushes live pen strokes cleanly onto rendered image
+    flushed_img = ed.current_image
+    assert flushed_img is not None and len(ed.canvas._live_pen_strokes) == 0
     ed.undo()
     assert len(ed.doc.items) == before_cnt + 1
     assert len(ed.doc.items[-1].all_strokes()) == 1

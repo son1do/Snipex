@@ -58,12 +58,16 @@ class _ImageCanvas(QWidget):
         super().__init__()
         self.editor = editor
         self.pixmap = pil_to_qpixmap(editor.current_image)
+        self._scaled_pixmap: QPixmap | None = None
         self.zoom = 1.0
 
         self.drag_start: QPoint | None = None
         self.drag_end: QPoint | None = None
         self._freehand_points: list[tuple[int, int]] = []
+        self._freehand_points_f: list[tuple[float, float]] = []
+        self._live_pen_strokes: list[list[tuple[float, float]]] = []
         self._smooth_pos: tuple[float, float] | None = None
+        self._prev_hover_pos: QPoint | None = None
 
         self.moving_item_idx: int | None = None
         self.move_start_base: tuple[int, int] | None = None
@@ -182,8 +186,63 @@ class _ImageCanvas(QWidget):
 
     def set_image(self, img: Image.Image) -> None:
         self.pixmap = pil_to_qpixmap(img)
+        self._scaled_pixmap = None
         self._update_size()
         self.update()
+
+    def append_live_pen_stroke(self, pts_f: list[tuple[float, float]]) -> None:
+        if pts_f:
+            self._live_pen_strokes.append(list(pts_f))
+            self.update()
+
+    def clear_live_pen_strokes(self) -> None:
+        if self._live_pen_strokes:
+            self._live_pen_strokes.clear()
+            self.update()
+
+    def _get_display_pixmap(self) -> QPixmap:
+        """Return a zoom-matched cached QPixmap so paintEvent does fast 1:1 blits."""
+        target = self.size()
+        if self.pixmap.isNull() or self.pixmap.size() == target:
+            return self.pixmap
+        if self._scaled_pixmap is None or self._scaled_pixmap.size() != target:
+            self._scaled_pixmap = self.pixmap.scaled(
+                target,
+                Qt.AspectRatioMode.IgnoreAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        return self._scaled_pixmap
+
+    def _to_base_pt_f(self, pos_f: QPointF) -> tuple[float, float]:
+        """Convert widget coordinates to sub-pixel base image coordinates without integer quantization."""
+        rx = pos_f.x() / max(1e-6, self.zoom)
+        ry = pos_f.y() / max(1e-6, self.zoom)
+        ox, oy = self.editor.doc.content_offset
+        bw, bh = self.editor.doc.active_base_image.size
+        bx = max(0.0, min(float(max(0, bw - 1)), rx - float(ox)))
+        by = max(0.0, min(float(max(0, bh - 1)), ry - float(oy)))
+        return bx, by
+
+    def _pen_max_widget_radius(self) -> float:
+        tool = self.editor.active_tool
+        if tool == "mosaic_brush":
+            return max(10.0, self.editor.stroke_width * 2.5 * self.zoom) + 8.0
+        if tool == "highlighter":
+            return max(8.0, self.editor.stroke_width * 2.0 * self.zoom) + 8.0
+        ow = max(1, int(getattr(self.editor, "outline_width", 3)))
+        return max(6.0, (self.editor.stroke_width * 0.5 + ow * 2.5) * self.zoom) + 10.0
+
+    def _update_dirty_points(self, pts: list[QPointF], pad: float) -> None:
+        if not pts:
+            return
+        xs = [p.x() for p in pts]
+        ys = [p.y() for p in pts]
+        x0 = max(0, int(math.floor(min(xs) - pad)))
+        y0 = max(0, int(math.floor(min(ys) - pad)))
+        x1 = min(self.width(), int(math.ceil(max(xs) + pad)) + 1)
+        y1 = min(self.height(), int(math.ceil(max(ys) + pad)) + 1)
+        if x1 > x0 and y1 > y0:
+            self.update(QRect(x0, y0, x1 - x0, y1 - y0))
 
     def set_zoom(self, zoom: float, anchor_viewport: QPointF | None = None) -> None:
         old_zoom = self.zoom
@@ -201,6 +260,7 @@ class _ImageCanvas(QWidget):
             content_x = content_y = None
 
         self.zoom = new_zoom
+        self._scaled_pixmap = None
         self._update_size()
 
         if anchor_viewport is not None and content_x is not None and content_y is not None:
@@ -369,11 +429,13 @@ class _ImageCanvas(QWidget):
             return "move"
         return "new"
 
-    def paintEvent(self, _event) -> None:
+    def paintEvent(self, event) -> None:
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.drawPixmap(self.rect(), self.pixmap)
+        ev_rect = event.rect()
+        disp_pm = self._get_display_pixmap()
+        if not disp_pm.isNull():
+            painter.drawPixmap(ev_rect, disp_pm, ev_rect)
         if self._clipping_pixmap is not None and not self._clipping_pixmap.isNull():
             painter.drawPixmap(self.rect(), self._clipping_pixmap)
 
@@ -495,8 +557,10 @@ class _ImageCanvas(QWidget):
                 painter.setPen(QColor("#f8fafc"))
                 painter.drawText(QRectF(bx + 8.0, by, tw - 16.0, th), Qt.AlignmentFlag.AlignVCenter, dim_txt)
 
-        # Live preview while dragging a new annotation (smooth quadratic Bezier curve)
-        if self._freehand_points and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush"):
+        # Live pen session vector overlay + active drag preview (0ms commit, unified outline passes)
+        has_live_pen = bool(self._live_pen_strokes) and self.editor.active_tool == "pen"
+        has_active_freehand = bool(self._freehand_points_f) and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush")
+        if has_live_pen or has_active_freehand:
             tool = self.editor.active_tool
             if tool == "mosaic_brush":
                 color = QColor(56, 189, 248, 130)
@@ -508,50 +572,62 @@ class _ImageCanvas(QWidget):
             else:
                 color = QColor(self.editor.stroke_color)
                 pen_w = max(1.5, self.editor.stroke_width * self.zoom)
-            wpts = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points]
-            smooth_path = self._build_smooth_path(wpts)
 
-            def _stroke_live(p_pen: QPen) -> None:
-                if len(wpts) == 1:
-                    r = p_pen.widthF() * 0.5
-                    painter.setPen(Qt.PenStyle.NoPen)
-                    painter.setBrush(p_pen.color())
-                    painter.drawEllipse(wpts[0], r, r)
-                else:
-                    painter.setPen(p_pen)
-                    painter.setBrush(Qt.BrushStyle.NoBrush)
-                    painter.drawPath(smooth_path)
+            all_f_strokes: list[list[tuple[float, float]]] = []
+            if has_live_pen:
+                all_f_strokes.extend(self._live_pen_strokes)
+            if has_active_freehand:
+                all_f_strokes.append(self._freehand_points_f)
+
+            stroke_geoms: list[tuple[list[QPointF], QPainterPath]] = []
+            for st in all_f_strokes:
+                wpts = [self._base_to_widget_pt(px, py) for px, py in st]
+                stroke_geoms.append((wpts, self._build_smooth_path(wpts)))
+
+            def _stroke_all(p_pen: QPen) -> None:
+                for wpts, spath in stroke_geoms:
+                    if len(wpts) == 1:
+                        r = p_pen.widthF() * 0.5
+                        painter.setPen(Qt.PenStyle.NoPen)
+                        painter.setBrush(p_pen.color())
+                        painter.drawEllipse(wpts[0], r, r)
+                    else:
+                        painter.setPen(p_pen)
+                        painter.setBrush(Qt.BrushStyle.NoBrush)
+                        painter.drawPath(spath)
 
             pstyle = str(getattr(self.editor, "pen_style", "normal")) if tool == "pen" else "normal"
             if tool == "pen" and pstyle == "neon":
                 glow_col = QColor(getattr(self.editor, "outline_color", "") or self.editor.stroke_color)
                 glow_col.setAlpha(95)
                 ow_val = max(1, int(getattr(self.editor, "outline_width", 3)))
-                _stroke_live(QPen(glow_col, max(4.0, (self.editor.stroke_width + ow_val * 4) * self.zoom), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                _stroke_all(QPen(glow_col, max(4.0, (self.editor.stroke_width + ow_val * 4) * self.zoom), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
                 color = QColor("#FFFFFF")
             elif tool == "pen" and pstyle == "double_outline":
                 ow_val = max(1, int(getattr(self.editor, "outline_width", 3)))
                 mid_col = QColor(getattr(self.editor, "outline_color", "") or "#FF5CA8")
                 ext_w = max(4.0, (self.editor.stroke_width + ow_val * 4) * self.zoom)
                 mid_w = max(2.5, (self.editor.stroke_width + ow_val * 2) * self.zoom)
-                _stroke_live(QPen(QColor("#FFFFFF"), ext_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-                _stroke_live(QPen(mid_col, mid_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                _stroke_all(QPen(QColor("#FFFFFF"), ext_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                _stroke_all(QPen(mid_col, mid_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             elif tool == "pen" and getattr(self.editor, "pen_outline_enabled", False) and getattr(self.editor, "outline_color", ""):
                 out_w = max(2.5, (self.editor.stroke_width + max(1, int(getattr(self.editor, "outline_width", 3))) * 2) * self.zoom)
-                _stroke_live(QPen(QColor(self.editor.outline_color), out_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+                _stroke_all(QPen(QColor(self.editor.outline_color), out_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
             if tool == "pen" and pstyle in ("sparkle", "pearl"):
                 color = QColor(getattr(self.editor, "outline_color", "") or self.editor.stroke_color)
                 pen = QPen(color, max(2.0, pen_w * 0.8), Qt.PenStyle.DotLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
             else:
                 pen = QPen(color, pen_w, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-            _stroke_live(pen)
-        elif (
+            _stroke_all(pen)
+
+        # Hover brush-size preview ring (paint-app style cursor)
+        if (
             self._hover_pos is not None
+            and not self._freehand_points_f
             and not self._panning
             and self.editor.active_tool in ("pen", "highlighter", "mosaic_brush")
             and not self.pixmap.isNull()
         ):
-            # Hover brush-size preview ring for pen / highlighter / mosaic brush
             tool = self.editor.active_tool
             hp = QPointF(float(self._hover_pos.x()), float(self._hover_pos.y()))
             if tool == "mosaic_brush":
@@ -574,15 +650,19 @@ class _ImageCanvas(QWidget):
                     ow_val = max(1, int(getattr(self.editor, "outline_width", 3)))
                     orad = rad + ow_val * self.zoom
                     oc = QColor(getattr(self.editor, "outline_color", "") or "#FF5CA8")
-                    oc.setAlpha(185)
+                    oc.setAlpha(190)
                     painter.setPen(QPen(oc, 1.4))
                     painter.setBrush(Qt.BrushStyle.NoBrush)
                     painter.drawEllipse(hp, orad, orad)
                 ic = QColor(self.editor.stroke_color)
-                ic.setAlpha(90)
-                painter.setPen(QPen(QColor(255, 255, 255, 200), 1.0))
+                ic.setAlpha(85)
+                painter.setPen(QPen(QColor(255, 255, 255, 215), 1.1))
                 painter.setBrush(ic)
                 painter.drawEllipse(hp, rad, rad)
+                # Center precision dot so user sees exact nib tip
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(15, 23, 42, 220))
+                painter.drawEllipse(hp, 1.4, 1.4)
         elif self.drag_start is not None and self.drag_end is not None:
             tool = self.editor.active_tool
             color = QColor(self.editor.stroke_color)
@@ -952,10 +1032,15 @@ class _ImageCanvas(QWidget):
         if self.editor.active_tool in ("pen", "highlighter", "mosaic_brush", "ai_mask", "retouch_brush"):
             if self.editor.selected_item_idx is not None:
                 self.editor.set_selected_item(None)
-            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
+            # Pause deferred PIL flush while actively drawing next stroke
+            if self.editor.active_tool == "pen" and hasattr(self.editor, "_pen_post_timer"):
+                self.editor._pen_post_timer.stop()
+            bxf, byf = self._to_base_pt_f(pos_f)
+            bx, by = int(round(bxf)), int(round(byf))
             self._freehand_points = [(bx, by)]
-            self._smooth_pos = (float(bx), float(by))
-            self.update()
+            self._freehand_points_f = [(bxf, byf)]
+            self._smooth_pos = (bxf, byf)
+            self._update_dirty_points([pos_f], self._pen_max_widget_radius())
             return
 
         self.editor.set_selected_item(None)
@@ -964,6 +1049,7 @@ class _ImageCanvas(QWidget):
         self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        prev_hover = self._hover_pos
         self._hover_pos = event.position().toPoint()
         if self._dragging_split and self._split_compare_enabled:
             self._split_ratio = max(0.02, min(0.98, event.position().x() / float(max(1, self.width()))))
@@ -981,8 +1067,17 @@ class _ImageCanvas(QWidget):
             self.update()
             event.accept()
             return
-        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick", "clone", "retouch_brush", "pen", "highlighter", "mosaic_brush") and not self._panning:
+        if self.editor.active_tool in ("eyedropper", "color_pop_pick", "color_key", "wb_pick", "clone", "retouch_brush") and not self._panning:
             self.update()
+        elif (
+            self.editor.active_tool in ("pen", "highlighter", "mosaic_brush")
+            and not self._freehand_points_f
+            and not self._panning
+        ):
+            dirty_pts = [event.position()]
+            if prev_hover is not None:
+                dirty_pts.append(QPointF(float(prev_hover.x()), float(prev_hover.y())))
+            self._update_dirty_points(dirty_pts, self._pen_max_widget_radius())
         if self._panning and self._pan_last_global is not None:
             delta = event.globalPosition() - self._pan_last_global
             self._pan_last_global = event.globalPosition()
@@ -1061,28 +1156,37 @@ class _ImageCanvas(QWidget):
             return
 
         if self._freehand_points:
-            rx, ry = self._to_rendered_pt(event.position().toPoint())
-            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             if self.editor.active_tool == "pen":
+                bxf, byf = self._to_base_pt_f(event.position())
                 smooth_pct = max(0, min(100, int(getattr(self.editor, "pen_smoothing", 45))))
                 if smooth_pct > 0 and self._smooth_pos is not None:
-                    alpha = max(0.18, 1.0 - (smooth_pct / 100.0) * 0.78)
-                    sx = self._smooth_pos[0] + (float(bx) - self._smooth_pos[0]) * alpha
-                    sy = self._smooth_pos[1] + (float(by) - self._smooth_pos[1]) * alpha
+                    # Velocity-adaptive smoothing: steady on slow fine strokes, responsive on fast sweeps
+                    dist_raw = math.hypot(bxf - self._smooth_pos[0], byf - self._smooth_pos[1])
+                    base_alpha = max(0.16, 1.0 - (smooth_pct / 100.0) * 0.80)
+                    speed_boost = min(0.45, dist_raw * 0.018)
+                    alpha = min(0.95, base_alpha + speed_boost)
+                    sx = self._smooth_pos[0] + (bxf - self._smooth_pos[0]) * alpha
+                    sy = self._smooth_pos[1] + (byf - self._smooth_pos[1]) * alpha
                     self._smooth_pos = (sx, sy)
-                    nx, ny = int(round(sx)), int(round(sy))
                 else:
-                    self._smooth_pos = (float(bx), float(by))
-                    nx, ny = bx, by
-                lx, ly = self._freehand_points[-1]
-                if math.hypot(nx - lx, ny - ly) >= 1.5:
-                    self._freehand_points.append((nx, ny))
-                    self.update()
+                    sx, sy = bxf, byf
+                    self._smooth_pos = (sx, sy)
+                lxf, lyf = self._freehand_points_f[-1]
+                min_step = max(0.75, 1.15 / max(0.25, self.zoom))
+                if math.hypot(sx - lxf, sy - lyf) >= min_step:
+                    self._freehand_points_f.append((sx, sy))
+                    self._freehand_points.append((int(round(sx)), int(round(sy))))
+                    recent = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points_f[-3:]]
+                    self._update_dirty_points(recent, self._pen_max_widget_radius())
                 return
+            rx, ry = self._to_rendered_pt(event.position().toPoint())
+            bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
             lx, ly = self._freehand_points[-1]
             if abs(bx - lx) >= 2 or abs(by - ly) >= 2:
                 self._freehand_points.append((bx, by))
-                self.update()
+                self._freehand_points_f.append((float(bx), float(by)))
+                recent = [self._base_to_widget_pt(px, py) for px, py in self._freehand_points_f[-3:]]
+                self._update_dirty_points(recent, self._pen_max_widget_radius())
             return
 
         if self.drag_start is not None:
@@ -1125,6 +1229,9 @@ class _ImageCanvas(QWidget):
                 self.setCursor(Qt.CursorShape.SizeAllCursor)
             else:
                 self.setCursor(Qt.CursorShape.ArrowCursor)
+            return
+        if tool in ("pen", "highlighter", "mosaic_brush"):
+            self.setCursor(Qt.CursorShape.BlankCursor)
             return
         self.setCursor(Qt.CursorShape.CrossCursor)
 
@@ -1226,13 +1333,17 @@ class _ImageCanvas(QWidget):
 
         if self._freehand_points:
             pts = list(self._freehand_points)
-            if self.editor.active_tool == "pen" and len(pts) >= 2:
-                rx, ry = self._to_rendered_pt(event.position().toPoint())
-                bx, by = self.editor.doc.rendered_to_base_pt(rx, ry)
-                lx, ly = pts[-1]
-                if math.hypot(bx - lx, by - ly) >= 2.0:
-                    pts.append((int(round((lx + bx) * 0.5)), int(round((ly + by) * 0.5))))
+            pts_f = list(self._freehand_points_f)
+            if self.editor.active_tool == "pen" and len(pts_f) >= 2:
+                bxf, byf = self._to_base_pt_f(event.position())
+                lxf, lyf = pts_f[-1]
+                if math.hypot(bxf - lxf, byf - lyf) >= 1.5:
+                    ex = (lxf + bxf) * 0.5
+                    ey = (lyf + byf) * 0.5
+                    pts_f.append((ex, ey))
+                    pts.append((int(round(ex)), int(round(ey))))
             self._freehand_points.clear()
+            self._freehand_points_f.clear()
             self._smooth_pos = None
             if self.editor.active_tool == "ai_mask":
                 bw = max(16, self.editor.stroke_width * 5)
@@ -1248,8 +1359,7 @@ class _ImageCanvas(QWidget):
                 self.update()
                 self.editor.commit_retouch_stroke(pts)
                 return
-            self.update()
-            self.editor.commit_freehand_action(pts)
+            self.editor.commit_freehand_action(pts, pts_f=pts_f)
             return
 
         if event.button() != Qt.MouseButton.LeftButton or self.drag_start is None:

@@ -207,8 +207,9 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
 
         self._pen_post_timer = QTimer(self)
         self._pen_post_timer.setSingleShot(True)
-        self._pen_post_timer.setInterval(240)
+        self._pen_post_timer.setInterval(360)
         self._pen_post_timer.timeout.connect(self._flush_pen_post_update)
+        self._pen_live_dirty = False
 
         self._child_editors: list["EditorWindow"] = []
         self._themed_icon_buttons: list[tuple[QPushButton, str]] = []
@@ -252,6 +253,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
 
     @property
     def current_image(self) -> Image.Image:
+        if getattr(self, "_pen_live_dirty", False):
+            self._flush_pen_post_update()
         return self._rendered_image
 
     def _toast(self, message: str, action_text: str | None = None, on_action=None) -> None:
@@ -266,10 +269,25 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self.title_bar.set_title(f"{prefix}Snipex Editor — {self.app_name}")
 
     def _reset_pen_session(self) -> None:
+        if getattr(self, "_pen_live_dirty", False):
+            self._flush_pen_post_update()
+        if hasattr(self, "canvas"):
+            self.canvas.clear_live_pen_strokes()
         self._active_pen_item_idx = None
         self._pen_base_cache = None
 
     def _flush_pen_post_update(self) -> None:
+        self._pen_post_timer.stop()
+        if getattr(self, "_pen_live_dirty", False):
+            self._pen_live_dirty = False
+            idx = self._active_pen_item_idx
+            if self._pen_base_cache is not None and idx is not None and 0 <= idx < len(self.doc.items):
+                self._rendered_image = self.doc.composite_pen_item(self._pen_base_cache, self.doc.items[idx])
+            else:
+                self._rendered_image = self.doc.render()
+            if hasattr(self, "canvas"):
+                self.canvas.clear_live_pen_strokes()
+                self.canvas.set_image(self._rendered_image)
         self._update_dirty_indicator()
         self._sync_inspector_controls()
         self._update_status()
@@ -283,6 +301,9 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def _refresh_canvas_fast_pen(self, pen_idx: int) -> None:
         """Ultra-fast incremental canvas update during continuous pen handwriting."""
         self._dirty_since_export = True
+        self._pen_live_dirty = False
+        if hasattr(self, "canvas"):
+            self.canvas.clear_live_pen_strokes()
         if self._pen_base_cache is None or not (0 <= pen_idx < len(self.doc.items)):
             self._rendered_image = self.doc.render()
         else:
@@ -291,7 +312,11 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
         self._pen_post_timer.start()
 
     def _refresh_canvas(self, mark_dirty: bool = True) -> None:
+        self._pen_post_timer.stop()
+        self._pen_live_dirty = False
         self._pen_base_cache = None
+        if hasattr(self, "canvas"):
+            self.canvas.clear_live_pen_strokes()
         if mark_dirty:
             self._dirty_since_export = True
         self._rendered_image = self.doc.render()
@@ -2740,19 +2765,42 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             and it.shadow == self.item_shadow
         )
 
-    def commit_freehand_action(self, points: list[tuple[int, int]]) -> None:
+    def commit_freehand_action(
+        self,
+        points: list[tuple[int, int]],
+        pts_f: list[tuple[float, float]] | None = None,
+    ) -> None:
         if not points:
             return
         if self.active_tool == "pen":
+            use_live_qt = (
+                self.pen_style in ("normal", "double_outline", "neon")
+                and not self.item_shadow
+                and self.item_opacity >= 0.995
+                and not self.doc.frame_enabled
+                and not self.doc.state.watermark_enabled
+            )
+            f_stroke = list(pts_f) if pts_f else [(float(p[0]), float(p[1])) for p in points]
+
             if self._can_append_to_active_pen() and self._active_pen_item_idx is not None:
                 idx = self._active_pen_item_idx
                 if self._pen_base_cache is None:
                     self._pen_base_cache = self.doc.render_pre_postfx(exclude_index=idx)
                 self.doc.append_stroke_to_item(idx, points)
                 self.selected_item_idx = None
-                self._refresh_canvas_fast_pen(idx)
+                if use_live_qt:
+                    # 0ms paint-app commit: keep stroke on Qt vector overlay until hand pauses
+                    self._dirty_since_export = True
+                    self._pen_live_dirty = True
+                    self.canvas.append_live_pen_stroke(f_stroke)
+                    self._pen_post_timer.start()
+                else:
+                    self._refresh_canvas_fast_pen(idx)
                 return
 
+            # Starting a new pen layer: flush any previous live strokes first
+            if self._pen_live_dirty:
+                self._flush_pen_post_update()
             xs = [p[0] for p in points]
             ys = [p[1] for p in points]
             item = AnnotationItem(
@@ -2777,7 +2825,13 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
             idx = self.doc.add_item(item)
             self._active_pen_item_idx = idx
             self.selected_item_idx = None
-            self._refresh_canvas_fast_pen(idx)
+            if use_live_qt:
+                self._dirty_since_export = True
+                self._pen_live_dirty = True
+                self.canvas.append_live_pen_stroke(f_stroke)
+                self._pen_post_timer.start()
+            else:
+                self._refresh_canvas_fast_pen(idx)
             return
 
         self._reset_pen_session()

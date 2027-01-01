@@ -478,8 +478,13 @@ def _draw_polyline_with_caps(
         return
     ipts = [(int(round(x)), int(round(y))) for x, y in pts]
     draw.line(ipts, fill=fill, width=iw, joint="curve")
-    for cx, cy in (pts[0], pts[-1]):
-        draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
+    if iw >= 6:
+        # Reinforce round joins on thick strokes so sharp corners never show miter notches
+        for cx, cy in pts:
+            draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
+    else:
+        for cx, cy in (pts[0], pts[-1]):
+            draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
 
 
 def draw_freehand_pil(
