@@ -546,6 +546,8 @@ def test_launcher_close_hides_when_editor_open(tmp_path: Path):
     win = LauncherWindow(cfg)
     win.show()
     app.processEvents()
+    assert win.status_lbl.minimumWidth() == 0 and win.status_lbl.wordWrap() is True
+    assert win.stack.widget(0).minimumSizeHint().width() <= win.width() + 20
 
     win._open_editor(Image.new("RGB", (120, 80), (20, 30, 40)), "OpenView")
     app.processEvents()

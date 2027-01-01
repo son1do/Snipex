@@ -989,7 +989,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
     def _update_responsive_toolbar(self) -> None:
         if not hasattr(self, "_tool_buttons"):
             return
-        compact = self.width() < 1380
+        compact = self.width() < 1440
         if compact == getattr(self, "_compact_toolbar", False):
             return
         self._compact_toolbar = compact
@@ -2480,6 +2480,7 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 return
         self._pen_post_timer.stop()
         self._pen_live_dirty = False
+        self._est_size_gen += 1
         self._ocr_pulse_timer.stop()
         self._est_size_timer.stop()
         self._palette_timer.stop()
@@ -2579,6 +2580,8 @@ class EditorWindow(EditorAiMixin, EditorExportMixin, QMainWindow):
                 self.canvas.show_hud(f"{tname} · {self.stroke_width} px")
             else:
                 self.canvas.show_hud(tname)
+        elif hasattr(self, "canvas"):
+            self.canvas.update()
         if tool_id != "select":
             self.set_selected_item(None)
         if tool_id == "crop":

@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QStackedWidget,
     QSystemTrayIcon,
     QVBoxLayout,
@@ -410,6 +411,9 @@ class LauncherWindow(QMainWindow):
 
         self.status_lbl = QLabel("待機中 — 画像ファイルのD&Dや Ctrl+V でもエディタを開けます")
         self.status_lbl.setObjectName("mutedLabel")
+        self.status_lbl.setMinimumWidth(0)
+        self.status_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.status_lbl.setWordWrap(True)
         root.addWidget(self.status_lbl)
 
         # Collapsible capture history drawer (recent 20 captures)

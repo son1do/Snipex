@@ -1055,15 +1055,16 @@ def build_editor_inspectors(editor: EditorWindow) -> tuple[_TabbedInspectorPanel
     c_cut.addLayout(cutout_row)
 
     cutout_cute_row = QHBoxLayout()
-    cutout_cute_row.setSpacing(4)
+    cutout_cute_row.setSpacing(3)
     for clbl, cshape, ctip in (
-        ("♡ ハート", "heart", "ハート型に透過切り抜き（ステッカー白フチ対応 #11）"),
-        ("★ 星型", "star", "星型に透過切り抜き（ステッカー白フチ対応 #11）"),
-        ("☁ 波型", "scallop", "もこもこスカラップ波型に透過切り抜き（ステッカー白フチ対応 #11）"),
+        ("♡ハート", "heart", "ハート型に透過切り抜き（ステッカー白フチ対応 #11）"),
+        ("★星型", "star", "星型に透過切り抜き（ステッカー白フチ対応 #11）"),
+        ("☁波型", "scallop", "もこもこスカラップ波型に透過切り抜き（ステッカー白フチ対応 #11）"),
     ):
         cb = QPushButton(clbl)
         cb.setObjectName("compactBtn")
         cb.setMinimumWidth(0)
+        cb.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Fixed)
         cb.setToolTip(ctip)
         cb.clicked.connect(lambda _c=False, sh=cshape: editor._apply_shape_cutout(sh))
         cutout_cute_row.addWidget(cb, 1)

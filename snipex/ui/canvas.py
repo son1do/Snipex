@@ -1425,7 +1425,11 @@ class _ImageCanvas(QWidget):
         if self._freehand_points:
             pts = list(self._freehand_points)
             pts_f = list(self._freehand_points_f)
-            if self.editor.active_tool == "pen" and len(pts_f) >= 2:
+            if (
+                self.editor.active_tool == "pen"
+                and len(pts_f) >= 3
+                and not (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            ):
                 bxf, byf = self._to_base_pt_f(event.position())
                 lxf, lyf = pts_f[-1]
                 if math.hypot(bxf - lxf, byf - lyf) >= 1.5:
