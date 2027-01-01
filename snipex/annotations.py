@@ -4,7 +4,7 @@ import copy
 import io
 import math
 import uuid
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from PIL import Image, ImageDraw, ImageFilter
 
@@ -74,6 +74,7 @@ class AnnotationItem:
     outline_color: str = ""  # custom outline color hex (e.g. "#FF5CA8") for outlined pen & text
     outline_width: int = 3  # outline thickness in px (1..8)
     pen_style: str = "normal"  # "normal"|"double_outline"|"neon"|"rainbow"|"sparkle"|"pearl"
+    pen_taper: bool = False  # pressure-like entry/exit taper (#12)
     font_path: str = ""  # custom font file path (#6)
     double_outline: bool = False  # 3-layer puffy text outline (#7)
     deco_kind: str = ""  # "heart"|"sparkle"|"ribbon"|"crown"|"wing"|"cat_ears"|"bang"|"star" (#8)
@@ -636,7 +637,83 @@ class AnnotationDocument:
         self._idx = len(self._history) - 1
 
     def _clone_state(self) -> _DocState:
-        return copy.deepcopy(self.state)
+        """Lightweight state clone sharing immutable binary payloads (stamp/logo/AI bytes) (#1)."""
+        st = self.state
+        cloned_items = [
+            replace(
+                it,
+                points=list(it.points),
+                strokes=[list(s) for s in it.strokes],
+            )
+            for it in st.items
+        ]
+        return replace(
+            st,
+            items=cloned_items,
+            crop_box=(Rect(st.crop_box.x, st.crop_box.y, st.crop_box.w, st.crop_box.h) if st.crop_box is not None else None),
+            transforms=list(st.transforms),
+            hsl_adjustments=dict(st.hsl_adjustments),
+            color_keys=list(st.color_keys),
+        )
+
+    def erase_strokes_along(self, eraser_pts: list[tuple[int, int]], radius: float) -> bool:
+        """Partially erase freehand pen/highlighter/mosaic_brush strokes touched by eraser path (#11)."""
+        if not eraser_pts or radius <= 0.0:
+            return False
+
+        def _hit_eraser(px: int, py: int, r: float) -> bool:
+            if len(eraser_pts) == 1:
+                return math.hypot(px - eraser_pts[0][0], py - eraser_pts[0][1]) <= r
+            for i in range(len(eraser_pts) - 1):
+                e0, e1 = eraser_pts[i], eraser_pts[i + 1]
+                if _point_to_segment_dist(px, py, e0[0], e0[1], e1[0], e1[1]) <= r:
+                    return True
+            return False
+
+        changed = False
+        nxt = self._clone_state()
+        kept_items: list[AnnotationItem] = []
+        for it in nxt.items:
+            if it.kind not in ("pen", "highlighter", "mosaic_brush") or not it.visible or it.locked:
+                kept_items.append(it)
+                continue
+            sts = it.all_strokes()
+            if not sts:
+                kept_items.append(it)
+                continue
+            hit_r = float(radius) + it.width * (0.5 if it.kind == "pen" else 1.2)
+            new_strokes: list[list[tuple[int, int]]] = []
+            item_changed = False
+            for s in sts:
+                cur_seg: list[tuple[int, int]] = []
+                for pt in s:
+                    if _hit_eraser(pt[0], pt[1], hit_r):
+                        item_changed = True
+                        if cur_seg:
+                            new_strokes.append(cur_seg)
+                            cur_seg = []
+                    else:
+                        cur_seg.append(pt)
+                if cur_seg:
+                    new_strokes.append(cur_seg)
+            if not item_changed:
+                kept_items.append(it)
+                continue
+            changed = True
+            if not new_strokes:
+                continue  # entire layer erased
+            it.strokes = new_strokes
+            it.points = list(new_strokes[0])
+            xs = [p[0] for s in new_strokes for p in s]
+            ys = [p[1] for s in new_strokes for p in s]
+            it.x0, it.y0, it.x1, it.y1 = min(xs), min(ys), max(xs), max(ys)
+            kept_items.append(it)
+
+        if not changed:
+            return False
+        nxt.items = kept_items
+        self._push_state(nxt, "消しゴム")
+        return True
 
     def add_item(self, item: AnnotationItem) -> int:
         nxt = self._clone_state()
@@ -703,6 +780,7 @@ class AnnotationDocument:
         outline_color: str | None = None,
         outline_width: int | None = None,
         pen_style: str | None = None,
+        pen_taper: bool | None = None,
         font_path: str | None = None,
         double_outline: bool | None = None,
     ) -> bool:
@@ -757,6 +835,9 @@ class AnnotationDocument:
                 changed = True
         if pen_style is not None and str(pen_style) != cur.pen_style:
             it.pen_style = str(pen_style)
+            changed = True
+        if pen_taper is not None and bool(pen_taper) != cur.pen_taper:
+            it.pen_taper = bool(pen_taper)
             changed = True
         if font_path is not None and str(font_path) != cur.font_path:
             it.font_path = str(font_path)
@@ -1575,6 +1656,7 @@ class AnnotationDocument:
                     outline_width=item.outline_width,
                     pen_style=item.pen_style,
                     strokes=sts,
+                    taper=item.pen_taper,
                 )
         if item.kind == "arrow":
             return draw_arrow_pil(

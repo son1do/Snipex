@@ -1011,3 +1011,42 @@ def test_smooth_multi_stroke_pen_dot_and_per_stroke_undo():
     mb_out = mb_doc.render()
     assert mb_out.getpixel((40, 20)) == (15, 15, 18)
     assert mb_out.getpixel((40, 90)) == (15, 15, 18)
+
+
+def test_lightweight_clone_taper_pen_and_vector_eraser():
+    base = Image.new("RGB", (200, 140), (24, 28, 38))
+    doc = AnnotationDocument(base)
+
+    # #1 Lightweight clone shares immutable binary payload while isolating item edits
+    payload = b"PNG-BINARY-PAYLOAD"
+    doc.add_item(AnnotationItem(kind="image_stamp", x0=5, y0=5, x1=35, y1=35, stamp_bytes=payload))
+    doc.add_item(
+        AnnotationItem(
+            kind="pen",
+            x0=20,
+            y0=70,
+            x1=180,
+            y1=70,
+            color="#FFFFFF",
+            width=8,
+            outline_color="#FF5CA8",
+            outline_width=3,
+            pen_taper=True,
+            points=[(20 + i * 10, 70) for i in range(17)],
+            strokes=[[(20 + i * 10, 70) for i in range(17)]],
+        )
+    )
+    assert doc._history[-1].items[0].stamp_bytes is payload
+    assert doc._history[-2].items[0].stamp_bytes is payload
+
+    # #12 Tapered pen renders cleanly
+    tapered = doc.render()
+    assert not np.array_equal(np.asarray(tapered), np.asarray(base))
+
+    # #11 Vector eraser splits stroke in the middle and is undoable in 1 step
+    assert doc.erase_strokes_along([(100, 55), (100, 85)], radius=14.0) is True
+    pen_it = [it for it in doc.items if it.kind == "pen"][0]
+    assert len(pen_it.all_strokes()) == 2
+    assert doc.undo() is True
+    pen_it_restored = [it for it in doc.items if it.kind == "pen"][0]
+    assert len(pen_it_restored.all_strokes()) == 1

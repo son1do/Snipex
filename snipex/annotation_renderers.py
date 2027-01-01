@@ -467,6 +467,7 @@ def _draw_polyline_with_caps(
     pts: list[tuple[float, float]],
     fill: tuple[int, ...],
     width: float,
+    taper: bool = False,
 ) -> None:
     if not pts:
         return
@@ -476,6 +477,32 @@ def _draw_polyline_with_caps(
         cx, cy = pts[0]
         draw.ellipse((cx - r, cy - r, cx + r, cy + r), fill=fill)
         return
+    if taper and len(pts) >= 4 and width >= 2.5:
+        # Pressure-like tapered stroke: smoothly narrow entry (head) and exit (tail)
+        cum = [0.0]
+        for i in range(1, len(pts)):
+            cum.append(cum[-1] + math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]))
+        total = cum[-1]
+        if total >= 6.0:
+            head_len = min(total * 0.24, max(width * 3.5, 28.0))
+            tail_len = min(total * 0.28, max(width * 4.2, 34.0))
+            for i in range(len(pts) - 1):
+                p0, p1 = pts[i], pts[i + 1]
+                mid_d = (cum[i] + cum[i + 1]) * 0.5
+                f_head = 1.0 if mid_d >= head_len else (0.28 + 0.72 * math.sin((mid_d / max(1e-6, head_len)) * math.pi * 0.5))
+                rem = total - mid_d
+                f_tail = 1.0 if rem >= tail_len else (0.20 + 0.80 * math.sin((rem / max(1e-6, tail_len)) * math.pi * 0.5))
+                w_seg = max(1.0, width * min(f_head, f_tail))
+                r_seg = w_seg * 0.5
+                draw.line(
+                    [(int(round(p0[0])), int(round(p0[1]))), (int(round(p1[0])), int(round(p1[1])))],
+                    fill=fill,
+                    width=max(1, int(round(w_seg))),
+                )
+                draw.ellipse((p1[0] - r_seg, p1[1] - r_seg, p1[0] + r_seg, p1[1] + r_seg), fill=fill)
+            r0 = max(0.8, width * 0.14)
+            draw.ellipse((pts[0][0] - r0, pts[0][1] - r0, pts[0][0] + r0, pts[0][1] + r0), fill=fill)
+            return
     ipts = [(int(round(x)), int(round(y))) for x, y in pts]
     draw.line(ipts, fill=fill, width=iw, joint="curve")
     if iw >= 6:
@@ -497,6 +524,7 @@ def draw_freehand_pil(
     outline_width: int = 3,
     pen_style: str = "normal",
     strokes: list[list[tuple[int, int]]] | None = None,
+    taper: bool = False,
 ) -> Image.Image:
     raw_strokes = [s for s in (strokes if strokes is not None else [points]) if len(s) >= 1]
     if not raw_strokes:
@@ -572,14 +600,14 @@ def draw_freehand_pil(
         gd1 = ImageDraw.Draw(glow_wide)
         gw1 = (inner_w + ow * 4 + 6) * scale
         for s in local_strokes:
-            _draw_polyline_with_caps(gd1, s, (*glow_col, 210), float(gw1))
+            _draw_polyline_with_caps(gd1, s, (*glow_col, 210), float(gw1), taper=taper)
         glow_wide = glow_wide.filter(ImageFilter.GaussianBlur(radius=max(3.0, ow * 2.2) * scale))
 
         glow_mid = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
         gd2 = ImageDraw.Draw(glow_mid)
         gw2 = (inner_w + ow * 2) * scale
         for s in local_strokes:
-            _draw_polyline_with_caps(gd2, s, (*glow_col, 245), float(gw2))
+            _draw_polyline_with_caps(gd2, s, (*glow_col, 245), float(gw2), taper=taper)
         glow_mid = glow_mid.filter(ImageFilter.GaussianBlur(radius=max(1.2, ow * 0.7) * scale))
 
         core = Image.new("RGBA", (sw, sh), (0, 0, 0, 0))
@@ -591,7 +619,7 @@ def draw_freehand_pil(
             255,
         )
         for s in local_strokes:
-            _draw_polyline_with_caps(cd, s, core_col, float(max(2, inner_w) * scale))
+            _draw_polyline_with_caps(cd, s, core_col, float(max(2, inner_w) * scale), taper=taper)
 
         combined = Image.alpha_composite(glow_wide, glow_mid)
         combined = Image.alpha_composite(combined, core)
@@ -704,15 +732,15 @@ def draw_freehand_pil(
         mid_w = s_inner_w + s_ow * 2.0
         outer_w = mid_w + max(2.0 * scale, s_ow) * 2.0
         for s in local_strokes:
-            _draw_polyline_with_caps(draw, s, (*outer_col, 255), outer_w)
+            _draw_polyline_with_caps(draw, s, (*outer_col, 255), outer_w, taper=taper)
         for s in local_strokes:
-            _draw_polyline_with_caps(draw, s, (*mid_col, 255), mid_w)
+            _draw_polyline_with_caps(draw, s, (*mid_col, 255), mid_w, taper=taper)
     elif outline_color is not None:
         outer_w = s_inner_w + s_ow * 2.0
         for s in local_strokes:
-            _draw_polyline_with_caps(draw, s, (*outline_color, 255), outer_w)
+            _draw_polyline_with_caps(draw, s, (*outline_color, 255), outer_w, taper=taper)
     for s in local_strokes:
-        _draw_polyline_with_caps(draw, s, (*color, 255), s_inner_w)
+        _draw_polyline_with_caps(draw, s, (*color, 255), s_inner_w, taper=taper)
     return _composite_local(layer)
 
 
